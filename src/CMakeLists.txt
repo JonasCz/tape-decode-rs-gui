@@ -12,6 +12,7 @@ qt_add_library(tdgui-app STATIC
     audio/alignmap.cpp audio/alignmap.h
     audio/audioengine.cpp audio/audioengine.h
     audio/audiosource.cpp audio/audiosource.h
+    audio/hifisource.cpp audio/hifisource.h
     engine/chromarenderer.cpp engine/chromarenderer.h
     engine/fielddata.h
     engine/fieldindex.cpp engine/fieldindex.h

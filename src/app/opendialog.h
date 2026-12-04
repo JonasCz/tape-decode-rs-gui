@@ -1,4 +1,5 @@
-// "Open RF capture" dialog: file, input format, RF rate and tape profile.
+// "Open RF capture" dialog: file, input format, RF rate, tape profile and
+// optional same-clock audio (sidecar file, HiFi RF).
 #pragma once
 
 #include <QDialog>
@@ -22,15 +23,18 @@ public:
     QString profile() const;
     void setProfile(const QString &profile);
     QString sidecarPath() const;
+    QString hifiPath() const;
 
 private:
     void browse();
     void browseSidecar();
+    void browseHiFi();
     void guess();
     QLineEdit *m_path;
     QComboBox *m_format;
     QDoubleSpinBox *m_rate;
     QComboBox *m_profile;
     QLineEdit *m_sidecar;
+    QLineEdit *m_hifi;
     QLabel *m_hint;
 };

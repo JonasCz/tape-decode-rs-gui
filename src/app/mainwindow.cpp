@@ -64,6 +64,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
         if (m_seekPending) {
             m_seekPending = false;
             m_engine->seek(m_pendingSeek);
+            m_audio->prefetch(m_pendingSeek);
         }
     });
 
@@ -231,6 +232,13 @@ void MainWindow::buildMenus()
         QString err;
         if (!f.isEmpty() && !addAudioTrack(f, &err))
             QMessageBox::warning(this, tr("Add audio track"), err);
+    });
+    file->addAction(tr("Add &HiFi RF track…"), this, [this] {
+        HiFiParams hp;
+        const QString f = AudioTracksDialog::chooseHiFi(this, QFileInfo(m_open.path).absolutePath(), &hp);
+        QString err;
+        if (!f.isEmpty() && !addHiFiTrack(f, hp, &err))
+            QMessageBox::warning(this, tr("Add HiFi RF track"), err);
     });
     file->addAction(tr("Audio &tracks…"), this, [this] {
         AudioTracksDialog d(m_audio, this);
@@ -468,6 +476,10 @@ void MainWindow::openDialog()
     r.rfHz = dlg.rfHz();
     r.profile = dlg.profile();
     r.sidecar = dlg.sidecarPath();
+    OpenRequest::HiFi h;
+    h.path = dlg.hifiPath();
+    if (!h.path.isEmpty() && AudioTracksDialog::resolveHiFi(this, h.path, &h.params))
+        r.hifi << h; // (no rate given: open without the HiFi track)
     QSettings().setValue(QStringLiteral("open/profile"), r.profile);
     QString error;
     if (!openCapture(r, &error))
@@ -519,11 +531,16 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
     m_playback->stop();
     m_playback->setFrameRate(p.fieldRate > 0 ? p.fieldRate / 2 : 25);
     m_audio->clearTracks();
-    m_audio->setVideo(request.rfHz, p.fieldRate, p.rfSamplesPerField);
+    m_audio->setVideo(request.rfHz, p.fieldRate, p.rfSamplesPerField, p.is525);
     if (!request.sidecar.isEmpty()) {
         QString aerr;
         if (!addAudioTrack(request.sidecar, &aerr))
             statusBar()->showMessage(tr("Cannot open sidecar audio: %1").arg(aerr), 10000);
+    }
+    for (const OpenRequest::HiFi &h : request.hifi) {
+        QString aerr;
+        if (!addHiFiTrack(h.path, h.params, &aerr))
+            statusBar()->showMessage(tr("Cannot open HiFi RF %1: %2").arg(h.path, aerr), 10000);
     }
     // Resume an existing (auto-saved) project for this capture.
     m_projectPath = Project::autoSavePath(request.path);
@@ -555,7 +572,7 @@ Project MainWindow::currentProject() const
     p.profile = m_open.profile;
     p.settings = m_settings->allValues();
     for (const AudioTrack &t : m_audio->tracks())
-        p.tracks.push_back({t.path, t.title, t.language, t.enabled, t.offsetSeconds});
+        p.tracks.push_back(ProjectTrack::fromAudioTrack(t));
     p.hasIn = m_timeline->hasIn();
     p.hasOut = m_timeline->hasOut();
     p.in = m_timeline->inPoint();
@@ -608,13 +625,8 @@ void MainWindow::applyProjectState(const Project &p)
     m_audio->clearTracks();
     for (const ProjectTrack &t : p.tracks) {
         QString err;
-        if (m_audio->addTrack(t.path, &err)) {
-            AudioTrack &at = m_audio->tracks().last();
-            at.title = t.title;
-            at.language = t.language;
-            at.enabled = t.enabled;
-            at.offsetSeconds = t.offsetSeconds;
-        } else {
+        AudioTrack at;
+        if (!t.toAudioTrack(&at, &err) || !m_audio->addTrack(at, &err)) {
             statusBar()->showMessage(tr("Cannot open audio track %1: %2").arg(t.path, err), 10000);
         }
     }
@@ -641,10 +653,24 @@ bool MainWindow::addAudioTrack(const QString &path, QString *error)
     return true;
 }
 
+bool MainWindow::addHiFiTrack(const QString &path, const HiFiParams &params, QString *error)
+{
+    AudioTrack t;
+    t.kind = AudioTrackKind::HiFi;
+    t.path = path;
+    t.hifi = params;
+    if (!m_audio->addTrack(t, error))
+        return false;
+    m_audio->prefetch(m_frame ? m_frame->begin : m_timeline->playhead());
+    m_wave->update();
+    return true;
+}
+
 void MainWindow::seekTo(quint64 sample)
 {
     m_timeline->setPlayhead(sample);
     m_engine->seek(sample);
+    m_audio->prefetch(sample);
 }
 
 void MainWindow::requestSeek(quint64 sample)
@@ -655,6 +681,7 @@ void MainWindow::requestSeek(quint64 sample)
     if (!m_seekTimer.isActive()) {
         m_seekPending = false;
         m_engine->seek(sample);
+        m_audio->prefetch(sample);
         m_seekTimer.start();
     }
 }
@@ -766,6 +793,8 @@ void MainWindow::rebuildSpec()
     m_settings->setContext(p.colorSystem, p.colorSystem.toUpper() != QLatin1String("MONOCHROME"));
     updateSourceModes(p);
     m_playback->stop();
+    m_playback->setFrameRate(p.fieldRate > 0 ? p.fieldRate / 2 : 25);
+    m_audio->setVideo(m_open.rfHz, p.fieldRate, p.rfSamplesPerField, p.is525);
     const bool indexing = m_indexer->isRunning();
     m_indexer->stop();
     m_engine->setSpec(spec);

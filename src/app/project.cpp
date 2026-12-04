@@ -8,6 +8,8 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
+#include "audio/audioengine.h"
+
 static QString relOrAbs(const QString &path, const QString &baseDir)
 {
     if (path.isEmpty() || baseDir.isEmpty())
@@ -31,9 +33,14 @@ QJsonObject Project::toJson() const
     o["profile"] = profile;
     o["settings"] = settings;
     QJsonArray t;
-    for (const auto &tr : tracks)
-        t.append(QJsonObject{{"path", tr.path}, {"title", tr.title}, {"language", tr.language}, {"enabled", tr.enabled},
-                             {"offset_seconds", tr.offsetSeconds}});
+    for (const auto &tr : tracks) {
+        QJsonObject j{{"kind", tr.isHiFi() ? QStringLiteral("hifi") : QStringLiteral("sidecar")},
+                      {"path", tr.path}, {"title", tr.title}, {"language", tr.language}, {"enabled", tr.enabled},
+                      {"offset_seconds", tr.offsetSeconds}};
+        if (tr.isHiFi())
+            j["hifi"] = QJsonObject{{"format", tr.hifiFormat}, {"rate_hz", tr.hifiRateHz}, {"options", tr.hifiOptions}};
+        t.append(j);
+    }
     o["audio_tracks"] = t;
     QJsonObject io;
     if (hasIn)
@@ -63,6 +70,13 @@ Project Project::fromJson(const QJsonObject &o, const QString &baseDir)
     for (const auto &v : o["audio_tracks"].toArray()) {
         const QJsonObject t = v.toObject();
         ProjectTrack tr;
+        tr.kind = t["kind"].toString(QStringLiteral("sidecar")) == QLatin1String("hifi") ? QStringLiteral("hifi") : QStringLiteral("sidecar");
+        if (tr.isHiFi()) {
+            const QJsonObject h = t["hifi"].toObject();
+            tr.hifiFormat = h["format"].toString();
+            tr.hifiRateHz = h["rate_hz"].toDouble();
+            tr.hifiOptions = h["options"].toObject();
+        }
         tr.path = resolve(t["path"].toString(), baseDir);
         tr.title = t["title"].toString();
         tr.language = t["language"].toString();
@@ -81,6 +95,45 @@ Project Project::fromJson(const QJsonObject &o, const QString &baseDir)
     if (o.contains("field_index"))
         p.fieldIndex = QJsonDocument(o["field_index"].toObject()).toJson(QJsonDocument::Compact);
     return p;
+}
+
+ProjectTrack ProjectTrack::fromAudioTrack(const AudioTrack &t)
+{
+    ProjectTrack p;
+    p.kind = t.isHiFi() ? QStringLiteral("hifi") : QStringLiteral("sidecar");
+    p.path = t.path;
+    p.title = t.title;
+    p.language = t.language;
+    p.enabled = t.enabled;
+    p.offsetSeconds = t.offsetSeconds;
+    if (t.isHiFi()) {
+        p.hifiFormat = td::formatName(t.hifi.format);
+        p.hifiRateHz = t.hifi.rfHz;
+        p.hifiOptions = t.hifi.options;
+    }
+    return p;
+}
+
+bool ProjectTrack::toAudioTrack(AudioTrack *out, QString *error) const
+{
+    AudioTrack t;
+    t.kind = isHiFi() ? AudioTrackKind::HiFi : AudioTrackKind::Sidecar;
+    t.path = path;
+    t.title = title;
+    t.language = language;
+    t.enabled = enabled;
+    t.offsetSeconds = offsetSeconds;
+    if (isHiFi()) {
+        if (!td::formatFromName(hifiFormat, &t.hifi.format)) {
+            if (error)
+                *error = QStringLiteral("unknown HiFi RF format \"%1\"").arg(hifiFormat);
+            return false;
+        }
+        t.hifi.rfHz = hifiRateHz;
+        t.hifi.options = hifiOptions;
+    }
+    *out = t;
+    return true;
 }
 
 bool Project::save(const QString &path, QString *error) const

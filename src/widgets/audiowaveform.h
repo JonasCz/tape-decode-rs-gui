@@ -1,6 +1,7 @@
 // Simple aligned-audio waveform strip with peak meters (plan §4.5 R14).
 #pragma once
 
+#include <QTimer>
 #include <QWidget>
 
 class AudioEngine;
@@ -29,5 +30,8 @@ private:
     quint64 m_in = 0, m_out = 0;
     double m_window = 4.0; // seconds shown
     QVector<float> m_frameLevels;
+    // Repaints while an on-demand source (HiFi) is still decoding the window:
+    // painting never blocks, it shows what is decoded so far.
+    QTimer m_poll;
     double rfRate() const;
 };

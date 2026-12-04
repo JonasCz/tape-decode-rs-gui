@@ -10,20 +10,30 @@
 #include <memory>
 
 #include "audio/alignmap.h"
+#include "audio/hifisource.h"
 #include "engine/frame.h"
 
 class QAudioSink;
 class QIODevice;
 
+enum class AudioTrackKind { Sidecar, HiFi };
+
 struct AudioTrack
 {
+    AudioTrackKind kind = AudioTrackKind::Sidecar;
     QString path;
     QString title;
     QString language;
     bool enabled = true;
     double offsetSeconds = 0; // manual nudge
+    HiFiParams hifi;          // kind == HiFi: RF format, rate and decoder options
     AudioSourcePtr source;
+    bool isHiFi() const { return kind == AudioTrackKind::HiFi; }
 };
+
+// Opens t.source for the track's kind. A HiFi track without a "standard"
+// option gets the one of the video system (`ntsc` = 525 lines).
+bool openTrackSource(AudioTrack &t, bool ntsc, QString *error);
 
 class AudioEngine : public QObject
 {
@@ -32,7 +42,13 @@ public:
     explicit AudioEngine(QObject *parent = nullptr);
     ~AudioEngine() override;
 
-    bool addTrack(const QString &path, QString *error);
+    bool addTrack(const QString &path, QString *error); // sidecar file
+    // Adds a track of any kind (opens its source; default title when empty).
+    bool addTrack(AudioTrack track, QString *error);
+    // Reopens a track's source, e.g. after its HiFi parameters changed.
+    bool reopenTrack(int index, QString *error);
+    // Warm on-demand sources (HiFi) of the monitored track around an RF sample.
+    void prefetch(quint64 rfSample);
     void removeTrack(int index);
     void clearTracks();
     QVector<AudioTrack> &tracks() { return m_tracks; }
@@ -40,7 +56,10 @@ public:
     int monitorTrack() const; // first enabled track, -1 if none
     void setOffset(int track, double seconds);
 
-    void setVideo(double rfRate, double fieldRate, double rfPerField);
+    // Video timing; `ntsc` (525 lines) is the default HiFi standard. HiFi
+    // tracks that follow the video system are reopened when it changes.
+    void setVideo(double rfRate, double fieldRate, double rfPerField, bool ntsc = false);
+    bool videoIsNtsc() const { return m_ntsc; }
     AlignParams alignParams(int track) const;
     double outRate() const { return 48000.0; }
 
@@ -70,7 +89,9 @@ signals:
 
 private:
     void write(const QVector<float> &interleaved, int channels);
+    void ensureRenderer(int track);
     QVector<AudioTrack> m_tracks;
+    bool m_ntsc = false;
     double m_rfRate = 40e6, m_fieldRate = 50, m_rfPerField = 800000;
     QAudioSink *m_sink = nullptr;
     QPointer<QIODevice> m_device;

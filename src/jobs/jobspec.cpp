@@ -45,18 +45,15 @@ bool openJobContext(const QJsonObject &spec, JobContext *ctx, QString *error)
     e.settings = ctx->settings.get();
     for (const ProjectTrack &t : p.tracks) {
         AudioTrack at;
-        at.path = t.path;
-        at.title = t.title;
-        at.language = t.language;
-        at.enabled = t.enabled;
-        at.offsetSeconds = t.offsetSeconds;
-        if (t.enabled) {
-            at.source = SidecarFileSource::open(t.path, &err);
-            if (!at.source) {
-                if (error)
-                    *error = QStringLiteral("cannot open audio %1: %2").arg(t.path, err);
-                return false;
-            }
+        if (!t.toAudioTrack(&at, &err)) {
+            if (error)
+                *error = QStringLiteral("audio track %1: %2").arg(t.path, err);
+            return false;
+        }
+        if (t.enabled && !openTrackSource(at, vp.is525, &err)) {
+            if (error)
+                *error = QStringLiteral("cannot open audio %1: %2").arg(t.path, err);
+            return false;
         }
         e.tracks.push_back(at);
     }

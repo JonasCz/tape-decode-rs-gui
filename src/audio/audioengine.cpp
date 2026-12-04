@@ -14,18 +14,68 @@ AudioEngine::~AudioEngine()
     stop();
 }
 
+bool openTrackSource(AudioTrack &t, bool ntsc, QString *error)
+{
+    if (t.isHiFi())
+        t.source = HiFiSource::open(t.path, t.hifi, ntsc, error);
+    else
+        t.source = SidecarFileSource::open(t.path, error);
+    return bool(t.source);
+}
+
 bool AudioEngine::addTrack(const QString &path, QString *error)
 {
-    auto src = SidecarFileSource::open(path, error);
-    if (!src)
-        return false;
     AudioTrack t;
     t.path = path;
-    t.title = QStringLiteral("Track %1").arg(m_tracks.size() + 1);
-    t.source = src;
+    return addTrack(t, error);
+}
+
+bool AudioEngine::addTrack(AudioTrack t, QString *error)
+{
+    if (!openTrackSource(t, m_ntsc, error))
+        return false;
+    if (t.title.isEmpty())
+        t.title = t.isHiFi() ? QStringLiteral("HiFi %1").arg(m_tracks.size() + 1) : QStringLiteral("Track %1").arg(m_tracks.size() + 1);
     m_tracks.push_back(t);
     emit tracksChanged();
     return true;
+}
+
+bool AudioEngine::reopenTrack(int index, QString *error)
+{
+    if (index < 0 || index >= m_tracks.size())
+        return false;
+    AudioTrack t = m_tracks[index];
+    if (!openTrackSource(t, m_ntsc, error))
+        return false;
+    m_tracks[index] = t;
+    m_renderer.reset(); // it holds the old source
+    m_rendererTrack = -1;
+    emit tracksChanged();
+    return true;
+}
+
+void AudioEngine::prefetch(quint64 rfSample)
+{
+    const int track = monitorTrack();
+    if (track < 0)
+        return;
+    const AudioSourcePtr &src = m_tracks[track].source;
+    AlignMap map(alignParams(track), src->sampleRate());
+    // About 2 s from the position (a little before, for the resampler).
+    const qint64 at = qint64(std::floor(map.rfToSource(double(rfSample)))) - 1024;
+    src->prefetch(std::max<qint64>(0, at), qint64(2.0 * src->sampleRate()));
+}
+
+void AudioEngine::ensureRenderer(int track)
+{
+    if (!m_renderer || m_rendererTrack != track) {
+        // Playback runs on the UI thread: never block on a decoding source;
+        // what is not decoded yet plays as silence (R9: mute when behind).
+        m_renderer = std::make_unique<FieldAudioRenderer>(m_tracks[track].source);
+        m_renderer->setNonBlocking(true);
+        m_rendererTrack = track;
+    }
 }
 
 void AudioEngine::removeTrack(int index)
@@ -61,11 +111,28 @@ void AudioEngine::setOffset(int track, double seconds)
     emit tracksChanged();
 }
 
-void AudioEngine::setVideo(double rfRate, double fieldRate, double rfPerField)
+void AudioEngine::setVideo(double rfRate, double fieldRate, double rfPerField, bool ntsc)
 {
     m_rfRate = rfRate;
     m_fieldRate = fieldRate > 0 ? fieldRate : 50;
     m_rfPerField = rfPerField > 0 ? rfPerField : rfRate / m_fieldRate;
+    if (ntsc == m_ntsc)
+        return;
+    m_ntsc = ntsc;
+    bool changed = false;
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        AudioTrack &t = m_tracks[i];
+        if (!t.isHiFi() || t.hifi.options.contains(QLatin1String("standard")))
+            continue;
+        QString err;
+        if (openTrackSource(t, m_ntsc, &err))
+            changed = true;
+    }
+    if (changed) {
+        m_renderer.reset();
+        m_rendererTrack = -1;
+        emit tracksChanged();
+    }
 }
 
 AlignParams AudioEngine::alignParams(int track) const
@@ -99,8 +166,8 @@ bool AudioEngine::start()
     m_sink->setBufferSize(int(fmt.bytesForDuration(400000)));
     m_sink->setVolume(m_volume);
     m_device = m_sink->start();
-    m_renderer = std::make_unique<FieldAudioRenderer>(m_tracks[track].source);
-    m_rendererTrack = track;
+    m_renderer.reset();
+    ensureRenderer(track);
     m_outIndex = 0;
     m_pending.clear();
     return m_device != nullptr;
@@ -146,10 +213,7 @@ void AudioEngine::pushFrame(const FramePtr &frame)
     const int track = monitorTrack();
     if (!frame || track < 0 || !m_sink)
         return;
-    if (!m_renderer || m_rendererTrack != track) {
-        m_renderer = std::make_unique<FieldAudioRenderer>(m_tracks[track].source);
-        m_rendererTrack = track;
-    }
+    ensureRenderer(track);
     AlignMap map(alignParams(track), m_tracks[track].source->sampleRate());
     QVector<quint64> locs{frame->first->fileLoc};
     if (frame->second)
@@ -168,10 +232,7 @@ void AudioEngine::pushNominal(quint64 rfBegin, quint64 rfEnd)
     const int track = monitorTrack();
     if (track < 0 || !m_sink || rfEnd <= rfBegin)
         return;
-    if (!m_renderer || m_rendererTrack != track) {
-        m_renderer = std::make_unique<FieldAudioRenderer>(m_tracks[track].source);
-        m_rendererTrack = track;
-    }
+    ensureRenderer(track);
     AlignMap map(alignParams(track), m_tracks[track].source->sampleRate());
     FieldSpan s;
     s.srcStart = map.rfToSource(double(rfBegin));

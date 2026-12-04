@@ -30,3 +30,13 @@ set_tests_properties(export_golden PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     SKIP_RETURN_CODE 77
     TIMEOUT 1800)
+
+# Export with a HiFi RF audio track (R12 with HiFi): needs $TDGUI_SAMPLE_DIR
+# (slice_10s_3s.s16, hifi_rf_8-bit_5msps.flac); exits 77 (skipped) otherwise.
+qt_add_executable(tst_hifiexport tst_hifiexport.cpp)
+target_link_libraries(tst_hifiexport PRIVATE tdgui-app)
+add_test(NAME export_hifi COMMAND tst_hifiexport)
+set_tests_properties(export_hifi PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 900)

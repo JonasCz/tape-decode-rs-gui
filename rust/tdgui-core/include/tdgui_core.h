@@ -550,9 +550,26 @@ bool td_hifi_is_ready(const struct td_hifi *hifi, int64_t frame, int64_t count);
 void td_hifi_prefetch(const struct td_hifi *hifi, int64_t frame, int64_t count);
 
 /**
+ * Min/max overview for drawing a zoomed-out waveform; never decodes.
+ * Splits `count` frames at `frame` into `bins` equal bins and writes 4 floats
+ * per bin to `out` (min L, max L, min R, max R; 4 × bins floats) from an
+ * overview kept for every block decoded so far (256-frame resolution; it is
+ * never evicted, unlike the audio caches). Bins outside the capture are 0.
+ * Bins not decoded yet are NaN and are scheduled for decoding in the
+ * background; returns true when none is NaN. Use `td_hifi_try_read` when a
+ * bin is shorter than 256 frames.
+ */
+bool td_hifi_peaks(const struct td_hifi *hifi,
+                   int64_t frame,
+                   int64_t count,
+                   int32_t bins,
+                   float *out);
+
+/**
  * Information as JSON (free with `td_string_free`): `options` (as given),
  * `audio_rate`, `frames`, `block_frames`, `carriers_hz` [L, R],
- * `deviations_hz` [L, R], `audio_mode`, `last_error` (null if none: an RF
+ * `deviations_hz` [L, R], `audio_mode`, `bias_hz` [L, R] (carrier offset
+ * measured on the most recently decoded block), `last_error` (null if none: an RF
  * read error makes the affected block silent).
  */
 char *td_hifi_info_json(const struct td_hifi *hifi);

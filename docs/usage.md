@@ -22,6 +22,7 @@ layout is remembered.
 | RF sample rate | In MHz (1 to 200; default 40). |
 | Tape profile | A tape-decode profile (default `PAL_VHS`, or the last one used). The box is editable: type a path to use a custom profile file. |
 | Sidecar audio | Optional same-clock audio file (WAV, FLAC, W64, AIFF, RF64). |
+| HiFi RF | Optional same-clock HiFi RF capture, decoded to audio on the fly ([HiFi RF tracks](#hifi-rf-tracks)). |
 
 **Formats.** `u8`/`s8` are 8-bit samples, `s16le`/`u16le` 16-bit little-endian, `f32le` 32-bit float. `flac` is
 a FLAC file of RF samples. Raw files carry no header, so the format and rate must be right; the length of the
@@ -33,7 +34,7 @@ gives the format; a number with a unit in the name (`40msps`, `28.636msps`, `40m
 A name like `video_rf_12-bit_40msps.flac` is read as FLAC at 40 MHz; `capture.flac` as FLAC at 40 MHz;
 `slice.s16` as `s16le` with the rate left as it was. Always check the values. If a MISRC-style
 `*baseband*.wav` or `*audio*.wav` (not `headswitch`) sits next to the capture and no sidecar is set, it is
-suggested as the sidecar.
+suggested as the sidecar; a `*hifi*.flac` (or `.u8`, `.s8`, `.s16`, `.u16`) next to it is suggested as HiFi RF.
 
 **MISRC FLAC.** MISRC stores RF-rate FLAC with the header's sample rate and total sample count both divided
 by 1000. The app scales the header total by RF rate / header rate to get the real length, so the timeline and
@@ -231,7 +232,7 @@ worth of output samples, so audio and video stay locked, and the audio of fields
 skipped.
 
 - Add a file at open time, with *File > Add audio track...*, or in *File > Audio tracks...* (table with
-  enable, file, format, title, language and offset in ms; add and remove).
+  enable, kind (sidecar or HiFi RF), file, format, title, language and offset in ms; add and remove).
 - **A/V offset** (toolbar, -2000 to +2000 ms) nudges the monitored track: positive means the audio starts later
   in the sidecar file. It is stored per track.
 - **Multiple tracks**: all enabled tracks are exported as separate audio streams with their title and
@@ -239,6 +240,26 @@ skipped.
 - The **audio waveform** above the timeline shows the aligned audio of the monitored track around the playhead
   (4 s window, one lane per channel) with in/out markers and peak meters (playback peaks while playing).
 - Audio mutes while video is behind and while paused; the output device is the system default.
+
+### HiFi RF tracks
+
+A HiFi RF capture recorded on the same clock (for example MISRC's `hifi_rf_8-bit_5msps.flac`) can be an audio
+track wherever a sidecar can: *File > Add HiFi RF track...*, *Add HiFi RF...* in *File > Audio tracks...*, the
+*HiFi RF* field when opening, `--hifi` in scripted mode, projects and jobs. It is decoded on the fly (FM
+demodulation, de-emphasis, noise reduction, head-switch and dropout handling) to 48 kHz stereo; audio frame n is
+RF time n / 48000, so it aligns, plays, shows in the waveform strip and exports exactly like a sidecar file
+that starts at RF sample 0.
+
+- **Format and rate** are guessed from the name like the capture's (`5msps` = 5 MHz). If the name states no
+  rate, the app asks for it (scripted mode: `--hifi-rate`).
+- **Options** (*Audio tracks* dialog, *HiFi decoding* box for the selected track): RF format and rate,
+  standard (*Auto* follows the profile's video system: 525 lines = NTSC, else PAL), audio mode, gain, noise
+  reduction (expander), de-emphasis, head-switch interpolation and dropout compensation (*Full*, *Mute*,
+  *Off*). A change reopens the decoder. Only values that differ from the defaults are stored.
+- **Decoding cost.** A cold position takes about 0.1 to 0.3 s to decode; sequential audio is decoded ahead
+  in the background. Playback and the waveform strip never wait for it: audio not decoded yet plays as
+  silence (like *behind - audio muted*) and the strip shows *decoding...* and fills in. Export waits for
+  every block, so the exported audio is complete.
 
 ## No-signal handling
 
@@ -350,6 +371,11 @@ A `.tdproj` file (JSON) records the capture path, format and rate, profile, all 
 with offsets, in/out points, markers, the playhead position and a summary of the field index (so coverage
 returns at once). Paths inside the project folder are stored relative.
 
+Each entry of `audio_tracks` has `kind` (`sidecar`, the default when missing, or `hifi`), `path`, `title`,
+`language`, `enabled` and `offset_seconds`; a HiFi track also has
+`"hifi": {"format": "flac", "rate_hz": 5000000, "options": {...}}` with the options that differ from the
+decoder defaults. Jobs embed the same project JSON.
+
 - The project is **auto-saved** next to the capture as `<capture name>.tdproj` two seconds after a change
   (settings, in/out, markers, audio tracks), every 15 s for the field index, and on exit. If the capture's
   folder is not writable it goes to the application data directory under `projects/`.
@@ -395,6 +421,9 @@ window stays open afterwards. A missing frame or timeout prints `script: ...` on
 | `--options <json>` | Decoder options as a JSON object, using the setting keys of the panel |
 | `--set <json>` | Any GUI/export setting as JSON, applied before opening, e.g. `{"export_profile":"h264"}` |
 | `--sidecar <path>` | Sidecar audio file |
+| `--hifi <path>` | HiFi RF capture as an audio track (repeatable) |
+| `--hifi-format <fmt>`, `--hifi-rate <hz>` | Its format and rate in Hz (e.g. `5e6`); default guessed from the name; a rate is required when the name states none |
+| `--hifi-options <json>` | HiFi decoder options, e.g. `{"expander":false,"doc":"mute"}` (keys of the *HiFi decoding* box: `standard`, `audio_mode`, `gain`, `expander`, `deemphasis`, `head_switch_interpolation`, `doc`, ...) |
 | `--picture <mode>` | `frame`, `split`, `first`, `second`, `stretched` |
 | `--source <mode>` | `decoded`, `luma`, `chroma` |
 | `--range <mode>` | `active`, `full` |
@@ -410,6 +439,7 @@ window stays open afterwards. A missing frame or timeout prints `script: ...` on
 | `--scope <n>` | Show scope tab 0 (waveform), 1 (line scope) or 2 (vectorscope) |
 | `--wait <ms>` | Wait before screenshots (default 300) |
 | `--show-export <png>` | Open the export dialog and save its screenshot |
+| `--show-audio-tracks <png>` | Open the audio tracks dialog and save its screenshot |
 | `--frame-png <png>` | Save the displayed picture |
 | `--screenshot <png>` | Save a screenshot of the main window |
 | `--quit` | Exit after the steps |
@@ -431,6 +461,10 @@ tape-decode-gui --open tape_28msps.u8 --profile NTSC_VHS --picture split --sourc
 xvfb-run -a tape-decode-gui --open capture.flac --sidecar baseband.wav \
     --in 1200000000 --out 1600000000 --set '{"export_profile":"h264"}' --export out.mkv --quit
 
+# Export with the HiFi audio decoded from its RF capture
+xvfb-run -a tape-decode-gui --open video_rf_12-bit_40msps.flac --hifi hifi_rf_8-bit_5msps.flac \
+    --in 400000000 --out 800000000 --export hifi.mkv --quit
+
 # How long does it take to buffer for a 10 s preview?
 xvfb-run -a tape-decode-gui --open capture.flac --seek-time 60 --preview-seconds 10 --quit
 
@@ -451,3 +485,4 @@ TDGUI_SAMPLE_DIR=/data/samples xvfb-run -a tape-decode-gui --selftest
 | Picture is noise or "No valid fields" everywhere | Wrong profile or sample rate; try another profile or `--rate`. |
 | Preview stutters | Choose *Slow motion* or *Buffer then play*, use *Preview N seconds*, lower the decoder cost (Preview quality: luma only, 2D chroma), raise *Preview threads*. |
 | Audio is early or late | Adjust *A/V offset*; check that the sidecar was recorded on the same clock. |
+| HiFi track is noise or silent | Check its RF rate and the *Standard* (PAL/NTSC) in *File > Audio tracks...*. |

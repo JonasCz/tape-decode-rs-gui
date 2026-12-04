@@ -7,13 +7,26 @@
 #include <QString>
 #include <QVector>
 
+struct AudioTrack;
+
 struct ProjectTrack
 {
+    QString kind = QStringLiteral("sidecar"); // "sidecar" (default when missing) or "hifi"
     QString path;
     QString title;
     QString language;
     bool enabled = true;
     double offsetSeconds = 0;
+    // kind "hifi": the HiFi RF capture's format (td::formatName), rate and
+    // the decoder options the user set (td_hifi_defaults_json keys).
+    QString hifiFormat;
+    double hifiRateHz = 0;
+    QJsonObject hifiOptions;
+    bool isHiFi() const { return kind == QLatin1String("hifi"); }
+
+    static ProjectTrack fromAudioTrack(const AudioTrack &t);
+    // Fills `out` (without opening its source); false for an unknown HiFi format.
+    bool toAudioTrack(AudioTrack *out, QString *error) const;
 };
 
 struct Project

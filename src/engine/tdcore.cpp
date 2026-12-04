@@ -131,6 +131,20 @@ bool guessFormat(const QString &path, InputFormat *fmt, double *rfHz)
     return true;
 }
 
+bool guessStatedFormat(const QString &path, InputFormat *fmt, double *rfHz)
+{
+    double hz = 0;
+    if (!guessFormat(path, fmt, &hz))
+        return false;
+    // The same "number + rate unit" tokens td_format_guess accepts
+    // ("5msps", "28.636mhz", "20_msps", "10m"), in the name without extension.
+    static const QRegularExpression stated(
+        QStringLiteral("(^|[^a-z0-9.])\\d+(\\.\\d+)?(msps|mhz|ksps|khz|ms|m|[_ -](msps|mhz))([^a-z0-9.]|$)"));
+    const QString stem = QFileInfo(path).completeBaseName().toLower();
+    *rfHz = stated.match(stem).hasMatch() ? hz : 0;
+    return true;
+}
+
 QString coreVersion()
 {
     return QString::fromUtf8(td_core_version());
@@ -349,5 +363,46 @@ quint64 ExportDecode::position() const
 {
     return td_export_position(m_handle);
 }
+
+// --- HiFi ---
+
+QByteArray hifiDefaultsJson()
+{
+    QByteArray out = takeBytes(td_hifi_defaults_json());
+    return out.isEmpty() ? QByteArray("{}") : out;
+}
+
+std::unique_ptr<HiFi> HiFi::open(const QString &path, InputFormat fmt, double rfHz, const QByteArray &optionsJson,
+                                 QString *error)
+{
+    char *err = nullptr;
+    td_hifi *h = td_hifi_open(path.toUtf8().constData(), toC(fmt), rfHz,
+                              optionsJson.isEmpty() ? nullptr : optionsJson.constData(), &err);
+    if (!h) {
+        const QString e = takeString(err);
+        if (error)
+            *error = e.isEmpty() ? QStringLiteral("cannot open HiFi RF") : e;
+        return nullptr;
+    }
+    std::unique_ptr<HiFi> d(new HiFi);
+    d->m_handle = h;
+    return d;
+}
+
+HiFi::~HiFi()
+{
+    if (m_handle)
+        td_hifi_free(m_handle);
+}
+
+double HiFi::sampleRate() const { return td_hifi_sample_rate(m_handle); }
+int HiFi::channels() const { return int(td_hifi_channels(m_handle)); }
+qint64 HiFi::frames() const { return td_hifi_frames(m_handle); }
+bool HiFi::read(qint64 frame, int count, float *out) const { return td_hifi_read(m_handle, frame, count, out); }
+bool HiFi::tryRead(qint64 frame, int count, float *out) const { return td_hifi_try_read(m_handle, frame, count, out); }
+bool HiFi::isReady(qint64 frame, qint64 count) const { return td_hifi_is_ready(m_handle, frame, count); }
+void HiFi::prefetch(qint64 frame, qint64 count) const { td_hifi_prefetch(m_handle, frame, count); }
+bool HiFi::peaks(qint64 frame, qint64 count, int bins, float *out) const { return td_hifi_peaks(m_handle, frame, count, bins, out); }
+QByteArray HiFi::infoJson() const { return takeBytes(td_hifi_info_json(m_handle)); }
 
 } // namespace td

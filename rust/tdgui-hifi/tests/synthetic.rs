@@ -156,3 +156,21 @@ fn deemphasis_and_expander_levels() {
     let db = 20.0 * (hi / lo).log10();
     assert!((db - 12.04).abs() < 0.3, "{db} dB");
 }
+
+#[test]
+fn overview_converges_beyond_the_caches() {
+    // 40 s (80 blocks, more than the 64-block audio cache), loud L tone
+    let rf = synth_fm(RATE, 40.0, [1.4e6, 1.8e6], [150e3, 150e3], |t| 0.5 * (2.0 * PI * 300.0 * t).sin(), |_| 0.0);
+    let s = stream(rf, RATE, &raw_options());
+    let bins = 200;
+    let mut out = vec![[0.0f32; 4]; bins];
+    let t = std::time::Instant::now();
+    while !s.peaks(0, s.frames(), bins, &mut out) {
+        assert!(t.elapsed().as_secs() < 120, "overview never completed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for v in &out[2..bins - 2] {
+        assert!((v[1] - 0.5).abs() < 0.02 && (v[0] + 0.5).abs() < 0.02, "{v:?}");
+        assert!(v[2].abs() < 0.05 && v[3].abs() < 0.05, "{v:?}");
+    }
+}

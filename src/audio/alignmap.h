@@ -57,6 +57,9 @@ public:
     FieldAudioRenderer &operator=(const FieldAudioRenderer &) = delete;
     int channels() const;
     void reset();
+    // Read with AudioSource::tryRead (silence where the source is not ready)
+    // instead of blocking: for playback on the UI thread. Default: blocking.
+    void setNonBlocking(bool on) { m_nonBlocking = on; }
     // Appends span.outLen interleaved frames to `out`.
     void render(const FieldSpan &span, QVector<float> &out);
 
@@ -67,5 +70,6 @@ private:
     int m_quality;
     qint64 m_readPos = 0;
     double m_expected = -1e300;
+    bool m_nonBlocking = false;
     QVector<float> m_inBuf;
 };

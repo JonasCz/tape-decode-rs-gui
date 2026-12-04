@@ -10,6 +10,7 @@
 #include <QThread>
 #include <QTextStream>
 
+#include "app/audiotracksdialog.h"
 #include "app/mainwindow.h"
 #include "engine/previewengine.h"
 #include "engine/playback.h"
@@ -53,6 +54,10 @@ void addOptions(QCommandLineParser &p)
         {"profile", "Tape profile. Default: PAL_VHS.", "name"},
         {"options", "Decoder options as a JSON object.", "json"},
         {"sidecar", "Sidecar audio file.", "path"},
+        {"hifi", "HiFi RF capture as an audio track (repeatable).", "path"},
+        {"hifi-format", "HiFi RF format (u8, s8, s16le, u16le, f32le, flac). Default: guessed.", "fmt"},
+        {"hifi-rate", "HiFi RF sample rate in Hz (e.g. 5e6). Default: from the file name.", "hz"},
+        {"hifi-options", "HiFi decoder options as a JSON object (e.g. {\"expander\":false}).", "json"},
         {"seek", "Seek to an RF sample.", "sample"},
         {"seek-time", "Seek to an RF time in seconds.", "seconds"},
         {"settle", "Wait this long (ms) after seeking, before stepping.", "ms"},
@@ -72,6 +77,7 @@ void addOptions(QCommandLineParser &p)
         {"set", "Set GUI/export settings from a JSON object (e.g. {\"export_profile\":\"h264\"}).", "json"},
         {"show-jobs", "Open the Jobs window on the --enqueue queue (or the default) and save its screenshot.", "png"},
         {"show-export", "Open the export window and save its screenshot to this file.", "png"},
+        {"show-audio-tracks", "Open the audio tracks dialog and save its screenshot to this file.", "png"},
         {"index-seconds", "Run the background indexer for N seconds, then report the indexed fields.", "n"},
         {"wait", "Wait this long (ms) before screenshots.", "ms"},
         {"screenshot", "Save a screenshot of the main window.", "png"},
@@ -118,6 +124,25 @@ int run(MainWindow *w, const QCommandLineParser &p)
     if (p.isSet("options"))
         req.optionsJson = p.value("options").toUtf8();
     req.sidecar = p.value("sidecar");
+    for (const QString &path : p.values("hifi")) {
+        OpenRequest::HiFi h;
+        h.path = path;
+        HiFiSource::guess(path, &h.params);
+        if (p.isSet("hifi-format") && !td::formatFromName(p.value("hifi-format"), &h.params.format))
+            return fail(QStringLiteral("unknown HiFi format %1").arg(p.value("hifi-format")));
+        if (p.isSet("hifi-rate"))
+            h.params.rfHz = p.value("hifi-rate").toDouble();
+        if (!(h.params.rfHz > 0))
+            return fail(QStringLiteral("%1: the name states no sample rate; give --hifi-rate").arg(path));
+        if (p.isSet("hifi-options")) {
+            QJsonParseError pe;
+            const QJsonDocument d = QJsonDocument::fromJson(p.value("hifi-options").toUtf8(), &pe);
+            if (!d.isObject())
+                return fail(QStringLiteral("--hifi-options: %1").arg(pe.errorString()));
+            h.params.options = d.object();
+        }
+        req.hifi << h;
+    }
 
     if (p.isSet("set"))
         w->settings()->setValues(QJsonDocument::fromJson(p.value("set").toUtf8()).object());
@@ -130,6 +155,9 @@ int run(MainWindow *w, const QCommandLineParser &p)
     if (!waitUntil([&] { return e->currentFrame() != nullptr; }, 60000))
         return fail(QStringLiteral("no frame after open"));
     out << "opened: first frame at sample " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n" << Qt::flush;
+    for (const AudioTrack &t : w->audio()->tracks())
+        out << "audio track: " << (t.isHiFi() ? "hifi " : "sidecar ") << t.path << " " << t.source->sampleRate() << " Hz "
+            << t.source->channels() << " ch " << t.source->frames() << " frames\n" << Qt::flush;
 
     if (p.isSet("picture")) {
         const QStringList modes{"frame", "split", "first", "second", "stretched"};
@@ -299,6 +327,13 @@ int run(MainWindow *w, const QCommandLineParser &p)
         waitUntil([] { return false; }, 500);
         if (!w->exportDialog()->grab().save(p.value("show-export")))
             return fail(QStringLiteral("cannot save %1").arg(p.value("show-export")));
+    }
+    if (p.isSet("show-audio-tracks")) {
+        AudioTracksDialog d(w->audio(), w);
+        d.show();
+        waitUntil([] { return false; }, 500);
+        if (!d.grab().save(p.value("show-audio-tracks")))
+            return fail(QStringLiteral("cannot save %1").arg(p.value("show-audio-tracks")));
     }
     if (p.isSet("frame-png")) {
         if (!w->view()->composedImage().save(p.value("frame-png")))

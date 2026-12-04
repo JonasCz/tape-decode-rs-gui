@@ -11,6 +11,9 @@
 AudioWaveform::AudioWaveform(AudioEngine *audio, QWidget *parent) : QWidget(parent), m_audio(audio)
 {
     setMinimumHeight(60);
+    m_poll.setSingleShot(true);
+    m_poll.setInterval(80);
+    connect(&m_poll, &QTimer::timeout, this, qOverload<>(&QWidget::update));
     connect(audio, &AudioEngine::tracksChanged, this, qOverload<>(&QWidget::update));
 }
 
@@ -57,7 +60,7 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     const int track = m_audio->monitorTrack();
     if (track < 0) {
         p.setPen(Qt::gray);
-        p.drawText(rect(), Qt::AlignCenter, tr("No sidecar audio — File ▸ Add audio track…"));
+        p.drawText(rect(), Qt::AlignCenter, tr("No audio track — File ▸ Add audio track… or Add HiFi RF track…"));
         return;
     }
     const AudioTrack &t = m_audio->tracks()[track];
@@ -91,25 +94,69 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     const int chunk = std::max(1, int(std::ceil(perPx)));
     buf.resize(chunk * ch);
     QVector<float> frameLevel(ch, 0.f);
-    for (int x = 0; x < W; ++x) {
-        const qint64 a = qint64(std::floor(s0 + x * perPx));
-        src->read(a, chunk, buf.data());
-        for (int c = 0; c < ch; ++c) {
-            float lo = 0, hi = 0;
-            for (int i = 0; i < chunk; ++i) {
-                const float v = buf[i * ch + c];
-                lo = std::min(lo, v);
-                hi = std::max(hi, v);
+    // Never block the UI thread on a decoding source: if the window is not
+    // decoded yet, request it (the half from the playhead last, so it is
+    // decoded first), draw what is ready and repaint shortly.
+    // Frames outside the source are silence and always "ready".
+    const qint64 nFrames = src->frames();
+    auto clampFrame = [&](qint64 f) { return std::clamp<qint64>(f, 0, nFrames); };
+    auto ready = [&](qint64 a, qint64 b) {
+        a = clampFrame(a);
+        b = clampFrame(b);
+        return b <= a || src->isReady(a, b - a);
+    };
+    const int ovFrames = src->overviewFrames();
+    bool allReady = true;
+    auto drawColumn = [&](int x, int c, float lo, float hi) {
+        const int mid = area.top() + laneH * c + laneH / 2;
+        const QColor col = c == 0 ? QColor(90, 200, 140) : QColor(110, 160, 240);
+        p.setPen(col);
+        p.drawLine(QPointF(area.left() + x, mid - hi * laneH / 2), QPointF(area.left() + x, mid - lo * laneH / 2));
+        const double rfx = rf0 + (x + 0.5) / W * 2 * half;
+        if (rfx >= double(m_frameBegin) && rfx < double(m_frameEnd))
+            frameLevel[c] = std::max(frameLevel[c], std::max(std::abs(lo), std::abs(hi)));
+    };
+    if (ovFrames > 0 && perPx >= ovFrames && W > 0) {
+        // Zoomed out over a decoding source: its overview (kept for every
+        // decoded block) converges for any span, unlike the audio caches.
+        QVector<float> ov(4 * W);
+        const qint64 f0 = qint64(std::floor(s0));
+        allReady = src->overview(f0, qint64(std::ceil(s1)) - f0, W, ov.data());
+        for (int x = 0; x < W; ++x)
+            for (int c = 0; c < std::min(ch, 2); ++c) {
+                const float lo = ov[4 * x + 2 * c], hi = ov[4 * x + 2 * c + 1];
+                if (!std::isnan(lo) && !std::isnan(hi))
+                    drawColumn(x, c, lo, hi);
             }
-            const int mid = area.top() + laneH * c + laneH / 2;
-            const QColor col = c == 0 ? QColor(90, 200, 140) : QColor(110, 160, 240);
-            p.setPen(col);
-            p.drawLine(QPointF(area.left() + x, mid - hi * laneH / 2), QPointF(area.left() + x, mid - lo * laneH / 2));
-            const double rfx = rf0 + (x + 0.5) / W * 2 * half;
-            if (rfx >= double(m_frameBegin) && rfx < double(m_frameEnd))
-                frameLevel[c] = std::max(frameLevel[c], std::max(std::abs(lo), std::abs(hi)));
+    } else {
+        const qint64 w0 = clampFrame(qint64(std::floor(s0)));
+        const qint64 w1 = clampFrame(qint64(std::ceil(s1)) + chunk);
+        const qint64 wMid = std::clamp<qint64>(qint64(std::floor(map.rfToSource(double(m_pos)))), w0, w1);
+        allReady = ready(w0, w1);
+        if (!allReady) {
+            if (wMid > w0)
+                src->prefetch(w0, wMid - w0);
+            if (w1 > wMid)
+                src->prefetch(wMid, w1 - wMid);
+        }
+        for (int x = 0; x < W; ++x) {
+            const qint64 a = qint64(std::floor(s0 + x * perPx));
+            if (!allReady && !ready(a, a + chunk))
+                continue;
+            src->tryRead(a, chunk, buf.data());
+            for (int c = 0; c < ch; ++c) {
+                float lo = 0, hi = 0;
+                for (int i = 0; i < chunk; ++i) {
+                    const float v = buf[i * ch + c];
+                    lo = std::min(lo, v);
+                    hi = std::max(hi, v);
+                }
+                drawColumn(x, c, lo, hi);
+            }
         }
     }
+    if (!allReady)
+        m_poll.start();
     // playhead
     p.setPen(QPen(QColor(240, 70, 70), 1));
     p.drawLine(QPointF(xFor(double(m_pos)), area.top()), QPointF(xFor(double(m_pos)), area.bottom()));
@@ -127,5 +174,9 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     }
     p.setPen(QColor(170, 170, 170));
     p.drawText(area.adjusted(4, 2, -4, -2), Qt::AlignTop | Qt::AlignRight,
-               tr("%1 · %2 Hz · offset %3 ms").arg(t.title).arg(src->sampleRate()).arg(t.offsetSeconds * 1000, 0, 'f', 1));
+               tr("%1%2 · %3 Hz · offset %4 ms%5")
+                   .arg(t.isHiFi() ? tr("HiFi · ") : QString(), t.title)
+                   .arg(src->sampleRate())
+                   .arg(t.offsetSeconds * 1000, 0, 'f', 1)
+                   .arg(allReady ? QString() : tr(" · decoding…")));
 }

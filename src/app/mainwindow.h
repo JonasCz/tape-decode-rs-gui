@@ -5,6 +5,7 @@
 #include <QTimer>
 
 #include "engine/frame.h"
+#include "audio/hifisource.h"
 #include "engine/tdcore.h"
 
 class PreviewEngine;
@@ -40,6 +41,12 @@ struct OpenRequest
     QString profile = QStringLiteral("PAL_VHS");
     QByteArray optionsJson = "{}";
     QString sidecar;
+    struct HiFi
+    {
+        QString path;
+        HiFiParams params; // format, rate (must be > 0) and options
+    };
+    QVector<HiFi> hifi;    // optional HiFi RF captures (audio tracks)
 };
 
 class MainWindow : public QMainWindow
@@ -61,6 +68,8 @@ public:
     AudioEngine *audio() const { return m_audio; }
     PlaybackController *playback() const { return m_playback; }
     bool addAudioTrack(const QString &path, QString *error = nullptr);
+    // A HiFi RF capture as an audio track (params.rfHz must be set).
+    bool addHiFiTrack(const QString &path, const HiFiParams &params, QString *error = nullptr);
     VideoView *view() const { return m_view; }
     Timeline *timeline() const { return m_timeline; }
     QDockWidget *settingsDock() const { return m_settingsDock; }

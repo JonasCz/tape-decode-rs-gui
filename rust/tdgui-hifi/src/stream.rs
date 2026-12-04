@@ -36,6 +36,8 @@ pub const WARMUP_BLOCKS: i64 = 1;
 const READ_AHEAD_BLOCKS: i64 = 3;
 const MAX_FRONT_BLOCKS: usize = 64;
 const MAX_POST_BLOCKS: usize = 64;
+/// Frames per overview bucket (min/max per channel, kept for every block).
+pub const OVERVIEW_FRAMES: i64 = 256;
 
 /// RF samples on demand. `start` may be negative and the range may run past
 /// the end of the capture: those samples read as 0.
@@ -91,8 +93,14 @@ struct State {
     post_busy: HashSet<i64>,
     readers: Vec<Box<dyn RfReader>>,
     prefetch: VecDeque<i64>,
+    /// Low priority (overview): served only when `prefetch` is empty.
+    background: VecDeque<i64>,
+    background_set: HashSet<i64>,
     shutdown: bool,
     last_error: Option<String>,
+    /// Per decoded block: [min L, max L, min R, max R] per OVERVIEW_FRAMES
+    /// bucket. Never evicted (≈ 11 MB per hour at 48 kHz).
+    overview: HashMap<i64, Arc<Vec<[f32; 4]>>>,
     /// Carrier bias of the most recently decoded block (Hz).
     bias_hz: [f64; 2],
 }
@@ -143,9 +151,12 @@ impl HifiStream {
                 post_busy: HashSet::new(),
                 readers: Vec::new(),
                 prefetch: VecDeque::new(),
+                background: VecDeque::new(),
+                background_set: HashSet::new(),
                 shutdown: false,
                 last_error: None,
                 bias_hz: [0.0; 2],
+                overview: HashMap::new(),
             }),
             cond: Condvar::new(),
             work: Condvar::new(),
@@ -241,6 +252,68 @@ impl HifiStream {
         (first..=last).all(|b| st.post.contains(b))
     }
 
+    /// Min/max overview for drawing a zoomed-out waveform, never decoding:
+    /// splits `[frame, frame + count)` into `bins` equal bins and writes
+    /// `[min L, max L, min R, max R]` per bin from the overview of decoded
+    /// blocks (resolution OVERVIEW_FRAMES). Bins outside the capture are 0;
+    /// bins whose blocks were never decoded are NaN and those blocks are
+    /// scheduled in the background. Returns true when no bin is NaN. The
+    /// overview outlives the audio caches, so this converges for any span.
+    pub fn peaks(&self, frame: i64, count: i64, bins: usize, out: &mut [[f32; 4]]) -> bool {
+        let s = &self.shared;
+        let bins = bins.min(out.len());
+        let mut missing: Vec<i64> = Vec::new();
+        {
+            let st = s.state.lock().unwrap();
+            for (i, o) in out[..bins].iter_mut().enumerate() {
+                let a = frame + (count as i128 * i as i128 / bins as i128) as i64;
+                let b = (frame + (count as i128 * (i as i128 + 1) / bins as i128) as i64).max(a + 1);
+                let (a, b) = (a.max(0), b.min(s.total_frames));
+                *o = [0.0; 4];
+                if a >= b {
+                    continue;
+                }
+                let mut acc = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+                let mut nan = false;
+                let mut f = a;
+                while f < b {
+                    let blk = f.div_euclid(s.block_frames);
+                    let blk_end = ((blk + 1) * s.block_frames).min(b);
+                    match st.overview.get(&blk) {
+                        Some(ov) => {
+                            let k0 = ((f - blk * s.block_frames) / OVERVIEW_FRAMES) as usize;
+                            let k1 = ((blk_end - 1 - blk * s.block_frames) / OVERVIEW_FRAMES) as usize;
+                            for v in &ov[k0..=k1.min(ov.len() - 1)] {
+                                acc = [acc[0].min(v[0]), acc[1].max(v[1]), acc[2].min(v[2]), acc[3].max(v[3])];
+                            }
+                        }
+                        None => {
+                            nan = true;
+                            if missing.last() != Some(&blk) {
+                                missing.push(blk);
+                            }
+                        }
+                    }
+                    f = blk_end;
+                }
+                *o = if nan { [f32::NAN; 4] } else { acc };
+            }
+        }
+        if missing.is_empty() {
+            return true;
+        }
+        missing.dedup();
+        let mut st = s.state.lock().unwrap();
+        for b in missing {
+            if !st.post_busy.contains(&b) && st.background_set.insert(b) {
+                st.background.push_back(b);
+            }
+        }
+        drop(st);
+        s.work.notify_all();
+        false
+    }
+
     /// Decode `count` frames at `frame` in the background (most recent
     /// request first).
     pub fn prefetch(&self, frame: i64, count: usize) {
@@ -304,8 +377,8 @@ impl HifiStream {
             }
             added = true;
         }
-        // Stale requests (e.g. read-ahead before a seek) are dropped.
-        st.prefetch.truncate(32);
+        // Bound the queue (overview requests can be long).
+        st.prefetch.truncate(4096);
         if added {
             self.shared.work.notify_all();
         }
@@ -318,6 +391,8 @@ impl Drop for HifiStream {
             let mut st = self.shared.state.lock().unwrap();
             st.shutdown = true;
             st.prefetch.clear();
+            st.background.clear();
+            st.background_set.clear();
         }
         self.shared.work.notify_all();
         if let Some(w) = self.worker.take() {
@@ -336,6 +411,13 @@ fn prefetch_worker(weak: Weak<Shared>) {
                     return;
                 }
                 if let Some(b) = st.prefetch.pop_front() {
+                    break b;
+                }
+                if let Some(b) = st.background.pop_front() {
+                    st.background_set.remove(&b);
+                    if st.overview.contains_key(&b) {
+                        continue;
+                    }
                     break b;
                 }
                 st = shared.work.wait(st).unwrap();
@@ -467,8 +549,19 @@ impl Shared {
         for i in start..=b {
             out = chain.process(by_index[&i]);
         }
+        let overview: Vec<[f32; 4]> = out
+            .chunks(2 * OVERVIEW_FRAMES as usize)
+            .map(|c| {
+                let mut m = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+                for f in c.chunks_exact(2) {
+                    m = [m[0].min(f[0]), m[1].max(f[0]), m[2].min(f[1]), m[3].max(f[1])];
+                }
+                m
+            })
+            .collect();
         let out = Arc::new(out);
         let mut st = self.state.lock().unwrap();
+        st.overview.insert(b, Arc::new(overview));
         st.post.insert(b, out.clone());
         st.post_busy.remove(&b);
         self.cond.notify_all();

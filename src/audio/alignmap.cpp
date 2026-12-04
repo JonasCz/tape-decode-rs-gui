@@ -80,7 +80,10 @@ long FieldAudioRenderer::callback(void *self, float **data)
     auto *r = static_cast<FieldAudioRenderer *>(self);
     constexpr int kChunk = 512;
     r->m_inBuf.resize(kChunk * r->m_source->channels());
-    r->m_source->read(r->m_readPos, kChunk, r->m_inBuf.data());
+    if (r->m_nonBlocking)
+        r->m_source->tryRead(r->m_readPos, kChunk, r->m_inBuf.data());
+    else
+        r->m_source->read(r->m_readPos, kChunk, r->m_inBuf.data());
     r->m_readPos += kChunk;
     *data = r->m_inBuf.data();
     return kChunk;

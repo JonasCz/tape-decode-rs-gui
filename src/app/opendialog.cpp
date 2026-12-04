@@ -51,6 +51,14 @@ OpenDialog::OpenDialog(QWidget *parent) : QDialog(parent)
     row2->addWidget(browseAudio);
     form->addRow(tr("Sidecar audio:"), row2);
 
+    m_hifi = new QLineEdit;
+    m_hifi->setPlaceholderText(tr("optional: same-clock HiFi RF capture, decoded on the fly"));
+    auto *browseHiFi = new QPushButton(tr("Browse…"));
+    auto *row3 = new QHBoxLayout;
+    row3->addWidget(m_hifi, 1);
+    row3->addWidget(browseHiFi);
+    form->addRow(tr("HiFi RF:"), row3);
+
     m_hint = new QLabel;
     m_hint->setWordWrap(true);
     m_hint->setStyleSheet(QStringLiteral("color: gray"));
@@ -65,6 +73,7 @@ OpenDialog::OpenDialog(QWidget *parent) : QDialog(parent)
 
     connect(browse, &QPushButton::clicked, this, &OpenDialog::browse);
     connect(browseAudio, &QPushButton::clicked, this, &OpenDialog::browseSidecar);
+    connect(browseHiFi, &QPushButton::clicked, this, &OpenDialog::browseHiFi);
     connect(m_path, &QLineEdit::editingFinished, this, &OpenDialog::guess);
 
     QSettings s;
@@ -82,6 +91,7 @@ td::InputFormat OpenDialog::format() const { return td::InputFormat(m_format->cu
 double OpenDialog::rfHz() const { return m_rate->value() * 1e6; }
 QString OpenDialog::profile() const { return m_profile->currentText(); }
 QString OpenDialog::sidecarPath() const { return m_sidecar->text(); }
+QString OpenDialog::hifiPath() const { return m_hifi->text(); }
 
 void OpenDialog::setProfile(const QString &profile)
 {
@@ -112,6 +122,14 @@ void OpenDialog::browseSidecar()
         m_sidecar->setText(f);
 }
 
+void OpenDialog::browseHiFi()
+{
+    const QString f = QFileDialog::getOpenFileName(this, tr("HiFi RF capture"), QFileInfo(path()).absolutePath(),
+        tr("RF captures (*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin);;All files (*)"));
+    if (!f.isEmpty())
+        m_hifi->setText(f);
+}
+
 void OpenDialog::guess()
 {
     td::InputFormat fmt = format();
@@ -130,6 +148,18 @@ void OpenDialog::guess()
         for (const QString &w : wavs)
             if (!w.contains(QStringLiteral("headswitch"), Qt::CaseInsensitive)) {
                 m_sidecar->setText(dir.filePath(w));
+                break;
+            }
+    }
+    // ... and a HiFi RF capture (MISRC: "hifi_rf_8-bit_5msps.flac").
+    if (m_hifi->text().isEmpty()) {
+        const QDir dir = QFileInfo(path()).absoluteDir();
+        const QStringList rfs = dir.entryList({QStringLiteral("*hifi*.flac"), QStringLiteral("*hifi*.u8"), QStringLiteral("*hifi*.s8"),
+                                               QStringLiteral("*hifi*.s16"), QStringLiteral("*hifi*.u16")},
+                                              QDir::Files);
+        for (const QString &r : rfs)
+            if (QFileInfo(dir.filePath(r)) != QFileInfo(path())) {
+                m_hifi->setText(dir.filePath(r));
                 break;
             }
     }

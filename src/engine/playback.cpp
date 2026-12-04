@@ -92,6 +92,8 @@ void PlaybackController::startPlaying()
     m_framesShown = 0;
     m_previewShown = 0;
     // Audio plays in every mode while video keeps up; it mutes while behind.
+    if (m_audio && m_engine->currentFrame())
+        m_audio->prefetch(m_engine->currentFrame()->begin);
     m_audioOn = m_audio && m_audio->start();
     if (m_audio)
         m_audio->setMuted(false);

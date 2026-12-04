@@ -15,6 +15,7 @@ struct td_spec;
 struct td_session;
 struct td_export;
 struct td_cancel;
+struct td_hifi;
 
 namespace td {
 
@@ -25,6 +26,10 @@ bool formatFromName(const QString &name, InputFormat *fmt);
 // Guess format/rate from a file name (MISRC / cxadc conventions). Returns false
 // when nothing could be guessed; outputs are left untouched for unknown parts.
 bool guessFormat(const QString &path, InputFormat *fmt, double *rfHz);
+// Like guessFormat, but the rate is only taken when the name states one
+// (td_format_guess falls back to 40 MHz for FLAC, which is wrong for a HiFi
+// capture); *rfHz is set to 0 otherwise. Returns false when the format is unknown.
+bool guessStatedFormat(const QString &path, InputFormat *fmt, double *rfHz);
 
 QString coreVersion();
 QStringList profileNames();
@@ -138,6 +143,36 @@ private:
     td_export *m_handle = nullptr;
     SourcePtr m_source;
     SpecPtr m_spec;
+};
+
+// HiFi RF decoder (td_hifi_*): stereo audio with random access, on the RF
+// clock (output frame n = RF time n / sampleRate()). Thread-safe.
+QByteArray hifiDefaultsJson(); // all options with their defaults
+
+class HiFi
+{
+public:
+    static std::unique_ptr<HiFi> open(const QString &path, InputFormat fmt, double rfHz,
+                                      const QByteArray &optionsJson, QString *error);
+    ~HiFi();
+    HiFi(const HiFi &) = delete;
+    HiFi &operator=(const HiFi &) = delete;
+    double sampleRate() const;
+    int channels() const;
+    qint64 frames() const;
+    // Blocking: decodes as needed.
+    bool read(qint64 frame, int count, float *out) const;
+    // Non-blocking: false (and silence) when not decoded yet; schedules the decode.
+    bool tryRead(qint64 frame, int count, float *out) const;
+    bool isReady(qint64 frame, qint64 count) const;
+    void prefetch(qint64 frame, qint64 count) const;
+    // td_hifi_peaks: bins × [min L, max L, min R, max R], NaN = not decoded yet.
+    bool peaks(qint64 frame, qint64 count, int bins, float *out) const;
+    QByteArray infoJson() const;
+
+private:
+    HiFi() = default;
+    td_hifi *m_handle = nullptr;
 };
 
 } // namespace td
