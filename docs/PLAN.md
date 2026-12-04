@@ -837,3 +837,46 @@ These mirror the conventions of `JonasCz/MarvinCapture` (`.github/workflows/buil
   under `xvfb-run` (virtual X11 display). A `--selftest` / scripted mode
   opens a sample slice, seeks, renders and screenshots, so CI and developers
   can verify the GUI headlessly.
+
+---
+
+## 12. Implementation notes (v0.1)
+
+Recorded during implementation; upstream divergences themselves are in
+`docs/UPSTREAM.md` (D1–D8). Notable differences from the text above:
+
+- **Divergence numbering.** D5 (TBC video parameters derived from the request
+  before decoding), D6 (tbc-chroma-decoder's `comb.cpp` without ONNX
+  Runtime/CUDA: the NN 3D decoders are listed but unavailable), D7 (tbc-tools
+  logic re-expressed in `src/stages/`) and D8 (tbc-video-export's ffmpeg
+  command building re-implemented) were added.
+- **Seek.** A preview seek starts a session 3 fields before the target and
+  shows the frame containing it (first frame after it inside no-signal
+  stretches). `td_session_open_seek` exists in the C ABI for callers that want
+  the "first field at/after the target" semantics of §4.2 directly.
+- **Preview playback.** "Up to T worker sessions" is implemented as N−1
+  helper sessions decoding 40-field segments ahead of the playhead (setting
+  *Decode threads*, default cores − 1), stitched by `fileLoc` contiguity. The
+  progress ring on the play button is a status text ("starting in ~x s").
+  "Preview N seconds" always buffers and plays in real time; the mode box
+  applies to plain Play.
+- **Audio.** Playback monitors the first enabled track; export writes every
+  enabled track. Headswitch-based auto-calibration was not attempted: the
+  sample capture's ch3 has no usable 25 Hz head-switch component. Alignment is
+  verified by the export golden test (cross-correlation against the resampled
+  source span) and AlignMap unit tests; AAA's `stream-align` was not run.
+- **Export.** Spans without fields (no signal) are skipped, not filled with
+  black. Raw PCM inputs to ffmpeg need `-probesize 32 -analyzeduration 0`
+  (otherwise ffmpeg waits for seconds of audio while the video pipe is full).
+  The d10 profile's VBI line preset is not applied to the chroma decoder.
+- **Settings.** The ffmpeg path is an export setting; the preview-quality
+  knobs are luma only, 2D chroma and read-ahead/threads (no "every other
+  field" knob).
+- **Tests.** Golden equivalence, seek, FLAC (MISRC and normal), AlignMap,
+  no-signal (manual check on a synthetic capture) and ffmpeg-argument tests
+  exist; golden tests run only with `TDGUI_SAMPLE_DIR` (not in CI, which has
+  no sample data). Per-run performance tracking in CI is not implemented.
+- **Platforms.** Linux packaging was verified end to end (the `.deb` installs
+  and passes `--selftest`); the tree builds against Qt 6.2.4 (the 22.04
+  baseline). macOS and Windows scripts and both workflows are lint-checked but
+  have not run.
