@@ -1,0 +1,340 @@
+#include "widgets/videoview.h"
+
+#include <QMouseEvent>
+#include <QPainter>
+#include <QWheelEvent>
+
+#include <cmath>
+
+namespace {
+// Default active frame lines as tbc-chroma-decoder uses them.
+void activeLines(const VideoParams &p, int *first, int *last)
+{
+    const bool is525 = p.fieldHeight < 290;
+    *first = is525 ? 40 : 44;
+    *last = is525 ? 525 : 620;
+    *last = std::min(*last, p.fieldHeight * 2);
+}
+} // namespace
+
+VideoView::VideoView(QWidget *parent) : QWidget(parent)
+{
+    setMouseTracking(true);
+    setMinimumSize(320, 240);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+}
+
+void VideoView::setFrame(const FramePtr &frame, const QImage &image, const VideoParams &params)
+{
+    m_frame = frame;
+    m_image = image;
+    m_params = params;
+    m_layoutDirty = true;
+    update();
+}
+
+void VideoView::clearFrame()
+{
+    m_frame.reset();
+    m_image = QImage();
+    m_layoutDirty = true;
+    update();
+}
+
+void VideoView::setPicture(Picture p)
+{
+    m_picture = p;
+    m_layoutDirty = true;
+    update();
+}
+
+void VideoView::setRange(Range r)
+{
+    m_range = r;
+    m_layoutDirty = true;
+    update();
+}
+
+void VideoView::setAspectCorrection(bool on)
+{
+    m_aspect = on;
+    update();
+}
+
+void VideoView::setShowDropouts(bool on)
+{
+    m_dropouts = on;
+    update();
+}
+
+void VideoView::setShowGuides(bool on)
+{
+    m_guides = on;
+    update();
+}
+
+void VideoView::setZoom(double zoom)
+{
+    m_zoom = zoom;
+    update();
+}
+
+void VideoView::setMessage(const QString &message)
+{
+    m_message = message;
+    update();
+}
+
+void VideoView::setBusy(bool busy)
+{
+    if (m_busy == busy)
+        return;
+    m_busy = busy;
+    update();
+}
+
+QRect VideoView::sourceRect() const
+{
+    if (m_image.isNull())
+        return {};
+    if (m_range == Range::Full || !m_params.isValid())
+        return m_image.rect();
+    int first, last;
+    activeLines(m_params, &first, &last);
+    const int x0 = std::clamp(m_params.activeVideoStart, 0, m_image.width() - 1);
+    const int x1 = std::clamp(m_params.activeVideoEnd, x0 + 1, m_image.width());
+    return QRect(x0, first, x1 - x0, std::max(1, last - first));
+}
+
+QImage VideoView::layout() const
+{
+    if (!m_layoutDirty)
+        return m_layoutCache;
+    m_layoutDirty = false;
+    m_layoutCache = QImage();
+    if (m_image.isNull())
+        return m_layoutCache;
+    const QRect src = sourceRect();
+    const QImage woven = m_image.copy(src);
+    if (m_picture == Picture::Frame) {
+        m_layoutCache = woven;
+        return m_layoutCache;
+    }
+    // Lines of the first field are the even frame lines of the full frame.
+    const int parityFirst = src.top() % 2 == 0 ? 0 : 1;
+    const int h = woven.height();
+    auto fieldImage = [&](int parity) {
+        const int lines = (h - parity + 1) / 2;
+        QImage out(woven.width(), std::max(1, lines), woven.format());
+        for (int y = 0; y < lines; ++y) {
+            const int srcLine = y * 2 + parity;
+            if (srcLine < h)
+                memcpy(out.scanLine(y), woven.constScanLine(srcLine), size_t(std::min(out.bytesPerLine(), woven.bytesPerLine())));
+        }
+        return out;
+    };
+    const QImage f1 = fieldImage(parityFirst);
+    const QImage f2 = fieldImage(1 - parityFirst);
+    switch (m_picture) {
+    case Picture::SplitFields: {
+        QImage out(woven.width(), f1.height() + f2.height() + 4, woven.format());
+        out.fill(Qt::darkGray);
+        QPainter p(&out);
+        p.drawImage(0, 0, f1);
+        p.drawImage(0, f1.height() + 4, f2);
+        m_layoutCache = out;
+        break;
+    }
+    case Picture::FirstField:
+        m_layoutCache = f1;
+        break;
+    case Picture::SecondField:
+        m_layoutCache = f2;
+        break;
+    case Picture::StretchedField:
+        m_layoutCache = f1.scaled(f1.width(), f1.height() * 2, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        break;
+    default:
+        m_layoutCache = woven;
+    }
+    return m_layoutCache;
+}
+
+QImage VideoView::composedImage() const
+{
+    return layout();
+}
+
+QRectF VideoView::targetRect(const QSize &imageSize) const
+{
+    if (imageSize.isEmpty())
+        return {};
+    double w = imageSize.width(), h = imageSize.height();
+    if (m_aspect && m_params.isValid()) {
+        int first, last;
+        activeLines(m_params, &first, &last);
+        const double activeW = std::max(1, m_params.activeVideoEnd - m_params.activeVideoStart);
+        const double activeH = last - first;
+        const double par = (4.0 / 3.0 * activeH) / activeW; // pixel aspect ratio of the frame
+        double lineScale = 1.0;
+        if (m_picture == Picture::FirstField || m_picture == Picture::SecondField)
+            lineScale = 2.0;
+        w = w * par;
+        h = h * lineScale;
+    }
+    double scale;
+    if (m_zoom > 0)
+        scale = m_zoom;
+    else
+        scale = std::min(width() / w, height() / h);
+    const double tw = w * scale, th = h * scale;
+    return QRectF((width() - tw) / 2, (height() - th) / 2, tw, th);
+}
+
+void VideoView::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.fillRect(rect(), QColor(24, 24, 24));
+    const QImage img = layout();
+    const QRectF target = targetRect(img.size());
+    if (!img.isNull()) {
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.drawImage(target, img);
+        const QRect src = sourceRect();
+        const double sx = target.width() / img.width();
+        const double sy = target.height() / img.height();
+
+        // Dropout overlay (frame and split layouts).
+        if (m_dropouts && m_frame && (m_picture == Picture::Frame || m_picture == Picture::SplitFields)) {
+            p.setPen(QPen(QColor(255, 40, 40, 220), std::max(1.5, sy)));
+            const int parityFirst = src.top() % 2 == 0 ? 0 : 1;
+            for (int fi = 0; fi < 2; ++fi) {
+                const FieldPtr &field = fi == 0 ? m_frame->first : m_frame->second;
+                if (!field)
+                    continue;
+                const bool isFirst = field->isFirstField;
+                for (const DropoutSpan &d : field->dropouts) {
+                    const int frameLine = (d.fieldLine - 1) * 2 + (isFirst ? 0 : 1);
+                    if (frameLine < src.top() || frameLine >= src.bottom() + 1)
+                        continue;
+                    double y;
+                    if (m_picture == Picture::Frame)
+                        y = frameLine - src.top();
+                    else {
+                        const int rel = frameLine - src.top();
+                        const bool inFirstHalf = (rel % 2 == 0) == (parityFirst == 0) ? (rel % 2 == 0) : false;
+                        const int fieldRow = rel / 2;
+                        const int half = (src.height() + 1) / 2;
+                        y = (isFirst ? fieldRow : half + 4 + fieldRow);
+                        Q_UNUSED(inFirstHalf);
+                    }
+                    const double x0 = std::max(d.startx, src.left()) - src.left();
+                    const double x1 = std::min(d.endx, src.right() + 1) - src.left();
+                    if (x1 <= x0)
+                        continue;
+                    p.drawLine(QPointF(target.left() + x0 * sx, target.top() + (y + 0.5) * sy),
+                               QPointF(target.left() + x1 * sx, target.top() + (y + 0.5) * sy));
+                }
+            }
+        }
+        // Active-area guides in full-frame range.
+        if (m_guides && m_params.isValid() && m_range == Range::Full && m_picture == Picture::Frame) {
+            int first, last;
+            activeLines(m_params, &first, &last);
+            p.setPen(QPen(QColor(80, 200, 255, 200), 1, Qt::DashLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(QRectF(target.left() + m_params.activeVideoStart * sx, target.top() + first * sy,
+                              (m_params.activeVideoEnd - m_params.activeVideoStart) * sx, (last - first) * sy));
+            p.setPen(QPen(QColor(255, 200, 80, 200), 1, Qt::DotLine));
+            p.drawLine(QPointF(target.left() + m_params.colourBurstStart * sx, target.top()),
+                       QPointF(target.left() + m_params.colourBurstStart * sx, target.bottom()));
+            p.drawLine(QPointF(target.left() + m_params.colourBurstEnd * sx, target.top()),
+                       QPointF(target.left() + m_params.colourBurstEnd * sx, target.bottom()));
+        }
+        if (m_hoverLine >= 0 && m_picture == Picture::Frame) {
+            const double y = m_hoverLine - src.top();
+            if (y >= 0 && y < img.height()) {
+                p.setPen(QPen(QColor(255, 255, 0, 120), 1));
+                p.drawLine(QPointF(target.left(), target.top() + (y + 0.5) * sy),
+                           QPointF(target.right(), target.top() + (y + 0.5) * sy));
+            }
+        }
+        // Low-confidence badge.
+        if (m_frame && m_frame->lowConfidence()) {
+            const QString badge = tr("⚠ low sync confidence / decode faults");
+            QFont f = font();
+            f.setBold(true);
+            p.setFont(f);
+            const QRectF r(target.left() + 8, target.top() + 8, p.fontMetrics().horizontalAdvance(badge) + 16, 24);
+            p.fillRect(r, QColor(200, 120, 20, 210));
+            p.setPen(Qt::white);
+            p.drawText(r, Qt::AlignCenter, badge);
+        }
+    } else if (m_message.isEmpty()) {
+        p.setPen(QColor(150, 150, 150));
+        p.drawText(rect(), Qt::AlignCenter, tr("No RF capture open — File ▸ Open RF capture…"));
+    }
+
+    if (!m_message.isEmpty()) {
+        QFont f = font();
+        f.setPointSizeF(f.pointSizeF() * 1.2);
+        p.setFont(f);
+        const QRect br = p.fontMetrics().boundingRect(rect().adjusted(40, 0, -40, 0), Qt::AlignCenter | Qt::TextWordWrap, m_message);
+        const QRect box = br.adjusted(-16, -12, 16, 12);
+        p.fillRect(box, QColor(0, 0, 0, 190));
+        p.setPen(QColor(255, 210, 120));
+        p.drawText(box, Qt::AlignCenter | Qt::TextWordWrap, m_message);
+    }
+    if (m_busy) {
+        p.setPen(QColor(200, 200, 200));
+        p.drawText(rect().adjusted(8, 8, -8, -8), Qt::AlignTop | Qt::AlignRight, tr("decoding…"));
+    }
+}
+
+int VideoView::frameLineAt(const QPointF &pos) const
+{
+    if (m_picture != Picture::Frame || m_image.isNull())
+        return -1;
+    const QImage img = layout();
+    const QRectF target = targetRect(img.size());
+    if (!target.contains(pos))
+        return -1;
+    const int y = int((pos.y() - target.top()) / target.height() * img.height());
+    return sourceRect().top() + y;
+}
+
+void VideoView::mouseMoveEvent(QMouseEvent *event)
+{
+    const int line = frameLineAt(event->position());
+    if (line != m_hoverLine && (event->buttons() & Qt::LeftButton)) {
+        m_hoverLine = line;
+        if (line >= 0)
+            emit frameLineClicked(line);
+        update();
+    }
+    if (line >= 0)
+        emit frameLineHovered(line);
+}
+
+void VideoView::mousePressEvent(QMouseEvent *event)
+{
+    const int line = frameLineAt(event->position());
+    m_hoverLine = line;
+    if (line >= 0)
+        emit frameLineClicked(line);
+    update();
+}
+
+void VideoView::wheelEvent(QWheelEvent *event)
+{
+    if (!(event->modifiers() & Qt::ControlModifier)) {
+        event->ignore();
+        return;
+    }
+    const QImage img = layout();
+    const QRectF t = targetRect(img.size());
+    double current = img.isNull() ? 1.0 : t.width() / std::max(1, img.width());
+    current *= std::pow(1.15, event->angleDelta().y() / 120.0);
+    m_zoom = std::clamp(current, 0.1, 8.0);
+    update();
+}

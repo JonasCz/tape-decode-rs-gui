@@ -1,0 +1,14 @@
+// Translates SettingsModel values into the option structs of the stages.
+#pragma once
+
+#include "stages/chromastage.h"
+#include "stages/dropoutcorrector.h"
+
+class SettingsModel;
+
+namespace stageoptions {
+// forPreview: apply the "Preview quality" knobs (never used for export).
+ChromaOptions chroma(const SettingsModel &s, const VideoParams &vp, bool forPreview);
+DropoutCorrectorOptions dropout(const SettingsModel &s);
+QString correctorName(const SettingsModel &s); // "none" when detection is off
+} // namespace stageoptions

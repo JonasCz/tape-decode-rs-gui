@@ -1,15 +1,50 @@
 #include <QApplication>
+#include <QCommandLineParser>
+#include <QTimer>
 
 #include "app/mainwindow.h"
+#include "app/script.h"
 
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
+    QApplication::setApplicationDisplayName(QStringLiteral("Tape Decode GUI"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QStringLiteral("Decode, preview and export analog tape RF captures."));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    script::addOptions(parser);
+    parser.addPositionalArgument(QStringLiteral("file"), QStringLiteral("RF capture to open."), QStringLiteral("[file]"));
+    parser.process(app);
+
     MainWindow window;
     window.resize(1600, 950);
     window.show();
+
+    if (script::wanted(parser)) {
+        int code = -1;
+        QTimer::singleShot(0, &window, [&] {
+            code = script::run(&window, parser);
+            if (code >= 0)
+                QApplication::exit(code);
+        });
+        const int rc = app.exec();
+        return code >= 0 ? code : rc;
+    }
+    if (!parser.positionalArguments().isEmpty()) {
+        const QString file = parser.positionalArguments().first();
+        if (file.endsWith(QLatin1String(".tdproj"), Qt::CaseInsensitive)) {
+            QTimer::singleShot(0, &window, [&window, file] { window.openProject(file); });
+        } else {
+            OpenRequest r;
+            r.path = file;
+            td::guessFormat(r.path, &r.format, &r.rfHz);
+            QTimer::singleShot(0, &window, [&window, r] { window.openCapture(r); });
+        }
+    }
     return app.exec();
 }

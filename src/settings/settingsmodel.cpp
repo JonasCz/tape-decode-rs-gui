@@ -1,0 +1,225 @@
+#include "settings/settingsmodel.h"
+
+#include <QJsonDocument>
+
+SettingsModel::SettingsModel(QObject *parent) : QObject(parent) {}
+
+static QString labelFromKey(const QString &key)
+{
+    QString s = key;
+    s.replace(QLatin1Char('_'), QLatin1Char(' '));
+    if (!s.isEmpty())
+        s[0] = s[0].toUpper();
+    return s;
+}
+
+bool SettingsModel::loadSchema(const QByteArray &json, QString *error)
+{
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &pe);
+    if (!doc.isArray()) {
+        if (error)
+            *error = pe.errorString();
+        return false;
+    }
+    for (const QJsonValue &v : doc.array()) {
+        const QJsonObject o = v.toObject();
+        SettingDef d;
+        d.key = o.value("key").toString();
+        if (d.key.isEmpty() || m_index.contains(d.key))
+            continue;
+        d.label = o.contains("label") ? o.value("label").toString() : labelFromKey(d.key);
+        d.group = o.value("group").toString();
+        d.type = o.value("type").toString();
+        d.def = o.value("default");
+        d.nullable = o.value("nullable").toBool();
+        if (o.contains("min") && o.contains("max")) {
+            d.hasRange = true;
+            d.min = o.value("min").toDouble();
+            d.max = o.value("max").toDouble();
+        }
+        d.step = o.value("step").toDouble();
+        d.unit = o.value("unit").toString();
+        for (const QJsonValue &c : o.value("choices").toArray())
+            d.choices << c.toString();
+        const QJsonObject cl = o.value("choice_labels").toObject();
+        for (const QString &c : d.choices)
+            d.choiceLabels << (cl.contains(c) ? cl.value(c).toString() : c);
+        d.help = o.value("help").toString();
+        d.consumer = o.value("consumer").toString();
+        d.hidden = o.value("hidden").toBool() || d.consumer == QLatin1String("source");
+        m_index.insert(d.key, m_defs.size());
+        m_defs.push_back(d);
+    }
+    applyLinks();
+    return true;
+}
+
+const SettingDef *SettingsModel::def(const QString &key) const
+{
+    auto it = m_index.find(key);
+    return it == m_index.end() ? nullptr : &m_defs[*it];
+}
+
+QStringList SettingsModel::groups() const
+{
+    QStringList out;
+    for (const auto &d : m_defs)
+        if (!out.contains(d.group))
+            out << d.group;
+    return out;
+}
+
+QString SettingsModel::groupLabel(const QString &g)
+{
+    static const QHash<QString, QString> labels{
+        {"input", tr("Input")},
+        {"rf_demod", tr("RF / demod")},
+        {"sync_tbc", tr("Sync / TBC")},
+        {"chroma_decode", tr("Chroma (decode)")},
+        {"dropouts", tr("Dropout detection")},
+        {"output", tr("Decode output")},
+        {"preview", tr("Preview quality")},
+        {"chroma_decoder", tr("Chroma decoder (preview + export)")},
+        {"framing", tr("Framing")},
+        {"dropout_correction", tr("Dropout correction")},
+        {"export", tr("Export")},
+        {"audio", tr("Audio")},
+    };
+    return labels.value(g, labelFromKey(g));
+}
+
+QJsonValue SettingsModel::value(const QString &key) const
+{
+    if (m_values.contains(key))
+        return m_values.value(key);
+    const SettingDef *d = def(key);
+    return d ? d->def : QJsonValue();
+}
+
+bool SettingsModel::isDefault(const QString &key) const
+{
+    return !m_values.contains(key);
+}
+
+void SettingsModel::setValue(const QString &key, const QJsonValue &v)
+{
+    const SettingDef *d = def(key);
+    if (!d)
+        return;
+    const QJsonValue old = value(key);
+    if (v == d->def)
+        m_values.remove(key);
+    else
+        m_values.insert(key, v);
+    if (old != value(key)) {
+        applyLinks();
+        emit valueChanged(key, d->consumer);
+    }
+}
+
+void SettingsModel::reset(const QString &key)
+{
+    const SettingDef *d = def(key);
+    if (d)
+        setValue(key, d->def);
+}
+
+void SettingsModel::resetAll()
+{
+    const QStringList keys = m_values.keys();
+    for (const QString &k : keys)
+        reset(k);
+}
+
+void SettingsModel::setContext(const QString &system, bool profileHasColour)
+{
+    m_system = system;
+    m_colour = profileHasColour;
+    applyLinks();
+}
+
+QJsonObject SettingsModel::changedValues(const QString &consumer) const
+{
+    QJsonObject out;
+    for (auto it = m_values.begin(); it != m_values.end(); ++it) {
+        const SettingDef *d = def(it.key());
+        if (d && d->consumer == consumer)
+            out.insert(it.key(), it.value());
+    }
+    return out;
+}
+
+QJsonObject SettingsModel::allValues() const
+{
+    return m_values;
+}
+
+void SettingsModel::setValues(const QJsonObject &values)
+{
+    for (auto it = values.begin(); it != values.end(); ++it)
+        if (def(it.key()))
+            m_values.insert(it.key(), it.value());
+    applyLinks();
+    for (auto it = values.begin(); it != values.end(); ++it)
+        if (const SettingDef *d = def(it.key()))
+            emit valueChanged(it.key(), d->consumer);
+}
+
+// Link rules (plan §4.7 table).
+void SettingsModel::applyLinks()
+{
+    QSet<QString> disabled, hidden;
+    QHash<QString, QString> reasons;
+    auto disable = [&](const QString &key, const QString &why) {
+        if (def(key)) {
+            disabled.insert(key);
+            reasons.insert(key, why);
+        }
+    };
+    auto disableGroup = [&](const QString &group, const QString &why, const QStringList &except = {}) {
+        for (const auto &d : m_defs)
+            if (d.group == group && !except.contains(d.key))
+                disable(d.key, why);
+    };
+    const QString sys = m_system.toUpper();
+    const bool isNtsc = sys.startsWith(QLatin1String("NTSC")) || sys == QLatin1String("PAL-M");
+    const bool isSecam = sys.contains(QLatin1String("SECAM"));
+    const bool lumaOnly = flag(QStringLiteral("skip_chroma")) || !m_colour;
+
+    if (lumaOnly) {
+        const QString why = m_colour ? tr("Decode is luma only (skip chroma)") : tr("Profile has no colour");
+        disableGroup(QStringLiteral("chroma_decode"), why);
+        disableGroup(QStringLiteral("chroma_decoder"), why);
+        if (!m_colour)
+            disable(QStringLiteral("skip_chroma"), why);
+    }
+    // System-specific options.
+    for (const QString &k : {QStringLiteral("ntscj"), QStringLiteral("ntsc_phase_comp")})
+        if (!isNtsc)
+            hidden.insert(k);
+    for (const auto &d : m_defs)
+        if (!isSecam && d.key.startsWith(QLatin1String("secam")))
+            hidden.insert(d.key);
+    // Dropout detection off -> nothing to correct.
+    if (flag(QStringLiteral("no_dod"))) {
+        const QString why = tr("Dropout detection is off");
+        for (const auto &d : m_defs)
+            if ((d.group == QLatin1String("dropouts") && d.key != QLatin1String("no_dod"))
+                || d.group == QLatin1String("dropout_correction"))
+                disable(d.key, why);
+    }
+    // Raw 4fsc luma export bypasses chroma decoding and dropout correction.
+    if (value(QStringLiteral("export_luma_4fsc")).toBool()) {
+        const QString why = tr("Export is raw 4fsc luma");
+        disableGroup(QStringLiteral("dropout_correction"), why);
+        disableGroup(QStringLiteral("chroma_decoder"), why);
+    }
+    if (disabled != m_disabled || hidden != m_hiddenByRule) {
+        m_disabled = disabled;
+        m_hiddenByRule = hidden;
+        m_reasons = reasons;
+        emit stateChanged();
+    }
+    m_reasons = reasons;
+}

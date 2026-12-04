@@ -1,0 +1,636 @@
+#include "engine/previewengine.h"
+
+#include <QElapsedTimer>
+#include <QMetaObject>
+#include <QThread>
+
+#include <chrono>
+#include <cmath>
+
+namespace {
+// Fields of RF decoded before the wanted sample so the decoder has locked on.
+constexpr double kWarmupFields = 3.0;
+// Fields' worth of RF without output before reporting "no valid fields".
+constexpr double kNoSignalFields = 8.0;
+} // namespace
+
+PreviewEngine::PreviewEngine(QObject *parent) : QObject(parent)
+{
+    m_renderer = std::make_shared<RawRenderer>();
+    qRegisterMetaType<FramePtr>("FramePtr");
+}
+
+PreviewEngine::~PreviewEngine()
+{
+    stopWorker();
+}
+
+void PreviewEngine::stopWorker()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_stop = true;
+        if (m_cancel)
+            m_cancel->trigger();
+    }
+    m_cv.notify_all();
+    if (m_thread.joinable())
+        m_thread.join();
+    m_stop = false;
+}
+
+void PreviewEngine::startWorker()
+{
+    m_thread = std::thread([this] { workerLoop(); });
+}
+
+void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
+{
+    stopWorker();
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_source = std::move(source);
+        m_spec = std::move(spec);
+        m_cache.clear();
+        m_current.reset();
+        m_currentImage = QImage();
+        m_jobPending = false;
+        m_runActive = false;
+        m_want = 0;
+        m_wantSerial = m_deliveredSerial = 0;
+        m_atEnd = false;
+    }
+    const VideoParams p = videoParams();
+    m_index.clear(m_source ? m_source->lengthSamples() : 0, p.rfSamplesPerField);
+    if (m_source && m_spec)
+        startWorker();
+}
+
+void PreviewEngine::setSpec(td::SpecPtr spec)
+{
+    quint64 pos;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        pos = m_current ? m_current->begin : m_want;
+    }
+    setInput(m_source, std::move(spec));
+    seek(pos);
+}
+
+void PreviewEngine::setRenderer(std::shared_ptr<FrameRenderer> renderer)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_renderer = std::move(renderer);
+        ++m_settings.version;
+        m_deliveredSerial = 0; // force re-delivery of the current frame
+        ++m_wantSerial;
+    }
+    m_cv.notify_all();
+}
+
+void PreviewEngine::setRenderSettings(const RenderSettings &settings)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const int version = m_settings.version + 1;
+        m_settings = settings;
+        m_settings.version = version;
+        ++m_wantSerial;
+    }
+    m_cv.notify_all();
+}
+
+RenderSettings PreviewEngine::renderSettings() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_settings;
+}
+
+VideoParams PreviewEngine::videoParams() const
+{
+    return m_spec ? m_spec->videoParams() : VideoParams{};
+}
+
+void PreviewEngine::setReadAheadFrames(int frames)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_readAhead = std::max(2, frames);
+        m_maxCache = std::max(m_maxCache, m_readAhead * 2 + 20);
+    }
+    m_cv.notify_all();
+}
+
+FramePtr PreviewEngine::currentFrame() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_current;
+}
+
+QImage PreviewEngine::currentImage() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_currentImage;
+}
+
+quint64 PreviewEngine::wantedSample() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_want;
+}
+
+int PreviewEngine::framesBufferedAhead() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return aheadLocked();
+}
+
+// --- cache helpers (m_mutex held) ------------------------------------------
+
+FramePtr PreviewEngine::findFrameLocked(quint64 sample, bool allowAfter) const
+{
+    auto it = m_cache.upper_bound(sample);
+    if (it != m_cache.begin()) {
+        auto prev = std::prev(it);
+        if (prev->second.frame->end > sample)
+            return prev->second.frame;
+    }
+    if (allowAfter && it != m_cache.end() && m_runActive && it->second.frame->runId == m_runId
+        && m_runFrom <= sample)
+        return it->second.frame;
+    return nullptr;
+}
+
+FramePtr PreviewEngine::nextContiguousLocked(const FramePtr &frame) const
+{
+    if (!frame)
+        return nullptr;
+    auto it = m_cache.find(frame->end);
+    if (it != m_cache.end())
+        return it->second.frame;
+    // Tolerate frames from another run that start within a quarter field.
+    const quint64 tol = quint64(std::max(1.0, videoParams().rfSamplesPerField / 4));
+    it = m_cache.lower_bound(frame->end > tol ? frame->end - tol : 0);
+    if (it != m_cache.end() && it->first <= frame->end + tol && it->first > frame->begin)
+        return it->second.frame;
+    return nullptr;
+}
+
+FramePtr PreviewEngine::prevContiguousLocked(const FramePtr &frame) const
+{
+    if (!frame)
+        return nullptr;
+    auto it = m_cache.lower_bound(frame->begin);
+    if (it == m_cache.begin())
+        return nullptr;
+    --it;
+    const quint64 tol = quint64(std::max(1.0, videoParams().rfSamplesPerField / 4));
+    const FramePtr &prev = it->second.frame;
+    if (prev->end + tol >= frame->begin && prev->end <= frame->begin + tol)
+        return prev;
+    return nullptr;
+}
+
+int PreviewEngine::aheadLocked() const
+{
+    int n = 0;
+    FramePtr f = m_current;
+    while (n < 10000) {
+        f = nextContiguousLocked(f);
+        if (!f)
+            break;
+        ++n;
+    }
+    return n;
+}
+
+void PreviewEngine::insertFrameLocked(const FramePtr &frame)
+{
+    Entry &e = m_cache[frame->begin];
+    e.frame = frame;
+    e.image = QImage();
+    e.renderVersion = -1;
+    evictLocked();
+}
+
+void PreviewEngine::evictLocked()
+{
+    while (int(m_cache.size()) > m_maxCache) {
+        const quint64 cur = m_current ? m_current->begin : m_want;
+        // Evict whichever end is farthest from the current position, but keep
+        // a little history behind the current frame for stepping back.
+        auto first = m_cache.begin();
+        auto last = std::prev(m_cache.end());
+        const quint64 dFirst = cur > first->first ? cur - first->first : first->first - cur;
+        const quint64 dLast = last->first > cur ? last->first - cur : cur - last->first;
+        if (dFirst >= dLast / 3)
+            m_cache.erase(first);
+        else
+            m_cache.erase(last);
+    }
+}
+
+QImage PreviewEngine::renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame)
+{
+    auto it = m_cache.find(frame->begin);
+    if (it != m_cache.end() && it->second.renderVersion == m_settings.version && !it->second.image.isNull())
+        return it->second.image;
+    std::shared_ptr<FrameRenderer> renderer = m_renderer;
+    const RenderSettings settings = m_settings;
+    QVector<FramePtr> window;
+    const int behind = renderer->lookBehindFrames();
+    const int ahead = renderer->lookAheadFrames();
+    QVector<FramePtr> before;
+    FramePtr f = frame;
+    for (int i = 0; i < behind; ++i) {
+        f = prevContiguousLocked(f);
+        before.prepend(f);
+        if (!f)
+            break;
+    }
+    while (before.size() < behind)
+        before.prepend(nullptr);
+    window = before;
+    window.append(frame);
+    f = frame;
+    for (int i = 0; i < ahead; ++i) {
+        f = f ? nextContiguousLocked(f) : nullptr;
+        window.append(f);
+    }
+    const VideoParams params = videoParams();
+    lock.unlock();
+    QImage img = renderer->render(window, behind, params, settings);
+    lock.lock();
+    it = m_cache.find(frame->begin);
+    if (it != m_cache.end() && it->second.frame == frame && settings.version == m_settings.version) {
+        it->second.image = img;
+        it->second.renderVersion = settings.version;
+    }
+    return img;
+}
+
+void PreviewEngine::deliverLocked(const FramePtr &frame, const QImage &image)
+{
+    m_current = frame;
+    m_currentImage = image;
+    m_deliveredSerial = m_wantSerial;
+    QMetaObject::invokeMethod(
+        this, [this, frame, image] { emit frameChanged(frame, image); }, Qt::QueuedConnection);
+}
+
+void PreviewEngine::startJobLocked(quint64 target)
+{
+    ++m_jobGen;
+    m_jobTarget = target;
+    m_jobPending = true;
+    if (m_cancel)
+        m_cancel->trigger();
+}
+
+// --- UI-thread API ---------------------------------------------------------
+
+void PreviewEngine::seek(quint64 sample)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_source || !m_spec)
+            return;
+        const quint64 len = m_source->lengthSamples();
+        if (len && sample >= len)
+            sample = len - 1;
+        m_want = sample;
+        ++m_wantSerial;
+        m_atEnd = false;
+        FramePtr hit = findFrameLocked(sample, false);
+        if (hit) {
+            // Cached: the worker only has to render/deliver it; keep the run
+            // going if it is decoding contiguously from here.
+            const bool runCovers = m_runActive && m_runFrom <= sample && sample <= m_runPos;
+            if (!runCovers && aheadLocked() < 2) {
+                // Restart decoding right after the cached stretch.
+                FramePtr last = hit;
+                for (FramePtr n = nextContiguousLocked(last); n; n = nextContiguousLocked(last))
+                    last = n;
+                startJobLocked(last->end > 0 ? last->begin : sample);
+            }
+        } else {
+            const bool runWillReach = m_runActive && m_runFrom <= sample
+                && sample <= m_runPos + quint64(4 * videoParams().rfSamplesPerField);
+            if (!runWillReach)
+                startJobLocked(sample);
+        }
+    }
+    m_cv.notify_all();
+}
+
+void PreviewEngine::stepForward()
+{
+    quint64 target;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_current)
+            return;
+        target = m_current->end;
+    }
+    seek(target);
+}
+
+void PreviewEngine::stepBack()
+{
+    quint64 target;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_current)
+            return;
+        FramePtr prev = prevContiguousLocked(m_current);
+        if (prev)
+            target = prev->begin;
+        else {
+            const double spf = videoParams().rfSamplesPerField;
+            target = m_current->begin > quint64(spf) ? m_current->begin - quint64(spf) : 0;
+        }
+    }
+    seek(target);
+}
+
+bool PreviewEngine::advanceIfReady()
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (!m_current)
+        return false;
+    FramePtr next = nextContiguousLocked(m_current);
+    if (!next)
+        return false;
+    auto it = m_cache.find(next->begin);
+    if (it == m_cache.end() || it->second.renderVersion != m_settings.version || it->second.image.isNull())
+        return false;
+    m_want = next->begin;
+    ++m_wantSerial;
+    m_current = next;
+    m_currentImage = it->second.image;
+    m_deliveredSerial = m_wantSerial;
+    const QImage img = m_currentImage;
+    lock.unlock();
+    m_cv.notify_all();
+    emit frameChanged(next, img);
+    return true;
+}
+
+bool PreviewEngine::waitForFrame(int timeoutMs)
+{
+    QElapsedTimer t;
+    t.start();
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_deliveredSerial == m_wantSerial && m_current)
+                return true;
+        }
+        if (t.elapsed() >= timeoutMs)
+            return false;
+        QThread::msleep(10);
+    }
+}
+
+// --- worker ------------------------------------------------------------------
+
+bool PreviewEngine::serviceWant(std::unique_lock<std::mutex> &lock)
+{
+    if (m_deliveredSerial == m_wantSerial)
+        return false;
+    const quint64 serial = m_wantSerial;
+    FramePtr frame = findFrameLocked(m_want, true);
+    if (!frame)
+        return false;
+    QImage img = renderLocked(lock, frame);
+    if (serial != m_wantSerial)
+        return true; // superseded while rendering; caller loops again
+    deliverLocked(frame, img);
+    return true;
+}
+
+void PreviewEngine::workerLoop()
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    while (!m_stop) {
+        if (m_jobPending) {
+            m_jobPending = false;
+            const quint64 target = m_jobTarget;
+            const quint64 gen = m_jobGen;
+            lock.unlock();
+            runDecode(target, gen);
+            lock.lock();
+            continue;
+        }
+        if (serviceWant(lock))
+            continue;
+        m_cv.wait(lock);
+    }
+}
+
+void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
+{
+    td::SourcePtr source;
+    td::SpecPtr spec;
+    td::CancelPtr cancel = std::make_shared<td::Cancel>();
+    quint64 runId;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (jobGen != m_jobGen || m_stop)
+            return;
+        source = m_source;
+        spec = m_spec;
+        m_cancel = cancel;
+        runId = ++m_runId;
+        m_runActive = true;
+        m_runFrom = target;
+        m_runPos = target;
+    }
+    m_busy = true;
+    QMetaObject::invokeMethod(this, [this] { emit busyChanged(true); }, Qt::QueuedConnection);
+
+    const VideoParams params = spec->videoParams();
+    const double spf = std::max(1000.0, params.rfSamplesPerField);
+    const quint64 start = target > quint64(kWarmupFields * spf) ? target - quint64(kWarmupFields * spf) : 0;
+
+    QString error;
+    std::unique_ptr<td::Session> session = td::Session::open(source, spec, start, &error);
+    if (!session) {
+        QMetaObject::invokeMethod(this, [this, error] { emit errorOccurred(error); }, Qt::QueuedConnection);
+    }
+
+    FieldPtr pendingFirst;   // first field waiting for its second
+    std::shared_ptr<Frame> openFrame; // complete fields, waiting for `end`
+    int frameIndex = 0;
+    bool firstFrameSeen = false;
+    quint64 lastProgress = start;  // RF position of the last field (for no-signal)
+    bool reportedNoSignal = false;
+    quint64 noSignalFrom = 0;
+    QElapsedTimer clock;
+    clock.start();
+    int framesSinceClock = 0;
+
+    auto finalize = [&](quint64 end) {
+        if (!openFrame)
+            return;
+        openFrame->end = std::max(end, openFrame->begin + 1);
+        openFrame->runId = runId;
+        openFrame->indexInRun = frameIndex++;
+        FramePtr done = openFrame;
+        openFrame.reset();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        insertFrameLocked(done);
+        if (!firstFrameSeen) {
+            firstFrameSeen = true;
+            m_runFrom = std::min(m_runFrom, done->begin);
+        }
+        ++framesSinceClock;
+    };
+    auto makeFrame = [&](const FieldPtr &a, const FieldPtr &b) {
+        auto f = std::make_shared<Frame>();
+        f->first = a;
+        f->second = b;
+        f->begin = a->fileLoc;
+        return f;
+    };
+
+    bool eof = false;
+    while (session) {
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            if (m_stop || m_jobGen != jobGen)
+                break;
+            serviceWant(lock);
+            // Read-ahead limit: wait while enough is buffered after the current frame.
+            while (!m_stop && m_jobGen == jobGen && m_current && m_deliveredSerial == m_wantSerial
+                   && aheadLocked() >= m_readAhead) {
+                m_busy = false;
+                QMetaObject::invokeMethod(this, [this] { emit busyChanged(false); }, Qt::QueuedConnection);
+                m_cv.wait(lock);
+                serviceWant(lock);
+                clock.restart();
+                framesSinceClock = 0;
+            }
+            if (m_stop || m_jobGen != jobGen)
+                break;
+            if (!m_busy.exchange(true))
+                QMetaObject::invokeMethod(this, [this] { emit busyChanged(true); }, Qt::QueuedConnection);
+        }
+
+        td::DecodeChunk chunk = session->next(4, quint64(kNoSignalFields * spf), cancel.get());
+        if (chunk.error) {
+            const QString msg = chunk.errorText;
+            QMetaObject::invokeMethod(this, [this, msg] { emit errorOccurred(msg); }, Qt::QueuedConnection);
+            break;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_runPos = chunk.position;
+        }
+        if (chunk.fields.isEmpty()) {
+            if (chunk.position >= lastProgress + quint64(kNoSignalFields * spf) || (chunk.eof && !firstFrameSeen)) {
+                if (!reportedNoSignal) {
+                    reportedNoSignal = true;
+                    noSignalFrom = firstFrameSeen || openFrame || pendingFirst ? lastProgress + quint64(spf) : start;
+                    // Close the frame before the gap; it must not span it.
+                    if (pendingFirst) {
+                        finalize(pendingFirst->fileLoc);
+                        openFrame = makeFrame(pendingFirst, nullptr);
+                        pendingFirst.reset();
+                    }
+                    finalize(noSignalFrom);
+                }
+                m_index.addNoSignal(noSignalFrom, chunk.position);
+                const quint64 from = noSignalFrom, to = chunk.position;
+                QMetaObject::invokeMethod(
+                    this, [this, from, to] { emit noSignal(from, to, true); }, Qt::QueuedConnection);
+                // If the wanted sample lies in this stretch, nothing can be shown yet.
+            }
+        }
+        for (const FieldPtr &field : chunk.fields) {
+            if (reportedNoSignal) {
+                reportedNoSignal = false;
+                m_index.addNoSignal(noSignalFrom, field->fileLoc);
+                const quint64 from = noSignalFrom, to = field->fileLoc;
+                QMetaObject::invokeMethod(
+                    this, [this, from, to] { emit noSignal(from, to, false); }, Qt::QueuedConnection);
+            }
+            lastProgress = field->fileLoc;
+            FieldSummary s;
+            s.fileLoc = field->fileLoc;
+            s.isFirstField = field->isFirstField;
+            s.syncConf = field->syncConf;
+            s.decodeFaults = field->decodeFaults;
+            s.dropoutCount = field->dropouts.size();
+            s.bPsnr = float(field->bPsnr);
+            m_index.addField(s);
+
+            // Pair fields into frames: a first field and the second after it.
+            if (pendingFirst) {
+                if (!field->isFirstField) {
+                    finalize(pendingFirst->fileLoc);
+                    openFrame = makeFrame(pendingFirst, field);
+                    pendingFirst.reset();
+                    continue;
+                }
+                finalize(pendingFirst->fileLoc);
+                openFrame = makeFrame(pendingFirst, nullptr); // lone first field
+                pendingFirst.reset();
+            }
+            if (field->isFirstField) {
+                finalize(field->fileLoc);
+                pendingFirst = field;
+            } else if (openFrame || firstFrameSeen) {
+                finalize(field->fileLoc);
+                openFrame = makeFrame(field, nullptr); // lone second field mid-run
+            } // a second field at the very start of a run is dropped
+        }
+        if (framesSinceClock > 0 && clock.elapsed() > 250) {
+            const double fps = framesSinceClock * 1000.0 / clock.elapsed();
+            const double old = m_fps.load();
+            m_fps = old > 0 ? old * 0.7 + fps * 0.3 : fps;
+            clock.restart();
+            framesSinceClock = 0;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            const int ahead = aheadLocked();
+            QMetaObject::invokeMethod(this, [this, ahead] { emit bufferChanged(ahead); }, Qt::QueuedConnection);
+        }
+        if (chunk.eof) {
+            eof = true;
+            if (pendingFirst) {
+                finalize(pendingFirst->fileLoc);
+                openFrame = makeFrame(pendingFirst, nullptr);
+                pendingFirst.reset();
+            }
+            if (openFrame) {
+                const quint64 last = openFrame->second ? openFrame->second->fileLoc : openFrame->first->fileLoc;
+                finalize(last + quint64(spf));
+            }
+            break;
+        }
+    }
+
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (m_runId == runId) {
+        m_runActive = false;
+        if (m_cancel == cancel)
+            m_cancel.reset();
+    }
+    if (eof && m_jobGen == jobGen) {
+        m_atEnd = true;
+        // Wanted sample past the last frame: show the last frame we have.
+        if (m_deliveredSerial != m_wantSerial && !m_cache.empty()) {
+            FramePtr frame = findFrameLocked(m_want, false);
+            if (!frame) {
+                auto it = m_cache.upper_bound(m_want);
+                frame = it == m_cache.begin() ? m_cache.begin()->second.frame : std::prev(it)->second.frame;
+            }
+            QImage img = renderLocked(lock, frame);
+            deliverLocked(frame, img);
+        }
+        QMetaObject::invokeMethod(this, [this] { emit endReached(); }, Qt::QueuedConnection);
+    }
+    m_busy = false;
+    QMetaObject::invokeMethod(this, [this] { emit busyChanged(false); }, Qt::QueuedConnection);
+}

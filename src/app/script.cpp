@@ -1,0 +1,199 @@
+#include "app/script.h"
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QDockWidget>
+#include <QScreen>
+#include <QTabWidget>
+#include <QThread>
+#include <QTextStream>
+
+#include "app/mainwindow.h"
+#include "engine/previewengine.h"
+#include "widgets/timeline.h"
+#include "widgets/videoview.h"
+
+namespace script {
+
+template <typename F> bool waitUntil(F cond, int timeoutMs)
+{
+    QElapsedTimer t;
+    t.start();
+    while (!cond()) {
+        if (t.elapsed() > timeoutMs)
+            return false;
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    // Let queued paint events through.
+    for (int i = 0; i < 5; ++i)
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    return true;
+}
+
+void addOptions(QCommandLineParser &p)
+{
+    p.addOptions({
+        {"open", "Open an RF capture.", "path"},
+        {"format", "Input format (u8, s8, s16le, u16le, f32le, flac). Default: guessed.", "fmt"},
+        {"rate", "RF sample rate in MHz. Default: guessed or 40.", "mhz"},
+        {"profile", "Tape profile. Default: PAL_VHS.", "name"},
+        {"options", "Decoder options as a JSON object.", "json"},
+        {"sidecar", "Sidecar audio file.", "path"},
+        {"seek", "Seek to an RF sample.", "sample"},
+        {"seek-time", "Seek to an RF time in seconds.", "seconds"},
+        {"step", "Step forward N frames after seeking (negative: back).", "n"},
+        {"picture", "frame | split | first | second | stretched", "mode"},
+        {"source", "decoded | luma | chroma", "mode"},
+        {"range", "active | full", "mode"},
+        {"scope", "Show scope tab by index.", "n"},
+        {"in", "Set the in point (RF sample).", "sample"},
+        {"out", "Set the out point (RF sample).", "sample"},
+        {"wait", "Wait this long (ms) before screenshots.", "ms"},
+        {"screenshot", "Save a screenshot of the main window.", "png"},
+        {"frame-png", "Save the displayed frame image.", "png"},
+        {"quit", "Quit after the scripted steps."},
+        {"selftest", "Open the sample slice from $TDGUI_SAMPLE_DIR, seek and check rendering; exit 0 on success."},
+    });
+}
+
+bool wanted(const QCommandLineParser &p)
+{
+    return p.isSet("open") || p.isSet("selftest");
+}
+
+static int fail(const QString &msg)
+{
+    QTextStream(stderr) << "script: " << msg << "\n";
+    return 2;
+}
+
+int run(MainWindow *w, const QCommandLineParser &p)
+{
+    QTextStream out(stdout);
+    OpenRequest req;
+    if (p.isSet("selftest")) {
+        const QString dir = qEnvironmentVariable("TDGUI_SAMPLE_DIR");
+        req.path = dir + QStringLiteral("/slice_10s_3s.s16");
+        if (dir.isEmpty() || !QFileInfo::exists(req.path)) {
+            QTextStream(stderr) << "selftest skipped: needs $TDGUI_SAMPLE_DIR/slice_10s_3s.s16\n";
+            return 77; // ctest SKIP_RETURN_CODE
+        }
+        req.format = td::InputFormat::S16LE;
+        req.rfHz = 40e6;
+    } else {
+        req.path = p.value("open");
+        td::guessFormat(req.path, &req.format, &req.rfHz);
+    }
+    if (p.isSet("format") && !td::formatFromName(p.value("format"), &req.format))
+        return fail(QStringLiteral("unknown format %1").arg(p.value("format")));
+    if (p.isSet("rate"))
+        req.rfHz = p.value("rate").toDouble() * 1e6;
+    if (p.isSet("profile"))
+        req.profile = p.value("profile");
+    if (p.isSet("options"))
+        req.optionsJson = p.value("options").toUtf8();
+    req.sidecar = p.value("sidecar");
+
+    QElapsedTimer timer;
+    timer.start();
+    QString error;
+    if (!w->openCapture(req, &error))
+        return fail(error);
+    PreviewEngine *e = w->engine();
+    if (!waitUntil([&] { return e->currentFrame() != nullptr; }, 60000))
+        return fail(QStringLiteral("no frame after open"));
+    out << "opened: first frame at sample " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n";
+
+    if (p.isSet("picture")) {
+        const QStringList modes{"frame", "split", "first", "second", "stretched"};
+        w->view()->setPicture(VideoView::Picture(std::max(0, int(modes.indexOf(p.value("picture"))))));
+    }
+    if (p.isSet("range"))
+        w->view()->setRange(p.value("range") == QLatin1String("full") ? VideoView::Range::Full : VideoView::Range::Active);
+    if (p.isSet("source")) {
+        RenderSettings s = e->renderSettings();
+        const QString v = p.value("source");
+        s.source = v == QLatin1String("luma") ? RenderSettings::Source::LumaOnly
+            : v == QLatin1String("chroma")    ? RenderSettings::Source::ChromaOnly
+                                              : RenderSettings::Source::Decoded;
+        e->setRenderSettings(s);
+    }
+    if (p.isSet("in"))
+        w->timeline()->setInPoint(p.value("in").toULongLong());
+    if (p.isSet("out"))
+        w->timeline()->setOutPoint(p.value("out").toULongLong());
+
+    quint64 target = 0;
+    bool doSeek = false;
+    if (p.isSet("seek")) {
+        target = p.value("seek").toULongLong();
+        doSeek = true;
+    } else if (p.isSet("seek-time")) {
+        target = quint64(p.value("seek-time").toDouble() * req.rfHz);
+        doSeek = true;
+    } else if (p.isSet("selftest")) {
+        target = quint64(1.5 * req.rfHz);
+        doSeek = true;
+    }
+    if (doSeek) {
+        timer.restart();
+        w->seekTo(target);
+        if (!waitUntil([&] { return e->waitForFrame(0); }, 60000))
+            return fail(QStringLiteral("seek to %1 timed out").arg(target));
+        FramePtr f = e->currentFrame();
+        out << "seek " << target << ": frame [" << f->begin << ", " << f->end << ") after " << timer.elapsed() << " ms\n";
+        if (p.isSet("selftest") && !(f->begin <= target + quint64(2 * e->videoParams().rfSamplesPerField) && f->end > target - std::min<quint64>(target, 1)))
+            return fail(QStringLiteral("seek landed on the wrong frame"));
+    }
+    const int steps = p.isSet("step") ? p.value("step").toInt() : (p.isSet("selftest") ? 3 : 0);
+    for (int i = 0; i < std::abs(steps); ++i) {
+        const quint64 before = e->currentFrame()->begin;
+        timer.restart();
+        if (steps > 0)
+            e->stepForward();
+        else
+            e->stepBack();
+        if (!waitUntil([&] { return e->waitForFrame(0) && e->currentFrame()->begin != before; }, 60000))
+            return fail(QStringLiteral("step %1 timed out").arg(i));
+        out << "step: frame at " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n";
+    }
+    if (p.isSet("scope"))
+        w->scopeTabs()->setCurrentIndex(p.value("scope").toInt());
+    const int waitMs = p.isSet("wait") ? p.value("wait").toInt() : 300;
+    waitUntil([] { return false; }, waitMs);
+
+    if (p.isSet("frame-png")) {
+        if (!w->view()->composedImage().save(p.value("frame-png")))
+            return fail(QStringLiteral("cannot save %1").arg(p.value("frame-png")));
+    }
+    if (p.isSet("screenshot")) {
+        if (!w->grab().save(p.value("screenshot")))
+            return fail(QStringLiteral("cannot save %1").arg(p.value("screenshot")));
+    }
+    if (p.isSet("selftest")) {
+        const QImage img = w->view()->composedImage();
+        if (img.isNull())
+            return fail(QStringLiteral("no image rendered"));
+        // The picture must not be flat: check luma variance.
+        double sum = 0, sum2 = 0;
+        int n = 0;
+        for (int y = 0; y < img.height(); y += 4)
+            for (int x = 0; x < img.width(); x += 4) {
+                const int g = qGray(img.pixel(x, y));
+                sum += g;
+                sum2 += double(g) * g;
+                ++n;
+            }
+        const double mean = sum / n, var = sum2 / n - mean * mean;
+        out << "selftest: image " << img.width() << "x" << img.height() << " mean " << mean << " var " << var << "\n";
+        if (var < 50)
+            return fail(QStringLiteral("rendered image looks flat"));
+        out << "selftest: OK\n";
+        return 0;
+    }
+    return p.isSet("quit") ? 0 : -1;
+}
+
+} // namespace script

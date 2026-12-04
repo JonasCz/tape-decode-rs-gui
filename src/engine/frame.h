@@ -1,0 +1,58 @@
+// A decoded frame (first field + following second field) and the renderer
+// interface turning frames into display images.
+#pragma once
+
+#include <QImage>
+#include <QString>
+
+#include <memory>
+
+#include "engine/fielddata.h"
+
+struct Frame
+{
+    FieldPtr first;           // always set (may be a lone second field when the order broke)
+    FieldPtr second;          // may be null (single-field frame)
+    quint64 begin = 0;        // first->fileLoc
+    quint64 end = 0;          // fileLoc of the field after this frame (or estimate)
+    quint64 runId = 0;        // decode run that produced it: same run = contiguous
+    int indexInRun = 0;       // 0-based frame number within its run
+    bool lowConfidence() const
+    {
+        auto bad = [](const FieldPtr &f) { return f && (f->decodeFaults != 0 || f->syncConf < 25); };
+        return bad(first) || bad(second);
+    }
+};
+using FramePtr = std::shared_ptr<const Frame>;
+
+// What the preview shows (plan §4.4). Layout modes (woven/split/single/stretched)
+// are applied by the view; the renderer produces a woven full 4fsc frame.
+struct RenderSettings
+{
+    enum class Source { Decoded, LumaOnly, ChromaOnly };
+    Source source = Source::Decoded;
+    bool lumaOnlyDecode = false; // no chroma TBC exists (linked setting)
+    int version = 0;             // bumped whenever anything affecting rendering changes
+};
+
+class FrameRenderer
+{
+public:
+    virtual ~FrameRenderer() = default;
+    virtual QString name() const = 0;
+    // Frames needed before/after the target frame (3D chroma decoders).
+    virtual int lookBehindFrames() const { return 0; }
+    virtual int lookAheadFrames() const { return 0; }
+    // window[target] is the frame to render; neighbours may be null when unknown.
+    virtual QImage render(const QVector<FramePtr> &window, int target, const VideoParams &params,
+                          const RenderSettings &settings) = 0;
+};
+
+// Grey rendering of the raw TBC planes (composite/luma or chroma); no chroma decode.
+class RawRenderer : public FrameRenderer
+{
+public:
+    QString name() const override { return QStringLiteral("raw"); }
+    QImage render(const QVector<FramePtr> &window, int target, const VideoParams &params,
+                  const RenderSettings &settings) override;
+};

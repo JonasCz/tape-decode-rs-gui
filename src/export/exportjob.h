@@ -1,0 +1,87 @@
+// In-process streaming export (plan §4.8, R8, R12):
+//   RF -> tape-decode MT (deterministic stitch) -> frame pairing
+//      -> dropout corrector -> chroma decoder pool -> y4m -> ffmpeg
+//   AlignMap + sidecar(s) -> resampled PCM (trimmed to the exported frames) -> ffmpeg
+// No intermediate .tbc is written unless side outputs are requested.
+#pragma once
+
+#include <QObject>
+#include <QStringList>
+#include <QVector>
+
+#include <atomic>
+#include <memory>
+
+#include "audio/audiosource.h"
+#include "engine/tdcore.h"
+#include "stages/chromastage.h"
+#include "stages/dropoutcorrector.h"
+
+struct ExportAudioTrack
+{
+    AudioSourcePtr source;
+    double offsetSeconds = 0;
+    QString title;
+    QString language;
+};
+
+struct ExportSettings
+{
+    QString outputPath;
+    QStringList ffmpegArgs;   // complete args; video = "pipe:0", audio i = "{AUDIO<i>}"
+    QString ffmpeg;           // executable
+    quint64 inSample = 0;
+    quint64 outSample = 0;    // 0 = to the end of the capture
+    int decodeThreads = 4;    // tape-decode MT workers (0 = serial)
+    int distance = 30;        // --mt-distance-size
+    int chromaThreads = 4;
+    ChromaOptions chroma;
+    QString corrector = QStringLiteral("tbc");
+    DropoutCorrectorOptions dropout;
+    bool luma4fsc = false;    // raw 4fsc luma: no chroma decode, no dropout correction
+    QVector<ExportAudioTrack> audio;
+    double audioRate = 48000;
+    int audioBits = 24;       // 16, 24 or 32 (signed little-endian PCM)
+    bool writeTbcSideOutputs = false; // <output>.tbc / _chroma.tbc / .tbc.json for the range
+    // For tests: skip ffmpeg and write the y4m stream / raw PCM to these files.
+    QString debugY4mPath;
+    QVector<QString> debugPcmPaths;
+};
+
+struct ExportResult
+{
+    bool ok = false;
+    bool cancelled = false;
+    QString error;
+    qint64 frames = 0;
+    qint64 fields = 0;
+    qint64 audioFrames = 0;   // per track (all equal)
+    quint64 firstFileLoc = 0;
+    quint64 lastFileLoc = 0;
+    double seconds = 0;
+    QString ffmpegLog;
+    QStringList commandLine;
+};
+
+class ExportJob : public QObject
+{
+    Q_OBJECT
+public:
+    ExportJob(td::SourcePtr source, td::SpecPtr spec, ExportSettings settings, QObject *parent = nullptr);
+    ~ExportJob() override;
+    // Runs synchronously on the calling thread (use a worker thread from the UI).
+    ExportResult run();
+    void cancel();
+
+signals:
+    // fraction 0..1 of the RF range, frames written, frames/s
+    void progress(double fraction, qint64 frames, double fps);
+    void message(QString text);
+
+private:
+    td::SourcePtr m_source;
+    td::SpecPtr m_spec;
+    ExportSettings m_s;
+    std::shared_ptr<td::Cancel> m_cancel;
+    std::atomic<bool> m_cancelled{false};
+};

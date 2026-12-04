@@ -1,0 +1,345 @@
+#include "engine/tdcore.h"
+
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QRegularExpression>
+
+#include <cmath>
+
+#include "tdgui_core.h"
+
+namespace td {
+
+namespace {
+
+QString takeString(char *s)
+{
+    if (!s)
+        return {};
+    QString out = QString::fromUtf8(s);
+    td_string_free(s);
+    return out;
+}
+
+QByteArray takeBytes(char *s)
+{
+    if (!s)
+        return {};
+    QByteArray out(s);
+    td_string_free(s);
+    return out;
+}
+
+FieldPtr convertField(td_field *f)
+{
+    auto d = std::make_shared<FieldData>();
+    const td_field_meta info = td_field_info(f);
+    d->fileLoc = info.file_loc;
+    d->seqNo = int(info.seq_no);
+    d->isFirstField = info.is_first_field;
+    d->isDuplicateField = info.is_duplicate_field;
+    d->syncConf = int(info.sync_conf);
+    d->fieldPhaseId = int(info.field_phase_id);
+    d->burstStartLine = int(info.burst_start_line);
+    d->decodeFaults = info.decode_faults;
+    d->bPsnr = info.b_psnr;
+    d->wSnr = info.w_snr;
+    size_t len = 0;
+    const uint16_t *luma = td_field_luma(f, &len);
+    if (luma && len) {
+        d->luma.resize(int(len));
+        memcpy(d->luma.data(), luma, len * sizeof(uint16_t));
+    }
+    const uint16_t *chroma = td_field_chroma(f, &len);
+    if (chroma && len) {
+        d->chroma.resize(int(len));
+        memcpy(d->chroma.data(), chroma, len * sizeof(uint16_t));
+    }
+    d->dropouts.reserve(int(info.dropout_count));
+    for (size_t i = 0; i < info.dropout_count; ++i) {
+        uint32_t line = 0, sx = 0, ex = 0;
+        if (td_field_dropouts(f, i, &line, &sx, &ex))
+            d->dropouts.push_back({int(line), int(sx), int(ex)});
+    }
+    d->infoJson = takeBytes(td_field_info_json(f));
+    td_field_free(f);
+    return d;
+}
+
+td_input_format toC(InputFormat f)
+{
+    switch (f) {
+    case InputFormat::U8: return TD_FORMAT_U8;
+    case InputFormat::S8: return TD_FORMAT_S8;
+    case InputFormat::S16LE: return TD_FORMAT_S16LE;
+    case InputFormat::U16LE: return TD_FORMAT_U16LE;
+    case InputFormat::F32LE: return TD_FORMAT_F32LE;
+    case InputFormat::Flac: return TD_FORMAT_FLAC;
+    }
+    return TD_FORMAT_S16LE;
+}
+
+InputFormat fromC(td_input_format f)
+{
+    switch (f) {
+    case TD_FORMAT_U8: return InputFormat::U8;
+    case TD_FORMAT_S8: return InputFormat::S8;
+    case TD_FORMAT_S16LE: return InputFormat::S16LE;
+    case TD_FORMAT_U16LE: return InputFormat::U16LE;
+    case TD_FORMAT_F32LE: return InputFormat::F32LE;
+    case TD_FORMAT_FLAC: return InputFormat::Flac;
+    }
+    return InputFormat::S16LE;
+}
+
+} // namespace
+
+QString formatName(InputFormat fmt)
+{
+    switch (fmt) {
+    case InputFormat::U8: return QStringLiteral("u8");
+    case InputFormat::S8: return QStringLiteral("s8");
+    case InputFormat::S16LE: return QStringLiteral("s16le");
+    case InputFormat::U16LE: return QStringLiteral("u16le");
+    case InputFormat::F32LE: return QStringLiteral("f32le");
+    case InputFormat::Flac: return QStringLiteral("flac");
+    }
+    return {};
+}
+
+bool formatFromName(const QString &name, InputFormat *fmt)
+{
+    for (auto f : {InputFormat::U8, InputFormat::S8, InputFormat::S16LE, InputFormat::U16LE, InputFormat::F32LE, InputFormat::Flac})
+        if (formatName(f).compare(name, Qt::CaseInsensitive) == 0) {
+            *fmt = f;
+            return true;
+        }
+    return false;
+}
+
+bool guessFormat(const QString &path, InputFormat *fmt, double *rfHz)
+{
+    td_input_format f = toC(*fmt);
+    double hz = *rfHz;
+    if (!td_format_guess(path.toUtf8().constData(), &f, &hz))
+        return false;
+    *fmt = fromC(f);
+    if (hz > 0)
+        *rfHz = hz;
+    return true;
+}
+
+QString coreVersion()
+{
+    return QString::fromUtf8(td_core_version());
+}
+
+QStringList profileNames()
+{
+    const QJsonArray a = QJsonDocument::fromJson(takeBytes(td_profile_names())).array();
+    QStringList out;
+    for (const auto &v : a)
+        out << v.toString();
+    return out;
+}
+
+QByteArray profileDefaultsJson(const QString &profile)
+{
+    QByteArray out = takeBytes(td_profile_defaults_json(profile.toUtf8().constData(), nullptr));
+    return out.isEmpty() ? QByteArray("{}") : out;
+}
+
+// --- Cancel ---
+
+Cancel::Cancel() : m_handle(td_cancel_new()) {}
+Cancel::~Cancel() { td_cancel_free(m_handle); }
+void Cancel::trigger() { td_cancel_trigger(m_handle); }
+void Cancel::reset() { td_cancel_reset(m_handle); }
+
+// --- Source ---
+
+std::shared_ptr<Source> Source::open(const QString &path, InputFormat fmt, double rfHz, QString *error)
+{
+    char *err = nullptr;
+    td_source *h = td_source_open(path.toUtf8().constData(), toC(fmt), rfHz, &err);
+    if (!h) {
+        const QString e = takeString(err);
+        if (error)
+            *error = e;
+        return nullptr;
+    }
+    std::shared_ptr<Source> s(new Source);
+    s->m_handle = h;
+    s->m_path = path;
+    s->m_format = fmt;
+    s->m_rfHz = rfHz;
+    return s;
+}
+
+Source::~Source()
+{
+    if (m_handle)
+        td_source_free(m_handle);
+}
+
+quint64 Source::lengthSamples() const
+{
+    return td_source_len_samples(m_handle);
+}
+
+// --- Spec ---
+
+std::shared_ptr<Spec> Spec::create(const SourcePtr &source, const QString &profile, const QByteArray &optionsJson,
+                                   QString *error)
+{
+    char *err = nullptr;
+    const QByteArray opts = optionsJson.isEmpty() ? QByteArray("{}") : optionsJson;
+    td_spec *h = td_spec_new(source->handle(), profile.toUtf8().constData(), opts.constData(), &err);
+    if (!h) {
+        const QString e = takeString(err);
+        if (error)
+            *error = e;
+        return nullptr;
+    }
+    std::shared_ptr<Spec> s(new Spec);
+    s->m_handle = h;
+    s->m_profile = profile;
+    s->m_options = opts;
+    const td_video_params v = td_spec_video_params(h);
+    VideoParams &p = s->m_params;
+    p.system = QString::fromUtf8(v.system);
+    p.colorSystem = QString::fromUtf8(v.color_system);
+    p.is525 = v.is_525;
+    p.chromaPhaseContinuous = v.chroma_phase_continuous;
+    p.fieldWidth = int(v.field_width);
+    p.fieldHeight = int(v.field_height);
+    p.sampleRate = v.sample_rate;
+    p.black16bIre = v.black_16b_ire;
+    p.white16bIre = v.white_16b_ire;
+    p.blanking16bIre = v.blanking_16b_ire;
+    p.colourBurstStart = int(v.colour_burst_start);
+    p.colourBurstEnd = int(v.colour_burst_end);
+    p.activeVideoStart = int(v.active_video_start);
+    p.activeVideoEnd = int(v.active_video_end);
+    p.rfSampleRate = v.rf_sample_rate;
+    p.fieldRate = v.field_rate;
+    p.rfSamplesPerField = double(v.rf_samples_per_field);
+    p.hasChroma = v.has_chroma;
+    return s;
+}
+
+Spec::~Spec()
+{
+    if (m_handle)
+        td_spec_free(m_handle);
+}
+
+QByteArray Spec::tbcJson(const QVector<QByteArray> &fieldInfoJson) const
+{
+    QByteArray arr = "[";
+    for (int i = 0; i < fieldInfoJson.size(); ++i) {
+        if (i)
+            arr += ',';
+        arr += fieldInfoJson[i];
+    }
+    arr += ']';
+    return takeBytes(td_tbc_json(m_handle, arr.constData(), nullptr));
+}
+
+// --- Session ---
+
+std::unique_ptr<Session> Session::open(const SourcePtr &source, const SpecPtr &spec, quint64 startSample, QString *error)
+{
+    char *err = nullptr;
+    td_session *h = td_session_open(source->handle(), spec->handle(), startSample, &err);
+    if (!h) {
+        const QString e = takeString(err);
+        if (error)
+            *error = e;
+        return nullptr;
+    }
+    std::unique_ptr<Session> s(new Session);
+    s->m_handle = h;
+    s->m_source = source;
+    s->m_spec = spec;
+    return s;
+}
+
+Session::~Session()
+{
+    if (m_handle)
+        td_session_free(m_handle);
+}
+
+DecodeChunk Session::next(int maxFields, quint64 maxSamples, const Cancel *cancel)
+{
+    DecodeChunk out;
+    std::vector<td_field *> buf(size_t(std::max(1, maxFields)), nullptr);
+    char *err = nullptr;
+    const int n = td_session_next(m_handle, buf.data(), maxFields, maxSamples, cancel ? cancel->handle() : nullptr, &err);
+    if (n < 0) {
+        out.error = true;
+        out.errorText = takeString(err);
+    }
+    for (int i = 0; i < n; ++i)
+        out.fields.push_back(convertField(buf[size_t(i)]));
+    out.position = td_session_position(m_handle);
+    out.eof = td_session_eof(m_handle);
+    return out;
+}
+
+quint64 Session::position() const
+{
+    return td_session_position(m_handle);
+}
+
+// --- Export ---
+
+std::unique_ptr<ExportDecode> ExportDecode::open(const SourcePtr &source, const SpecPtr &spec, quint64 inSample,
+                                                 quint64 outSample, int threads, int distance, QString *error)
+{
+    char *err = nullptr;
+    td_export *h = td_export_open(source->handle(), spec->handle(), inSample, outSample, threads, distance, &err);
+    if (!h) {
+        const QString e = takeString(err);
+        if (error)
+            *error = e;
+        return nullptr;
+    }
+    std::unique_ptr<ExportDecode> s(new ExportDecode);
+    s->m_handle = h;
+    s->m_source = source;
+    s->m_spec = spec;
+    return s;
+}
+
+ExportDecode::~ExportDecode()
+{
+    if (m_handle)
+        td_export_free(m_handle);
+}
+
+DecodeChunk ExportDecode::next(int maxFields, const Cancel *cancel)
+{
+    DecodeChunk out;
+    std::vector<td_field *> buf(size_t(std::max(1, maxFields)), nullptr);
+    char *err = nullptr;
+    const int n = td_export_next(m_handle, buf.data(), maxFields, cancel ? cancel->handle() : nullptr, &err);
+    if (n < 0) {
+        out.error = true;
+        out.errorText = takeString(err);
+    }
+    for (int i = 0; i < n; ++i)
+        out.fields.push_back(convertField(buf[size_t(i)]));
+    out.position = td_export_position(m_handle);
+    out.eof = td_export_eof(m_handle);
+    return out;
+}
+
+quint64 ExportDecode::position() const
+{
+    return td_export_position(m_handle);
+}
+
+} // namespace td

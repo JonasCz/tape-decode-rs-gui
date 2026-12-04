@@ -1,0 +1,528 @@
+[
+ {
+  "key": "preview_luma_only",
+  "label": "Luma only (faster)",
+  "group": "preview",
+  "type": "bool",
+  "default": false,
+  "consumer": "preview",
+  "help": "Preview without chroma decoding. Never applied to export."
+ },
+ {
+  "key": "preview_chroma_2d",
+  "label": "2D chroma decoder (faster)",
+  "group": "preview",
+  "type": "bool",
+  "default": false,
+  "consumer": "preview",
+  "help": "Use the 2D variant of the selected chroma decoder in the preview. Never applied to export."
+ },
+ {
+  "key": "preview_cache_frames",
+  "label": "Read-ahead frames",
+  "group": "preview",
+  "type": "int",
+  "default": 50,
+  "min": 4,
+  "max": 500,
+  "consumer": "preview",
+  "help": "How many frames the preview decodes ahead of the current frame."
+ },
+ {
+  "key": "chroma_decoder",
+  "label": "Chroma decoder",
+  "group": "chroma_decoder",
+  "type": "enum",
+  "default": "auto",
+  "consumer": "chroma",
+  "help": "tbc-chroma-decoder --decoder. auto = tbc-video-export's default for the system (PAL Y/C: pal2d, NTSC Y/C: ntsc2d, SECAM: secam).",
+  "choices": [
+   "auto",
+   "pal2d",
+   "transform2d",
+   "transform3d",
+   "ntsc1d",
+   "ntsc2d",
+   "ntsc3d",
+   "ntsc3dnoadapt",
+   "mono",
+   "secam",
+   "secam-predemod"
+  ],
+  "choice_labels": {
+   "auto": "auto (system default)",
+   "pal2d": "PAL 2D",
+   "transform2d": "PAL Transform 2D",
+   "transform3d": "PAL Transform 3D",
+   "ntsc1d": "NTSC 1D comb",
+   "ntsc2d": "NTSC 2D comb",
+   "ntsc3d": "NTSC 3D comb",
+   "ntsc3dnoadapt": "NTSC 3D (non-adaptive)",
+   "mono": "Mono",
+   "secam": "SECAM",
+   "secam-predemod": "SECAM (pre-demodulated)"
+  }
+ },
+ {
+  "key": "luma_decoder",
+  "label": "Luma decoder",
+  "group": "chroma_decoder",
+  "type": "enum",
+  "default": "mono",
+  "consumer": "chroma",
+  "help": "Decoder for the luma TBC when Y and C are separate (tbc-video-export --chroma-decoder-luma).",
+  "choices": [
+   "mono",
+   "pal2d",
+   "transform2d",
+   "transform3d",
+   "ntsc1d",
+   "ntsc2d",
+   "ntsc3d"
+  ]
+ },
+ {
+  "key": "chroma_gain",
+  "label": "Chroma gain",
+  "group": "chroma_decoder",
+  "type": "float",
+  "default": 1.0,
+  "consumer": "chroma",
+  "help": "--chroma-gain: gain applied to the chroma components.",
+  "min": 0,
+  "max": 10,
+  "step": 0.05
+ },
+ {
+  "key": "chroma_phase",
+  "label": "Chroma phase",
+  "group": "chroma_decoder",
+  "type": "float",
+  "default": 0.0,
+  "consumer": "chroma",
+  "help": "--chroma-phase: phase rotation applied to the chroma components.",
+  "min": -180,
+  "max": 180,
+  "step": 1,
+  "unit": "°"
+ },
+ {
+  "key": "luma_nr",
+  "label": "Luma noise reduction",
+  "group": "chroma_decoder",
+  "type": "float",
+  "default": 0.0,
+  "consumer": "chroma",
+  "help": "--luma-nr: luma noise reduction level.",
+  "min": 0,
+  "max": 20,
+  "step": 0.5,
+  "unit": "dB"
+ },
+ {
+  "key": "chroma_nr",
+  "label": "Chroma noise reduction",
+  "group": "chroma_decoder",
+  "type": "float",
+  "default": 0.0,
+  "consumer": "chroma",
+  "help": "--chroma-nr: NTSC chroma noise reduction level.",
+  "min": 0,
+  "max": 20,
+  "step": 0.5,
+  "unit": "dB"
+ },
+ {
+  "key": "transform_threshold",
+  "label": "Transform threshold",
+  "group": "chroma_decoder",
+  "type": "float",
+  "default": 0.4,
+  "consumer": "chroma",
+  "help": "--transform-threshold: similarity threshold for the PAL Transform decoders.",
+  "min": 0,
+  "max": 1,
+  "step": 0.05
+ },
+ {
+  "key": "simple_pal",
+  "label": "Simple PAL",
+  "group": "chroma_decoder",
+  "type": "bool",
+  "default": false,
+  "consumer": "chroma",
+  "help": "--simple-pal: 1D UV filter for the Transform decoders."
+ },
+ {
+  "key": "ntsc_phase_comp",
+  "label": "NTSC phase compensation",
+  "group": "chroma_decoder",
+  "type": "bool",
+  "default": false,
+  "consumer": "chroma",
+  "help": "--ntsc-phase-comp: adjust phase per line using the burst phase."
+ },
+ {
+  "key": "ntsc_adapt_threshold",
+  "label": "NTSC 3D adapt threshold",
+  "group": "chroma_decoder",
+  "type": "float",
+  "default": 1.0,
+  "consumer": "chroma",
+  "help": "--adapt-threshold for the adaptive NTSC 3D decoder.",
+  "min": 0,
+  "max": 10,
+  "step": 0.1
+ },
+ {
+  "key": "secam_first_line_red",
+  "label": "SECAM first line red",
+  "group": "chroma_decoder",
+  "type": "enum",
+  "default": "auto",
+  "consumer": "chroma",
+  "help": "--secam-first-line-is-red for the pre-demodulated SECAM decoder.",
+  "choices": [
+   "auto",
+   "red",
+   "blue"
+  ]
+ },
+ {
+  "key": "pad",
+  "label": "Padding",
+  "group": "framing",
+  "type": "int",
+  "default": 8,
+  "consumer": "chroma",
+  "help": "--pad: pad the output frame to a multiple of this many pixels (1 = none).",
+  "min": 1,
+  "max": 32
+ },
+ {
+  "key": "full_frame",
+  "label": "Full 4fsc frame",
+  "group": "framing",
+  "type": "bool",
+  "default": false,
+  "consumer": "chroma",
+  "help": "--full-frame: output the full 4fsc frame including blanking/VBI."
+ },
+ {
+  "key": "first_active_frame_line",
+  "label": "First active frame line",
+  "group": "framing",
+  "type": "int",
+  "default": null,
+  "consumer": "chroma",
+  "help": "--ffrl: first visible frame line (auto = system default).",
+  "nullable": true,
+  "min": 1,
+  "max": 700
+ },
+ {
+  "key": "last_active_frame_line",
+  "label": "Last active frame line",
+  "group": "framing",
+  "type": "int",
+  "default": null,
+  "consumer": "chroma",
+  "help": "--lfrl: last visible frame line (auto = system default).",
+  "nullable": true,
+  "min": 1,
+  "max": 700
+ },
+ {
+  "key": "reverse_field_order",
+  "label": "Reverse field order",
+  "group": "framing",
+  "type": "bool",
+  "default": false,
+  "consumer": "chroma",
+  "help": "-r: pair (second, first) fields into frames instead of (first, second)."
+ },
+ {
+  "key": "dropout_corrector",
+  "label": "Corrector",
+  "group": "dropout_correction",
+  "type": "enum",
+  "default": "tbc",
+  "consumer": "dropout",
+  "help": "Dropout correction used for export (and the preview when enabled).",
+  "choices": [
+   "none",
+   "tbc"
+  ],
+  "choice_labels": {
+   "none": "None",
+   "tbc": "tbc-dropout-correct"
+  }
+ },
+ {
+  "key": "dropout_interfield",
+  "label": "Inter-field correction",
+  "group": "dropout_correction",
+  "type": "enum",
+  "default": "none",
+  "consumer": "dropout",
+  "help": "tbc-video-export --dropout-interfield-correction: which planes may use the other field.",
+  "choices": [
+   "none",
+   "luma",
+   "chroma",
+   "combined"
+  ]
+ },
+ {
+  "key": "dropout_overcorrect",
+  "label": "Overcorrect",
+  "group": "dropout_correction",
+  "type": "enum",
+  "default": "auto",
+  "consumer": "dropout",
+  "help": "--overcorrect: extend each dropout by 24 samples (auto = on for tape).",
+  "choices": [
+   "auto",
+   "off",
+   "on"
+  ]
+ },
+ {
+  "key": "dropout_in_preview",
+  "label": "Apply in preview",
+  "group": "dropout_correction",
+  "type": "bool",
+  "default": true,
+  "consumer": "dropout",
+  "help": "Show the dropout-corrected picture in the preview too."
+ },
+ {
+  "key": "export_profile",
+  "label": "Profile",
+  "group": "export",
+  "type": "enum",
+  "default": "ffv1",
+  "consumer": "export",
+  "help": "tbc-video-export profile (codec, pixel format, container). From resources/export-profiles.json.",
+  "choices": [
+   "ffv1",
+   "prores_hq",
+   "prores_4444xq",
+   "v210",
+   "v410",
+   "j2k",
+   "d10",
+   "h264",
+   "h264_lossless",
+   "h264_web",
+   "h265",
+   "h265_lossless",
+   "h265_web",
+   "av1",
+   "av1_web"
+  ]
+ },
+ {
+  "key": "export_hwaccel",
+  "label": "Hardware encoder",
+  "group": "export",
+  "type": "enum",
+  "default": "none",
+  "consumer": "export",
+  "help": "Use a hardware encoder variant of the profile when it has one (tbc-video-export --hwaccel-device).",
+  "choices": [
+   "none",
+   "vaapi",
+   "nvenc",
+   "quicksync",
+   "amf",
+   "videotoolbox"
+  ]
+ },
+ {
+  "key": "export_luma_only",
+  "label": "Luma only",
+  "group": "export",
+  "type": "bool",
+  "default": false,
+  "consumer": "export",
+  "help": "Export luma only (mono decoder, gray pixel format)."
+ },
+ {
+  "key": "export_luma_4fsc",
+  "label": "Raw 4fsc luma",
+  "group": "export",
+  "type": "bool",
+  "default": false,
+  "consumer": "export",
+  "help": "Export the raw 4fsc luma frame (full frame, 16-bit gray); bypasses chroma decoding and dropout correction."
+ },
+ {
+  "key": "export_field_order",
+  "label": "Field order",
+  "group": "export",
+  "type": "enum",
+  "default": "tff",
+  "consumer": "export",
+  "help": "Field order flag written to the stream (tbc-video-export --field-order).",
+  "choices": [
+   "tff",
+   "bff",
+   "progressive"
+  ]
+ },
+ {
+  "key": "export_anamorphic",
+  "label": "Anamorphic (16:9)",
+  "group": "export",
+  "type": "bool",
+  "default": false,
+  "consumer": "export",
+  "help": "Mark the output as 16:9 instead of 4:3 (--force-anamorphic)."
+ },
+ {
+  "key": "export_black_level",
+  "label": "Black level",
+  "group": "export",
+  "type": "enum",
+  "default": "auto",
+  "consumer": "export",
+  "help": "Output black level (--force-black-level).",
+  "choices": [
+   "auto",
+   "16",
+   "0"
+  ]
+ },
+ {
+  "key": "export_extra_filters",
+  "label": "Extra video filters",
+  "group": "export",
+  "type": "string",
+  "default": "",
+  "consumer": "export",
+  "help": "Appended to the ffmpeg -vf chain (--append-video-filter)."
+ },
+ {
+  "key": "export_metadata",
+  "label": "Metadata",
+  "group": "export",
+  "type": "string",
+  "default": "",
+  "consumer": "export",
+  "help": "Container metadata as key=value pairs separated by ';' (--metadata)."
+ },
+ {
+  "key": "export_chapters",
+  "label": "Chapters from markers",
+  "group": "export",
+  "type": "bool",
+  "default": true,
+  "consumer": "export",
+  "help": "Write timeline markers as chapters."
+ },
+ {
+  "key": "export_checksum",
+  "label": "SHA-256 checksum",
+  "group": "export",
+  "type": "bool",
+  "default": false,
+  "consumer": "export",
+  "help": "Write <output>.sha256 after export (--checksum)."
+ },
+ {
+  "key": "export_side_tbc",
+  "label": "Also write .tbc + .tbc.json",
+  "group": "export",
+  "type": "bool",
+  "default": false,
+  "consumer": "export",
+  "help": "Side outputs for other tools: the TBC(s) and metadata of the exported range."
+ },
+ {
+  "key": "export_decode_threads",
+  "label": "Decode threads",
+  "group": "export",
+  "type": "int",
+  "default": 4,
+  "consumer": "export",
+  "help": "tape-decode multithreaded decode workers (0 = serial).",
+  "min": 0,
+  "max": 64
+ },
+ {
+  "key": "export_mt_distance",
+  "label": "MT distance (fields)",
+  "group": "export",
+  "type": "int",
+  "default": 30,
+  "consumer": "export",
+  "help": "--mt-distance-size: fields between worker start offsets.",
+  "min": 4,
+  "max": 1000
+ },
+ {
+  "key": "export_chroma_threads",
+  "label": "Chroma threads",
+  "group": "export",
+  "type": "int",
+  "default": 4,
+  "consumer": "export",
+  "help": "Parallel chroma decoder instances.",
+  "min": 1,
+  "max": 64
+ },
+ {
+  "key": "export_ffmpeg_threads",
+  "label": "ffmpeg threads",
+  "group": "export",
+  "type": "int",
+  "default": 0,
+  "consumer": "export",
+  "help": "ffmpeg -threads (0 = ffmpeg default).",
+  "min": 0,
+  "max": 64
+ },
+ {
+  "key": "audio_rate",
+  "label": "Output rate",
+  "group": "audio",
+  "type": "int",
+  "default": 48000,
+  "consumer": "audio",
+  "help": "Sample rate of the exported audio.",
+  "min": 8000,
+  "max": 192000,
+  "unit": "Hz"
+ },
+ {
+  "key": "audio_bits",
+  "label": "PCM bits (pipe)",
+  "group": "audio",
+  "type": "enum",
+  "default": "24",
+  "consumer": "audio",
+  "help": "Bit depth of the PCM stream piped to ffmpeg.",
+  "choices": [
+   "16",
+   "24",
+   "32"
+  ]
+ },
+ {
+  "key": "audio_profile",
+  "label": "Audio codec",
+  "group": "audio",
+  "type": "enum",
+  "default": "auto",
+  "consumer": "audio",
+  "help": "auto = the export profile's audio profile.",
+  "choices": [
+   "auto",
+   "flac",
+   "pcm_16",
+   "pcm_24",
+   "aac"
+  ]
+ }
+]

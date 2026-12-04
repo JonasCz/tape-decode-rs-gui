@@ -1,0 +1,71 @@
+// Centre preview (plan §4.4, R5): paints the rendered frame with the picture
+// layout, range, aspect and zoom options plus dropout/guide/message overlays.
+#pragma once
+
+#include <QImage>
+#include <QWidget>
+
+#include "engine/frame.h"
+
+class VideoView : public QWidget
+{
+    Q_OBJECT
+public:
+    enum class Picture { Frame, SplitFields, FirstField, SecondField, StretchedField };
+    enum class Range { Active, Full };
+
+    explicit VideoView(QWidget *parent = nullptr);
+
+    void setFrame(const FramePtr &frame, const QImage &image, const VideoParams &params);
+    void clearFrame();
+    void setPicture(Picture p);
+    void setRange(Range r);
+    void setAspectCorrection(bool on);
+    void setShowDropouts(bool on);
+    void setShowGuides(bool on);
+    void setZoom(double zoom); // 0 = fit
+    // Message overlay, e.g. "No valid fields found at …".
+    void setMessage(const QString &message);
+    void setBusy(bool busy);
+
+    Picture picture() const { return m_picture; }
+    Range range() const { return m_range; }
+    bool aspectCorrection() const { return m_aspect; }
+    bool showDropouts() const { return m_dropouts; }
+    bool showGuides() const { return m_guides; }
+    // The image as laid out for display (before scaling), e.g. for screenshots.
+    QImage composedImage() const;
+    // Frame line under the cursor (for the line scope); -1 when none.
+    int hoveredFrameLine() const { return m_hoverLine; }
+
+signals:
+    void frameLineHovered(int frameLine); // 0-based frame line in the full frame
+    void frameLineClicked(int frameLine);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+
+private:
+    QRect sourceRect() const;          // part of the woven frame shown (range)
+    QImage layout() const;             // woven/split/single etc. of the shown range
+    QRectF targetRect(const QSize &imageSize) const;
+    int frameLineAt(const QPointF &pos) const;
+
+    FramePtr m_frame;
+    QImage m_image;
+    VideoParams m_params;
+    Picture m_picture = Picture::Frame;
+    Range m_range = Range::Active;
+    bool m_aspect = true;
+    bool m_dropouts = true;
+    bool m_guides = false;
+    bool m_busy = false;
+    double m_zoom = 0;
+    QString m_message;
+    int m_hoverLine = -1;
+    mutable QImage m_layoutCache;
+    mutable bool m_layoutDirty = true;
+};

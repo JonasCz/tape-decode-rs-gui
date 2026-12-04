@@ -1,0 +1,247 @@
+#include "audio/audioengine.h"
+
+#include <QAudioDevice>
+#include <QAudioSink>
+#include <QMediaDevices>
+
+#include <cmath>
+#include <cstring>
+
+AudioEngine::AudioEngine(QObject *parent) : QObject(parent) {}
+
+AudioEngine::~AudioEngine()
+{
+    stop();
+}
+
+bool AudioEngine::addTrack(const QString &path, QString *error)
+{
+    auto src = SidecarFileSource::open(path, error);
+    if (!src)
+        return false;
+    AudioTrack t;
+    t.path = path;
+    t.title = QStringLiteral("Track %1").arg(m_tracks.size() + 1);
+    t.source = src;
+    m_tracks.push_back(t);
+    emit tracksChanged();
+    return true;
+}
+
+void AudioEngine::removeTrack(int index)
+{
+    if (index < 0 || index >= m_tracks.size())
+        return;
+    m_tracks.remove(index);
+    m_renderer.reset();
+    emit tracksChanged();
+}
+
+void AudioEngine::clearTracks()
+{
+    m_tracks.clear();
+    m_renderer.reset();
+    emit tracksChanged();
+}
+
+int AudioEngine::monitorTrack() const
+{
+    for (int i = 0; i < m_tracks.size(); ++i)
+        if (m_tracks[i].enabled && m_tracks[i].source)
+            return i;
+    return -1;
+}
+
+void AudioEngine::setOffset(int track, double seconds)
+{
+    if (track < 0 || track >= m_tracks.size())
+        return;
+    m_tracks[track].offsetSeconds = seconds;
+    m_renderer.reset();
+    emit tracksChanged();
+}
+
+void AudioEngine::setVideo(double rfRate, double fieldRate, double rfPerField)
+{
+    m_rfRate = rfRate;
+    m_fieldRate = fieldRate > 0 ? fieldRate : 50;
+    m_rfPerField = rfPerField > 0 ? rfPerField : rfRate / m_fieldRate;
+}
+
+AlignParams AudioEngine::alignParams(int track) const
+{
+    AlignParams p;
+    p.rfRate = m_rfRate;
+    p.fieldRate = m_fieldRate;
+    p.outRate = outRate();
+    p.nominalRfPerField = m_rfPerField;
+    p.offsetSeconds = (track >= 0 && track < m_tracks.size()) ? m_tracks[track].offsetSeconds : 0;
+    return p;
+}
+
+bool AudioEngine::start()
+{
+    stop();
+    const int track = monitorTrack();
+    if (track < 0)
+        return false;
+    const QAudioDevice dev = QMediaDevices::defaultAudioOutput();
+    if (dev.isNull())
+        return false;
+    QAudioFormat fmt;
+    fmt.setSampleRate(int(outRate()));
+    fmt.setChannelCount(2);
+    fmt.setSampleFormat(QAudioFormat::Int16);
+    if (!dev.isFormatSupported(fmt))
+        fmt = dev.preferredFormat();
+    m_format = fmt;
+    m_sink = new QAudioSink(dev, fmt, this);
+    m_sink->setBufferSize(int(fmt.bytesForDuration(400000)));
+    m_sink->setVolume(m_volume);
+    m_device = m_sink->start();
+    m_renderer = std::make_unique<FieldAudioRenderer>(m_tracks[track].source);
+    m_rendererTrack = track;
+    m_outIndex = 0;
+    m_pending.clear();
+    return m_device != nullptr;
+}
+
+void AudioEngine::stop()
+{
+    if (m_sink) {
+        m_sink->stop();
+        m_sink->deleteLater();
+        m_sink = nullptr;
+    }
+    m_device = nullptr;
+    m_pending.clear();
+}
+
+void AudioEngine::setMuted(bool muted)
+{
+    if (m_muted == muted)
+        return;
+    m_muted = muted;
+    if (muted) {
+        // Drop queued audio; resume later with a fresh renderer state.
+        m_pending.clear();
+        if (m_sink) {
+            m_sink->reset();
+            m_device = m_sink->start();
+        }
+        if (m_renderer)
+            m_renderer->reset();
+    }
+}
+
+void AudioEngine::setVolume(double v)
+{
+    m_volume = v;
+    if (m_sink)
+        m_sink->setVolume(v);
+}
+
+void AudioEngine::pushFrame(const FramePtr &frame)
+{
+    const int track = monitorTrack();
+    if (!frame || track < 0 || !m_sink)
+        return;
+    if (!m_renderer || m_rendererTrack != track) {
+        m_renderer = std::make_unique<FieldAudioRenderer>(m_tracks[track].source);
+        m_rendererTrack = track;
+    }
+    AlignMap map(alignParams(track), m_tracks[track].source->sampleRate());
+    QVector<quint64> locs{frame->first->fileLoc};
+    if (frame->second)
+        locs << frame->second->fileLoc;
+    const auto spans = map.spans(locs, frame->end, m_outIndex);
+    m_outIndex += spans.size();
+    QVector<float> audio;
+    for (const auto &s : spans)
+        m_renderer->render(s, audio);
+    if (!m_muted)
+        write(audio, m_renderer->channels());
+}
+
+void AudioEngine::pushNominal(quint64 rfBegin, quint64 rfEnd)
+{
+    const int track = monitorTrack();
+    if (track < 0 || !m_sink || rfEnd <= rfBegin)
+        return;
+    if (!m_renderer || m_rendererTrack != track) {
+        m_renderer = std::make_unique<FieldAudioRenderer>(m_tracks[track].source);
+        m_rendererTrack = track;
+    }
+    AlignMap map(alignParams(track), m_tracks[track].source->sampleRate());
+    FieldSpan s;
+    s.srcStart = map.rfToSource(double(rfBegin));
+    s.srcLen = map.rfToSource(double(rfEnd)) - s.srcStart;
+    s.outLen = int(std::llround(double(rfEnd - rfBegin) / m_rfRate * outRate()));
+    QVector<float> audio;
+    m_renderer->render(s, audio);
+    if (!m_muted)
+        write(audio, m_renderer->channels());
+}
+
+void AudioEngine::write(const QVector<float> &in, int channels)
+{
+    if (!m_device || channels <= 0)
+        return;
+    const int frames = in.size() / channels;
+    const int outCh = m_format.channelCount();
+    QVector<float> peaks(std::min(outCh, 8), 0.f);
+    QByteArray bytes(frames * m_format.bytesPerFrame(), Qt::Uninitialized);
+    for (int i = 0; i < frames; ++i) {
+        for (int c = 0; c < outCh; ++c) {
+            const float v = std::clamp(in[i * channels + std::min(c, channels - 1)], -1.f, 1.f);
+            if (c < peaks.size())
+                peaks[c] = std::max(peaks[c], std::abs(v));
+            char *dst = bytes.data() + i * m_format.bytesPerFrame() + c * m_format.bytesPerSample();
+            switch (m_format.sampleFormat()) {
+            case QAudioFormat::Float:
+                memcpy(dst, &v, 4);
+                break;
+            case QAudioFormat::Int32: {
+                const qint32 s = qint32(v * 2147483647.0f);
+                memcpy(dst, &s, 4);
+                break;
+            }
+            case QAudioFormat::UInt8:
+                *reinterpret_cast<quint8 *>(dst) = quint8(128 + v * 127);
+                break;
+            default: {
+                const qint16 s = qint16(v * 32767.0f);
+                memcpy(dst, &s, 2);
+            }
+            }
+        }
+    }
+    m_peaks = peaks;
+    emit levels(peaks);
+    m_pending += bytes;
+    const qint64 written = m_device->write(m_pending);
+    if (written > 0)
+        m_pending.remove(0, int(written));
+}
+
+double AudioEngine::queuedMs() const
+{
+    if (!m_sink)
+        return 0;
+    const qint64 queued = m_sink->bufferSize() - m_sink->bytesFree() + m_pending.size();
+    return m_format.durationForBytes(qint32(std::max<qint64>(0, queued))) / 1000.0;
+}
+
+qint64 AudioEngine::playedUs() const
+{
+    return m_sink ? m_sink->processedUSecs() : 0;
+}
+
+void AudioEngine::flush()
+{
+    if (!m_device || m_pending.isEmpty())
+        return;
+    const qint64 written = m_device->write(m_pending);
+    if (written > 0)
+        m_pending.remove(0, int(written));
+}

@@ -1,0 +1,81 @@
+// Schema-driven settings (plan §4.7): one model for the decoder options
+// (resources/decoder-options.json, generated from tdgui-core) and the GUI-side
+// options (resources/settings-schema.json). The panel, the FFI options JSON,
+// presets and the project file are all derived from it.
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QObject>
+#include <QSet>
+#include <QStringList>
+#include <QVector>
+
+struct SettingDef
+{
+    QString key;
+    QString label;
+    QString group;
+    QString type;      // bool | int | float | enum | string
+    QJsonValue def;    // null = profile/auto default
+    bool nullable = false;
+    double min = 0, max = 0;
+    bool hasRange = false;
+    double step = 0;
+    QString unit;
+    QStringList choices;
+    QStringList choiceLabels;
+    QString help;
+    QString consumer;  // source | decoder | preview | chroma | dropout | framing | export | audio
+    bool hidden = false;
+};
+
+class SettingsModel : public QObject
+{
+    Q_OBJECT
+public:
+    explicit SettingsModel(QObject *parent = nullptr);
+
+    // Loads a schema array; returns false on parse errors.
+    bool loadSchema(const QByteArray &json, QString *error = nullptr);
+    const QVector<SettingDef> &defs() const { return m_defs; }
+    const SettingDef *def(const QString &key) const;
+    QStringList groups() const;
+    static QString groupLabel(const QString &group);
+
+    QJsonValue value(const QString &key) const;
+    bool isDefault(const QString &key) const;
+    void setValue(const QString &key, const QJsonValue &v);
+    void reset(const QString &key);
+    void resetAll();
+
+    // Context for link rules (from the decoder spec).
+    void setContext(const QString &system, bool profileHasColour);
+    QString system() const { return m_system; }
+    bool isEnabled(const QString &key) const { return !m_disabled.contains(key); }
+    bool isVisible(const QString &key) const { return !m_hiddenByRule.contains(key); }
+    QString disabledReason(const QString &key) const { return m_reasons.value(key); }
+
+    // Only non-default values of one consumer, as a JSON object (e.g. the
+    // decoder options JSON passed to tdgui-core).
+    QJsonObject changedValues(const QString &consumer) const;
+    QJsonObject allValues() const; // every non-default value (project/preset)
+    void setValues(const QJsonObject &values); // unknown keys ignored
+
+    // Effective boolean for convenience.
+    bool flag(const QString &key) const { return value(key).toBool(); }
+
+signals:
+    void valueChanged(const QString &key, const QString &consumer);
+    void stateChanged(); // enabled/visible sets changed
+
+private:
+    void applyLinks();
+    QVector<SettingDef> m_defs;
+    QHash<QString, int> m_index;
+    QJsonObject m_values; // only explicitly set keys
+    QString m_system = QStringLiteral("PAL");
+    bool m_colour = true;
+    QSet<QString> m_disabled, m_hiddenByRule;
+    QHash<QString, QString> m_reasons;
+};

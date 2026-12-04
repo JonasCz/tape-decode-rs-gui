@@ -1,0 +1,502 @@
+#include "export/exportjob.h"
+
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+
+#include <condition_variable>
+#include <deque>
+#include <future>
+#include <mutex>
+
+#include "audio/alignmap.h"
+#include "export/ffmpegsink.h"
+#include "stages/tbcadapter.h"
+
+namespace {
+
+struct ExportFrame
+{
+    FieldPtr first, second;
+};
+
+// Pool of configured ChromaStage instances, one per worker.
+class StagePool
+{
+public:
+    bool init(int n, const VideoParams &vp, const ChromaOptions &opts, QString *error)
+    {
+        for (int i = 0; i < n; ++i) {
+            auto s = std::make_unique<ChromaStage>();
+            if (!s->configure(vp, opts, error))
+                return false;
+            m_free.push_back(s.get());
+            m_all.push_back(std::move(s));
+        }
+        return true;
+    }
+    ChromaStage *acquire()
+    {
+        std::unique_lock<std::mutex> l(m_mutex);
+        m_cv.wait(l, [this] { return !m_free.empty(); });
+        ChromaStage *s = m_free.back();
+        m_free.pop_back();
+        return s;
+    }
+    void release(ChromaStage *s)
+    {
+        {
+            std::lock_guard<std::mutex> l(m_mutex);
+            m_free.push_back(s);
+        }
+        m_cv.notify_one();
+    }
+    ChromaStage *any() const { return m_all.empty() ? nullptr : m_all.front().get(); }
+
+private:
+    std::vector<std::unique_ptr<ChromaStage>> m_all;
+    std::vector<ChromaStage *> m_free;
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+};
+
+struct BatchResult
+{
+    QVector<QByteArray> y4mFrames; // FRAME header + payload per frame
+    QString error;
+};
+
+QByteArray pcmBytes(const QVector<float> &in, int bits)
+{
+    const int bytes = bits / 8;
+    QByteArray out(in.size() * bytes, Qt::Uninitialized);
+    char *d = out.data();
+    for (float f : in) {
+        const double v = std::clamp(double(f), -1.0, 1.0);
+        if (bits == 16) {
+            const qint16 s = qint16(std::lround(v * 32767.0));
+            memcpy(d, &s, 2);
+        } else if (bits == 24) {
+            const qint32 s = qint32(std::lround(v * 8388607.0));
+            d[0] = char(s & 0xff);
+            d[1] = char((s >> 8) & 0xff);
+            d[2] = char((s >> 16) & 0xff);
+        } else {
+            const qint32 s = qint32(std::llround(v * 2147483647.0));
+            memcpy(d, &s, 4);
+        }
+        d += bytes;
+    }
+    return out;
+}
+
+// Raw 4fsc luma frame (GRAY16 woven full frame) from the luma TBC.
+QByteArray luma4fscFrame(const ExportFrame &f, const VideoParams &vp)
+{
+    const int w = vp.fieldWidth, h = vp.fieldHeight * 2;
+    QByteArray out = QByteArrayLiteral("FRAME\n");
+    const int off = out.size();
+    out.resize(off + w * h * 2);
+    auto *dst = reinterpret_cast<quint16 *>(out.data() + off);
+    for (int line = 0; line < h; ++line) {
+        const FieldPtr &field = (line % 2 == 0) ? f.first : (f.second ? f.second : f.first);
+        const quint16 *src = field->luma.constData() + size_t(line / 2) * w;
+        memcpy(dst + size_t(line) * w, src, size_t(w) * 2);
+    }
+    return out;
+}
+
+} // namespace
+
+ExportJob::ExportJob(td::SourcePtr source, td::SpecPtr spec, ExportSettings settings, QObject *parent)
+    : QObject(parent), m_source(std::move(source)), m_spec(std::move(spec)), m_s(std::move(settings)),
+      m_cancel(std::make_shared<td::Cancel>())
+{
+}
+
+ExportJob::~ExportJob() = default;
+
+void ExportJob::cancel()
+{
+    m_cancelled = true;
+    m_cancel->trigger();
+}
+
+ExportResult ExportJob::run()
+{
+    ExportResult res;
+    QElapsedTimer clock;
+    clock.start();
+    const VideoParams vp = m_spec->videoParams();
+    const quint64 total = m_source->lengthSamples();
+    const quint64 inS = m_s.inSample;
+    const quint64 outS = m_s.outSample ? m_s.outSample : total;
+    const double range = double(outS > inS ? outS - inS : 1);
+
+    // --- stages ---
+    StagePool stages;
+    const int workers = std::max(1, m_s.chromaThreads);
+    QString err;
+    if (!m_s.luma4fsc && !stages.init(workers, vp, m_s.chroma, &err)) {
+        res.error = tr("Chroma decoder: %1").arg(err);
+        return res;
+    }
+    std::unique_ptr<DropoutCorrector> corrector;
+    if (!m_s.luma4fsc && m_s.corrector != QLatin1String("none")) {
+        corrector = DropoutCorrector::create(m_s.corrector, m_s.dropout);
+        if (!corrector) {
+            res.error = tr("Unknown dropout corrector %1").arg(m_s.corrector);
+            return res;
+        }
+    }
+    const int behind = m_s.luma4fsc ? 0 : stages.any()->getLookBehind();
+    const int ahead = m_s.luma4fsc ? 0 : stages.any()->getLookAhead();
+    // SECAM keeps carrier calibration across a decodeFrames call; the CLI
+    // decodes in batches of up to 16 frames per thread.
+    const int batchFrames = 16;
+
+    // --- output ---
+    std::unique_ptr<FfmpegSink> sink;
+    std::unique_ptr<QFile> debugY4m;
+    QVector<std::shared_ptr<QFile>> debugPcm;
+    const int nAudio = m_s.audio.size();
+    if (!m_s.debugY4mPath.isEmpty()) {
+        debugY4m = std::make_unique<QFile>(m_s.debugY4mPath);
+        if (!debugY4m->open(QIODevice::WriteOnly)) {
+            res.error = debugY4m->errorString();
+            return res;
+        }
+        for (int i = 0; i < nAudio; ++i) {
+            auto f = std::make_shared<QFile>(m_s.debugPcmPaths.value(i));
+            if (!f->open(QIODevice::WriteOnly)) {
+                res.error = f->errorString();
+                return res;
+            }
+            debugPcm << f;
+        }
+    } else {
+        sink = std::make_unique<FfmpegSink>();
+        if (!sink->start(m_s.ffmpeg, m_s.ffmpegArgs, nAudio, &err)) {
+            res.error = err;
+            return res;
+        }
+        res.commandLine = sink->commandLine();
+    }
+    auto writeVideo = [&](const QByteArray &b) {
+        if (debugY4m)
+            return debugY4m->write(b) == b.size();
+        return sink->writeVideo(b);
+    };
+    auto writeAudio = [&](int i, const QByteArray &b) {
+        if (debugY4m)
+            return debugPcm[i]->write(b) == b.size();
+        return sink->writeAudio(i, b);
+    };
+
+    // y4m stream header
+    QByteArray header;
+    if (m_s.luma4fsc) {
+        const bool ntsc = vp.is525;
+        header = QStringLiteral("YUV4MPEG2 W%1 H%2 F%3 It A%4 Cmono16 XYSCSS=MONO16\n")
+                     .arg(vp.fieldWidth)
+                     .arg(vp.fieldHeight * 2)
+                     .arg(ntsc ? QStringLiteral("30000:1001") : QStringLiteral("25:1"))
+                     .arg(QStringLiteral("1:1"))
+                     .toLatin1();
+    } else {
+        header = stages.any()->y4mStreamHeader();
+    }
+    if (!writeVideo(header)) {
+        res.error = tr("ffmpeg stopped accepting video");
+        res.ffmpegLog = sink ? sink->log() : QString();
+        return res;
+    }
+
+    // --- audio renderers (one per track, output index from the first frame) ---
+    std::vector<std::unique_ptr<FieldAudioRenderer>> renderers;
+    std::vector<AlignMap> maps;
+    for (const ExportAudioTrack &t : m_s.audio) {
+        renderers.push_back(std::make_unique<FieldAudioRenderer>(t.source, 0 /* SRC_SINC_BEST_QUALITY */));
+        AlignParams ap;
+        ap.rfRate = vp.rfSampleRate;
+        ap.fieldRate = vp.fieldRate;
+        ap.outRate = m_s.audioRate;
+        ap.nominalRfPerField = vp.rfSamplesPerField;
+        ap.offsetSeconds = t.offsetSeconds;
+        maps.emplace_back(ap, t.source->sampleRate());
+    }
+    qint64 outFieldIndex = 0;
+
+    // --- side outputs ---
+    std::unique_ptr<QFile> tbcLuma, tbcChroma;
+    QVector<QByteArray> fieldJson;
+    if (m_s.writeTbcSideOutputs) {
+        const QString base = QFileInfo(m_s.outputPath).path() + QLatin1Char('/') + QFileInfo(m_s.outputPath).completeBaseName();
+        tbcLuma = std::make_unique<QFile>(base + QStringLiteral(".tbc"));
+        tbcLuma->open(QIODevice::WriteOnly);
+        if (vp.hasChroma) {
+            tbcChroma = std::make_unique<QFile>(base + QStringLiteral("_chroma.tbc"));
+            tbcChroma->open(QIODevice::WriteOnly);
+        }
+    }
+
+    // --- decode ---
+    std::unique_ptr<td::ExportDecode> decode = td::ExportDecode::open(m_source, m_spec, inS, outS, m_s.decodeThreads, m_s.distance, &err);
+    if (!decode) {
+        res.error = tr("Decoder: %1").arg(err);
+        if (sink)
+            sink->kill();
+        return res;
+    }
+
+    // Frames waiting to be dispatched, with context kept for look-behind.
+    std::deque<ExportFrame> window;     // window[0] = oldest kept frame
+    qint64 windowStartIndex = 0;        // export frame index of window[0]
+    qint64 nextToDispatch = 0;          // export frame index
+    std::deque<std::future<BatchResult>> inflight;
+    std::deque<QVector<ExportFrame>> inflightFrames; // the frames each batch writes (for audio/side outputs)
+    QVector<FieldPtr> pendingFields;    // fields not yet paired
+    bool started = false;               // reached the first first-field at/after in
+    bool eof = false;
+    bool failed = false;
+
+    auto writeBatch = [&](BatchResult r, const QVector<ExportFrame> &frames) -> bool {
+        if (!r.error.isEmpty()) {
+            res.error = r.error;
+            return false;
+        }
+        for (int i = 0; i < frames.size(); ++i) {
+            if (!writeVideo(r.y4mFrames[i])) {
+                res.error = tr("ffmpeg stopped accepting video");
+                return false;
+            }
+            const ExportFrame &f = frames[i];
+            if (res.frames == 0)
+                res.firstFileLoc = f.first->fileLoc;
+            QVector<quint64> locs{f.first->fileLoc};
+            if (f.second)
+                locs << f.second->fileLoc;
+            for (int t = 0; t < nAudio; ++t) {
+                // Next field location: from the following frame if known (gap detection inside the map).
+                quint64 nextLoc = 0;
+                if (i + 1 < frames.size())
+                    nextLoc = frames[i + 1].first->fileLoc;
+                const auto spans = maps[size_t(t)].spans(locs, nextLoc, outFieldIndex);
+                QVector<float> pcm;
+                for (const auto &s : spans)
+                    renderers[size_t(t)]->render(s, pcm);
+                if (t == 0)
+                    res.audioFrames += pcm.size() / std::max(1, renderers[size_t(t)]->channels());
+                if (!writeAudio(t, pcmBytes(pcm, m_s.audioBits))) {
+                    res.error = tr("ffmpeg stopped accepting audio");
+                    return false;
+                }
+            }
+            outFieldIndex += locs.size();
+            for (const FieldPtr &fp : {f.first, f.second}) {
+                if (!fp)
+                    continue;
+                res.fields++;
+                res.lastFileLoc = fp->fileLoc;
+                if (tbcLuma) {
+                    tbcLuma->write(reinterpret_cast<const char *>(fp->luma.constData()), fp->luma.size() * 2);
+                    if (tbcChroma)
+                        tbcChroma->write(reinterpret_cast<const char *>(fp->chroma.constData()), fp->chroma.size() * 2);
+                    fieldJson << fp->infoJson;
+                }
+            }
+            res.frames++;
+        }
+        return true;
+    };
+
+    auto dispatch = [&](bool flush) -> bool {
+        // Dispatch batches whose look-ahead is available (or all at EOF).
+        for (;;) {
+            const qint64 available = windowStartIndex + qint64(window.size());
+            qint64 n = std::min<qint64>(batchFrames, available - nextToDispatch - (flush ? 0 : ahead));
+            if (n <= 0 || (!flush && n < batchFrames))
+                return true;
+            // Context frames: behind .. batch .. ahead (null beyond the export range).
+            QVector<FieldPtr> fields;
+            QVector<ExportFrame> batch;
+            for (qint64 i = nextToDispatch - behind; i < nextToDispatch + n + ahead; ++i) {
+                const qint64 w = i - windowStartIndex;
+                ExportFrame f;
+                if (i >= 0 && w >= 0 && w < qint64(window.size()))
+                    f = window[size_t(w)];
+                fields << f.first << f.second;
+                if (i >= nextToDispatch && i < nextToDispatch + n)
+                    batch << f;
+            }
+            const int start = behind * 2, end = start + int(n) * 2;
+            DropoutCorrector *dc = corrector.get();
+            const bool luma4fsc = m_s.luma4fsc;
+            StagePool *pool = &stages;
+            inflight.push_back(std::async(std::launch::async, [fields, start, end, dc, vp, luma4fsc, pool, batch]() mutable {
+                BatchResult r;
+                if (luma4fsc) {
+                    for (const ExportFrame &f : batch)
+                        r.y4mFrames << luma4fscFrame(f, vp);
+                    return r;
+                }
+                if (dc) {
+                    for (int i = 0; i + 1 < fields.size(); i += 2) {
+                        if (!fields[i])
+                            continue;
+                        const auto fixed = dc->correctFrame(fields[i], fields[i + 1], vp);
+                        fields[i] = fixed.first;
+                        fields[i + 1] = fixed.second;
+                    }
+                }
+                ChromaStage *stage = pool->acquire();
+                QVector<ComponentFrame> out;
+                QString e;
+                if (!stage->decodeFrames(fields, start, end, out, &e)) {
+                    pool->release(stage);
+                    r.error = e.isEmpty() ? QStringLiteral("chroma decode failed") : e;
+                    return r;
+                }
+                OutputFrame of;
+                for (const ComponentFrame &cf : out) {
+                    stage->convert(cf, of);
+                    QByteArray b = ChromaStage::y4mFrameHeader();
+                    b.append(reinterpret_cast<const char *>(of.constData()), of.size() * int(sizeof(of[0])));
+                    r.y4mFrames << b;
+                }
+                pool->release(stage);
+                return r;
+            }));
+            inflightFrames.push_back(batch);
+            nextToDispatch += n;
+            // Drop frames no future batch needs as look-behind.
+            while (qint64(window.size()) > 0 && windowStartIndex < nextToDispatch - behind) {
+                window.pop_front();
+                ++windowStartIndex;
+            }
+            // Keep at most `workers` batches in flight; write completed ones in order.
+            while (int(inflight.size()) >= workers) {
+                BatchResult r = inflight.front().get();
+                inflight.pop_front();
+                QVector<ExportFrame> frames = inflightFrames.front();
+                inflightFrames.pop_front();
+                if (!writeBatch(std::move(r), frames))
+                    return false;
+            }
+        }
+    };
+
+    auto pairAndQueue = [&](bool final) {
+        // Pair fields into frames (as TbcMetaData does), keeping the last few
+        // fields unpaired until more arrive so a pair is never split.
+        if (pendingFields.isEmpty())
+            return;
+        const auto pairs = TbcAdapter::pairFields(pendingFields, m_s.chroma.reverse);
+        int consumed = 0;
+        for (const auto &p : pairs) {
+            const int last = std::max(p.first, p.second);
+            if (!final && last >= pendingFields.size() - 3)
+                break;
+            ExportFrame f;
+            f.first = p.first >= 0 && p.first < pendingFields.size() ? pendingFields[p.first] : nullptr;
+            f.second = p.second >= 0 && p.second < pendingFields.size() ? pendingFields[p.second] : nullptr;
+            if (!f.first || !f.second) {
+                consumed = std::max(consumed, last + 1);
+                continue; // incomplete frame: dropped
+            }
+            // Out-point: the last complete frame that starts before `out`.
+            if (m_s.outSample && f.first->fileLoc >= outS) {
+                eof = true;
+                consumed = pendingFields.size();
+                break;
+            }
+            window.push_back(f);
+            consumed = std::max(consumed, last + 1);
+        }
+        pendingFields.remove(0, std::min(consumed, int(pendingFields.size())));
+    };
+
+    double lastEmit = 0;
+    while (!eof && !failed) {
+        if (m_cancelled) {
+            res.cancelled = true;
+            break;
+        }
+        td::DecodeChunk chunk = decode->next(8, m_cancel.get());
+        if (chunk.error) {
+            res.error = tr("Decoder: %1").arg(chunk.errorText);
+            failed = true;
+            break;
+        }
+        for (const FieldPtr &f : chunk.fields) {
+            if (!started) {
+                // In-point: start at the first first-field at or after `in`.
+                if (f->fileLoc < inS || !f->isFirstField)
+                    continue;
+                started = true;
+            }
+            pendingFields << f;
+        }
+        if (chunk.eof)
+            eof = true;
+        pairAndQueue(eof);
+        if (!dispatch(false)) {
+            failed = true;
+            break;
+        }
+        const double t = clock.elapsed() / 1000.0;
+        if (t - lastEmit > 0.25) {
+            lastEmit = t;
+            const double frac = std::clamp((double(chunk.position) - double(inS)) / range, 0.0, 1.0);
+            emit progress(frac, res.frames, res.frames / std::max(1e-3, t));
+        }
+    }
+    if (!failed && !res.cancelled) {
+        if (!dispatch(true))
+            failed = true;
+        while (!failed && !inflight.empty()) {
+            BatchResult r = inflight.front().get();
+            inflight.pop_front();
+            QVector<ExportFrame> frames = inflightFrames.front();
+            inflightFrames.pop_front();
+            if (!writeBatch(std::move(r), frames))
+                failed = true;
+        }
+    }
+    for (auto &f : inflight) // drain on error/cancel
+        f.wait();
+
+    if (res.cancelled || failed) {
+        if (sink) {
+            sink->kill();
+            res.ffmpegLog = sink->log();
+        }
+        res.seconds = clock.elapsed() / 1000.0;
+        return res;
+    }
+
+    if (tbcLuma) {
+        tbcLuma->close();
+        if (tbcChroma)
+            tbcChroma->close();
+        QFile json(QFileInfo(*tbcLuma).filePath() + QStringLiteral(".json"));
+        if (json.open(QIODevice::WriteOnly))
+            json.write(m_spec->tbcJson(fieldJson));
+    }
+    if (debugY4m) {
+        debugY4m->close();
+        for (auto &f : debugPcm)
+            f->close();
+        res.ok = true;
+    } else {
+        emit message(tr("Finishing ffmpeg…"));
+        const int code = sink->finish();
+        res.ffmpegLog = sink->log();
+        res.ok = code == 0;
+        if (!res.ok)
+            res.error = tr("ffmpeg exited with code %1").arg(code);
+    }
+    res.seconds = clock.elapsed() / 1000.0;
+    emit progress(1.0, res.frames, res.frames / std::max(1e-3, res.seconds));
+    return res;
+}
