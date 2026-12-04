@@ -1,5 +1,7 @@
 #include "widgets/timeline.h"
 
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -18,6 +20,7 @@ constexpr int kHandleW = 7;
 Timeline::Timeline(QWidget *parent) : QWidget(parent)
 {
     setMouseTracking(true);
+    setShowQuality(false);
     setFocusPolicy(Qt::ClickFocus);
     setAutoFillBackground(false);
 }
@@ -156,7 +159,74 @@ bool Timeline::removeMarkerNear(quint64 sample)
 void Timeline::setShowQuality(bool show)
 {
     m_showQuality = show;
+    // Without the graph only the ruler and the coverage strip remain: give the space back.
+    setMaximumHeight(show ? QWIDGETSIZE_MAX : kCompactHeight);
+    setSizePolicy(QSizePolicy::Expanding, show ? QSizePolicy::Expanding : QSizePolicy::Fixed);
+    updateGeometry();
     update();
+}
+
+bool Timeline::previousMarker(quint64 sample, quint64 *out) const
+{
+    for (int i = m_markers.size() - 1; i >= 0; --i)
+        if (m_markers[i] < sample) {
+            *out = m_markers[i];
+            return true;
+        }
+    return false;
+}
+
+bool Timeline::nextMarker(quint64 sample, quint64 *out) const
+{
+    for (quint64 m : m_markers)
+        if (m > sample) {
+            *out = m;
+            return true;
+        }
+    return false;
+}
+
+void Timeline::contextMenuEvent(QContextMenuEvent *event)
+{
+    if (m_length == 0)
+        return;
+    const quint64 at = sampleForX(event->pos().x());
+    QMenu menu(this);
+    menu.addAction(tr("Go here (%1)").arg(formatTime(at, m_rfHz)), this, [this, at] {
+        m_playhead = at;
+        update();
+        emit seekRequested(at);
+    });
+    menu.addSeparator();
+    menu.addAction(tr("Set in point here"), this, [this, at] { emit setInRequested(at); });
+    menu.addAction(tr("Set out point here"), this, [this, at] { emit setOutRequested(at); });
+    QAction *clear = menu.addAction(tr("Clear in/out"), this, &Timeline::clearInOut);
+    clear->setEnabled(m_hasIn || m_hasOut);
+    menu.addSeparator();
+    menu.addAction(tr("Add marker here"), this, [this, at] { emit addMarkerRequested(at); });
+    // A marker within a few pixels of the click.
+    const quint64 near = quint64(std::max(1.0, 6.0 * double(m_viewEnd - m_viewBegin) / std::max(1, width())));
+    int hit = -1;
+    for (int i = 0; i < m_markers.size(); ++i)
+        if ((m_markers[i] > at ? m_markers[i] - at : at - m_markers[i]) <= near)
+            hit = i;
+    QAction *remove = menu.addAction(tr("Remove this marker"), this, [this, hit] {
+        if (hit >= 0 && hit < m_markers.size()) {
+            m_markers.remove(hit);
+            update();
+            emit markersChanged();
+        }
+    });
+    remove->setEnabled(hit >= 0);
+    QAction *removeAll = menu.addAction(tr("Remove all markers"), this, [this] {
+        m_markers.clear();
+        update();
+        emit markersChanged();
+    });
+    removeAll->setEnabled(!m_markers.isEmpty());
+    menu.addSeparator();
+    menu.addAction(tr("Zoom to fit"), this, &Timeline::zoomToFit);
+    menu.exec(event->globalPos());
 }
 
 QString Timeline::formatTime(quint64 sample, double rfHz, bool withMs)
@@ -337,10 +407,6 @@ void Timeline::mousePressEvent(QMouseEvent *event)
         m_drag = Drag::Pan;
         m_panStartX = int(x);
         m_panStartBegin = m_viewBegin;
-        return;
-    }
-    if (event->button() == Qt::RightButton) {
-        removeMarkerNear(sampleForX(x));
         return;
     }
     if (event->button() != Qt::LeftButton)

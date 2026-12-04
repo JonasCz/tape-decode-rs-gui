@@ -16,6 +16,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QThread>
@@ -136,6 +137,17 @@ void ExportDialog::setContext(const Context &ctx)
     refresh();
 }
 
+QString ExportDialog::outputPath() const
+{
+    return m_output->text();
+}
+
+void ExportDialog::setOutputPath(const QString &path)
+{
+    m_output->setText(path);
+    refresh();
+}
+
 QVector<bool> ExportDialog::trackEnabled() const
 {
     QVector<bool> out;
@@ -174,6 +186,7 @@ void ExportDialog::browse()
 {
     const QString f = QFileDialog::getSaveFileName(this, tr("Export to"), m_output->text());
     if (!f.isEmpty()) {
+        QSettings().setValue(QStringLiteral("export/dir"), QFileInfo(f).absolutePath());
         m_output->setText(f);
         refresh();
     }

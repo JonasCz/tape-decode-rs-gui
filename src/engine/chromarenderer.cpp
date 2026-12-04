@@ -36,23 +36,42 @@ static bool sameParams(const VideoParams &a, const VideoParams &b)
         && a.white16bIre == b.white16bIre && a.activeVideoStart == b.activeVideoStart;
 }
 
-bool ChromaRenderer::ensureConfigured(const VideoParams &params)
+std::unique_ptr<ChromaRenderer::Slot> ChromaRenderer::acquireSlot()
 {
-    if (m_configured && sameParams(params, m_configuredFor))
+    {
+        QMutexLocker l(&m_mutex);
+        if (!m_freeSlots.empty()) {
+            std::unique_ptr<Slot> slot = std::move(m_freeSlots.back());
+            m_freeSlots.pop_back();
+            return slot;
+        }
+    }
+    return std::make_unique<Slot>();
+}
+
+void ChromaRenderer::releaseSlot(std::unique_ptr<Slot> slot)
+{
+    QMutexLocker l(&m_mutex);
+    m_freeSlots.push_back(std::move(slot));
+}
+
+bool ChromaRenderer::ensureConfigured(Slot &slot, const VideoParams &params)
+{
+    if (slot.configured && sameParams(params, slot.configuredFor))
         return true;
-    if (m_failed && sameParams(params, m_configuredFor))
+    if (slot.failed && sameParams(params, slot.configuredFor))
         return false;
-    m_configuredFor = params;
+    slot.configuredFor = params;
     QString err;
-    m_configured = m_stage.configure(params, m_options, &err);
-    m_failed = !m_configured;
+    slot.configured = slot.stage.configure(params, m_options, &err); // FFTW planning is serialised inside
+    slot.failed = !slot.configured;
     QMutexLocker l(&m_mutex);
     m_error = err;
-    if (m_configured) {
-        m_behind = m_stage.getLookBehind();
-        m_ahead = m_stage.getLookAhead();
+    if (slot.configured) {
+        m_behind = slot.stage.getLookBehind();
+        m_ahead = slot.stage.getLookAhead();
     }
-    return m_configured;
+    return slot.configured;
 }
 
 QImage ChromaRenderer::render(const QVector<FramePtr> &window, int target, const VideoParams &params,
@@ -60,9 +79,17 @@ QImage ChromaRenderer::render(const QVector<FramePtr> &window, int target, const
 {
     if (settings.source != RenderSettings::Source::Decoded)
         return m_raw.render(window, target, params, settings);
-    if (!ensureConfigured(params))
+    std::unique_ptr<Slot> slot = acquireSlot();
+    struct Release
+    {
+        ChromaRenderer *self;
+        std::unique_ptr<Slot> &slot;
+        ~Release() { self->releaseSlot(std::move(slot)); }
+    } release{ this, slot };
+    if (!ensureConfigured(*slot, params))
         return m_raw.render(window, target, params, settings);
-    const int behind = m_stage.getLookBehind(), ahead = m_stage.getLookAhead();
+    ChromaStage &stage = slot->stage;
+    const int behind = stage.getLookBehind(), ahead = stage.getLookAhead();
     // Build the field list: frames target-behind .. target+ahead, two entries each.
     QVector<FieldPtr> fields;
     fields.reserve((behind + ahead + 1) * 2);
@@ -82,10 +109,10 @@ QImage ChromaRenderer::render(const QVector<FramePtr> &window, int target, const
     }
     QVector<ComponentFrame> out;
     QString err;
-    if (!m_stage.decodeFrames(fields, behind * 2, behind * 2 + 2, out, &err) || out.isEmpty()) {
+    if (!stage.decodeFrames(fields, behind * 2, behind * 2 + 2, out, &err) || out.isEmpty()) {
         QMutexLocker l(&m_mutex);
         m_error = err;
         return m_raw.render(window, target, params, settings);
     }
-    return m_stage.toImage(out[0], false);
+    return stage.toImage(out[0], false);
 }

@@ -323,7 +323,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
             return fail(QStringLiteral("cannot save %1").arg(p.value("show-jobs")));
     }
     if (p.isSet("show-export")) {
-        w->showExport();
+        w->showExport(false);
         waitUntil([] { return false; }, 500);
         if (!w->exportDialog()->grab().save(p.value("show-export")))
             return fail(QStringLiteral("cannot save %1").arg(p.value("show-export")));

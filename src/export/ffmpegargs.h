@@ -111,6 +111,8 @@ Result build(const QJsonObject &profilesJson, const Request &r);
 // Profile names in file order (deprecated ones only on request).
 QStringList profileNames(const QJsonObject &profilesJson, bool includeDeprecated = false);
 QString defaultProfile(const QJsonObject &profilesJson);
+// Hardware encoders (hardware_accel values) the profile has a variant for.
+QStringList hardwareEncoders(const QJsonObject &root, const QString &profile);
 // Container of the video-profile variant build() would select ("" if none).
 QString containerFor(const QJsonObject &profilesJson, const QString &profile, const VideoParams &vp,
                      const QString &hwaccel);

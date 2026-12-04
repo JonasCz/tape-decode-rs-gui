@@ -41,6 +41,8 @@ public:
 signals:
     void frameLineHovered(int frameLine); // 0-based frame line in the full frame
     void frameLineClicked(int frameLine);
+    // Clicked while nothing is shown (no capture open): offer to open one.
+    void emptyClicked();
 
 protected:
     void paintEvent(QPaintEvent *event) override;

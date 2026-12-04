@@ -37,7 +37,14 @@ public:
     // Remove the marker nearest to `sample` (within 1 % of the view); false if none.
     bool removeMarkerNear(quint64 sample);
 
+    // Nearest marker strictly before / after `sample`; false if none.
+    bool previousMarker(quint64 sample, quint64 *out) const;
+    bool nextMarker(quint64 sample, quint64 *out) const;
+
     void setShowQuality(bool show);
+    bool showQuality() const { return m_showQuality; }
+    // The user is dragging the playhead (scrubbing).
+    bool isScrubbing() const { return m_drag == Drag::Playhead; }
     void zoomToFit();
     void zoomBy(double factor, quint64 around);
 
@@ -47,6 +54,10 @@ signals:
     void seekRequested(quint64 sample);   // emitted while scrubbing (throttled by the receiver) and on release
     void inOutChanged();
     void markersChanged();
+    // Context menu "Set in/out point here": the receiver snaps to a frame.
+    void setInRequested(quint64 sample);
+    void setOutRequested(quint64 sample);
+    void addMarkerRequested(quint64 sample);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -54,10 +65,12 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
-    QSize sizeHint() const override { return {800, 110}; }
-    QSize minimumSizeHint() const override { return {200, 90}; }
+    void contextMenuEvent(QContextMenuEvent *event) override;
+    QSize sizeHint() const override { return {800, m_showQuality ? 110 : kCompactHeight}; }
+    QSize minimumSizeHint() const override { return {200, m_showQuality ? 90 : kCompactHeight}; }
 
 private:
+    static constexpr int kCompactHeight = 44; // ruler + coverage strip + marker room
     enum class Drag { None, Playhead, In, Out, Pan };
     double xForSample(quint64 s) const;
     quint64 sampleForX(double x) const;
@@ -72,7 +85,7 @@ private:
     quint64 m_in = 0, m_out = 0;
     bool m_hasIn = false, m_hasOut = false;
     QVector<quint64> m_markers;
-    bool m_showQuality = true;
+    bool m_showQuality = false;
     Drag m_drag = Drag::None;
     int m_panStartX = 0;
     quint64 m_panStartBegin = 0;

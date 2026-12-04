@@ -53,8 +53,10 @@ void PreviewEngine::stopHelpers()
 
 void PreviewEngine::startHelpers()
 {
-    for (int i = 1; i < m_threads; ++i)
+    for (int i = 1; i < m_threads; ++i) {
         m_helpers.emplace_back([this] { helperLoop(); });
+        m_helpers.emplace_back([this] { renderLoop(); });
+    }
 }
 
 void PreviewEngine::setDecodeThreads(int threads)
@@ -62,8 +64,27 @@ void PreviewEngine::setDecodeThreads(int threads)
     threads = std::clamp(threads, 1, 64);
     if (threads == m_threads)
         return;
+    // Stopping the helpers abandons their unfinished segments (m_segGen), and
+    // the main run may have handed over to them already: restart decoding
+    // right after the frames already buffered, so the new thread count
+    // takes effect now and no gap is left behind.
     stopHelpers();
-    m_threads = threads;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_threads = threads;
+        if (m_source && m_spec && (m_current || m_runActive || m_jobPending)) {
+            quint64 resume = m_want; // a seek not shown yet: decode it again
+            if (m_current && m_deliveredSerial == m_wantSerial) {
+                FramePtr last = m_current;
+                for (FramePtr n = nextContiguousLocked(last); n; n = nextContiguousLocked(last))
+                    last = n;
+                resume = last->begin;
+            }
+            if (!(m_atEnd && m_current && !m_runActive))
+                startJobLocked(resume);
+        }
+    }
+    m_cv.notify_all();
     if (m_source && m_spec)
         startHelpers();
 }
@@ -226,23 +247,24 @@ int PreviewEngine::readyAheadLocked() const
     return n;
 }
 
-bool PreviewEngine::renderAheadLocked(std::unique_lock<std::mutex> &lock, int maxCount)
+FramePtr PreviewEngine::nextToRenderLocked() const
 {
     if (!m_current)
-        return false;
+        return nullptr;
     const int lookAhead = m_renderer ? m_renderer->lookAheadFrames() : 0;
-    int rendered = 0, index = 0;
     FramePtr f = m_current;
-    while (rendered < maxCount && index < m_readAhead) {
+    for (int index = 0; index < m_readAhead; ++index) {
         f = nextContiguousLocked(f);
         if (!f)
             break;
-        ++index;
         auto it = m_cache.find(f->begin);
         if (it == m_cache.end())
             break;
-        if (it->second.renderVersion == m_settings.version && !it->second.image.isNull())
+        const Entry &e = it->second;
+        if (e.renderVersion == m_settings.version && !e.image.isNull())
             continue;
+        if (e.renderToken != 0 && e.renderingVersion == m_settings.version)
+            continue; // another thread renders it
         // A 3D decoder needs its look-ahead frames decoded first (unless at the end).
         FramePtr probe = f;
         bool haveAhead = true;
@@ -252,15 +274,25 @@ bool PreviewEngine::renderAheadLocked(std::unique_lock<std::mutex> &lock, int ma
         }
         if (!haveAhead && m_runActive)
             break;
+        return f;
+    }
+    return nullptr;
+}
+
+bool PreviewEngine::renderAheadLocked(std::unique_lock<std::mutex> &lock, int maxCount)
+{
+    int rendered = 0;
+    while (rendered < maxCount) {
+        const FramePtr f = nextToRenderLocked();
+        if (!f)
+            break;
         const quint64 serial = m_wantSerial;
-        renderLocked(lock, f);
+        RenderJob job;
+        prepareRenderLocked(f, job);
+        runRenderLocked(lock, job);
         ++rendered;
         if (serial != m_wantSerial || m_jobPending)
             break; // the user moved: serve that first
-        if (!m_current)
-            break;
-        f = m_current;
-        index = 0; // re-walk from the (possibly new) current frame
     }
     if (rendered > 0) {
         const int ahead = readyAheadLocked();
@@ -353,8 +385,11 @@ void PreviewEngine::insertFrameLocked(const FramePtr &frame)
     if (!samePictures) {
         e.image = QImage();
         e.renderVersion = -1;
+        e.renderToken = 0; // a render of the old pictures is discarded on completion
+        e.renderingVersion = -1;
     }
     evictLocked();
+    m_cv.notify_all(); // render threads pick it up
 }
 
 void PreviewEngine::evictLocked()
@@ -374,16 +409,40 @@ void PreviewEngine::evictLocked()
     }
 }
 
+static bool samePictures(const FramePtr &a, const FramePtr &b)
+{
+    return a && b && a->first == b->first && a->second == b->second;
+}
+
 QImage PreviewEngine::renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame)
 {
-    auto it = m_cache.find(frame->begin);
-    if (it != m_cache.end() && it->second.renderVersion == m_settings.version && !it->second.image.isNull())
-        return it->second.image;
-    std::shared_ptr<FrameRenderer> renderer = m_renderer;
-    const RenderSettings settings = m_settings;
-    QVector<FramePtr> window;
-    const int behind = renderer->lookBehindFrames();
-    const int ahead = renderer->lookAheadFrames();
+    for (;;) {
+        auto it = m_cache.find(frame->begin);
+        if (it == m_cache.end())
+            break;
+        const Entry &e = it->second;
+        if (e.renderVersion == m_settings.version && !e.image.isNull())
+            return e.image;
+        // Another thread is rendering these pictures with the current
+        // settings: wait for it (renders always finish; render threads clear
+        // the token and notify before they can exit).
+        if (e.renderToken == 0 || e.renderingVersion != m_settings.version || !samePictures(e.frame, frame))
+            break;
+        m_cv.wait(lock);
+    }
+    RenderJob job;
+    prepareRenderLocked(frame, job);
+    return runRenderLocked(lock, job);
+}
+
+void PreviewEngine::prepareRenderLocked(const FramePtr &frame, RenderJob &job)
+{
+    job.frame = frame;
+    job.renderer = m_renderer;
+    job.settings = m_settings;
+    job.params = videoParams();
+    const int behind = job.renderer->lookBehindFrames();
+    const int ahead = job.renderer->lookAheadFrames();
     QVector<FramePtr> before;
     FramePtr f = frame;
     for (int i = 0; i < behind; ++i) {
@@ -394,27 +453,44 @@ QImage PreviewEngine::renderLocked(std::unique_lock<std::mutex> &lock, const Fra
     }
     while (before.size() < behind)
         before.prepend(nullptr);
-    window = before;
-    window.append(frame);
+    job.window = before;
+    job.window.append(frame);
     f = frame;
     for (int i = 0; i < ahead; ++i) {
         f = f ? nextContiguousLocked(f) : nullptr;
-        window.append(f);
+        job.window.append(f);
     }
-    const VideoParams params = videoParams();
+    job.target = behind;
+    auto it = m_cache.find(frame->begin);
+    if (it != m_cache.end() && samePictures(it->second.frame, frame)) {
+        job.token = ++m_renderTokenNext;
+        it->second.renderToken = job.token;
+        it->second.renderingVersion = job.settings.version;
+    }
+}
+
+QImage PreviewEngine::runRenderLocked(std::unique_lock<std::mutex> &lock, const RenderJob &job)
+{
     lock.unlock();
     QElapsedTimer rt;
     rt.start();
-    QImage img = renderer->render(window, behind, params, settings);
+    QImage img = job.renderer->render(job.window, job.target, job.params, job.settings);
     static const bool debugTiming = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
     if (debugTiming)
-        qDebug("render %llu: %lld ms", frame->begin, rt.elapsed());
+        qDebug("render %llu: %lld ms", job.frame->begin, rt.elapsed());
     lock.lock();
-    it = m_cache.find(frame->begin);
-    if (it != m_cache.end() && it->second.frame == frame && settings.version == m_settings.version) {
-        it->second.image = img;
-        it->second.renderVersion = settings.version;
+    auto it = m_cache.find(job.frame->begin);
+    if (it != m_cache.end() && samePictures(it->second.frame, job.frame)) {
+        if (job.settings.version == m_settings.version) {
+            it->second.image = img;
+            it->second.renderVersion = job.settings.version;
+        }
+        if (job.token != 0 && it->second.renderToken == job.token) {
+            it->second.renderToken = 0;
+            it->second.renderingVersion = -1;
+        }
     }
+    m_cv.notify_all(); // a thread may wait for this render
     return img;
 }
 
@@ -879,6 +955,20 @@ void PreviewEngine::helperLoop()
     }
 }
 
+void PreviewEngine::renderLoop()
+{
+    // Renders frames ahead of the playhead in parallel with the worker. Waits
+    // while a seek/settings change is not delivered yet: the worker renders
+    // the wanted frame first (serviceWant), and frames after the old current
+    // one are probably not wanted any more.
+    std::unique_lock<std::mutex> lock(m_mutex);
+    while (!m_stop && !m_helpersStop) {
+        if (!m_paused && m_deliveredSerial == m_wantSerial && renderAheadLocked(lock, 1))
+            continue;
+        m_cv.wait(lock);
+    }
+}
+
 void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segGen)
 {
     td::SourcePtr source;
@@ -922,7 +1012,7 @@ void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segG
             if (segGen == m_segGen)
                 insertFrameLocked(f);
         }
-        m_cv.notify_all(); // the worker renders it, waiting players re-check
+        m_cv.notify_all(); // render threads render it, waiting players re-check
     };
     auto makeFrame = [](const FieldPtr &a, const FieldPtr &b) {
         auto f = std::make_shared<Frame>();

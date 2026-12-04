@@ -256,6 +256,17 @@ QString defaultProfile(const QJsonObject &root)
     return QString();
 }
 
+QStringList hardwareEncoders(const QJsonObject &root, const QString &profile)
+{
+    QStringList out;
+    for (const QJsonObject &v : variants(root, findProfile(root, profile))) {
+        const QString hw = v.value(QLatin1String("hardware_accel")).toString();
+        if (!hw.isEmpty() && !out.contains(hw))
+            out << hw;
+    }
+    return out;
+}
+
 QString containerFor(const QJsonObject &root, const QString &profile, const VideoParams &vp, const QString &hwaccel)
 {
     const QJsonObject p = findProfile(root, profile);

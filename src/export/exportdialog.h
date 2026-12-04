@@ -38,6 +38,8 @@ public:
     ~ExportDialog() override;
     void setContext(const Context &ctx);
     bool isRunning() const { return m_running; }
+    QString outputPath() const;
+    void setOutputPath(const QString &path);
 
 signals:
     void runningChanged(bool running);

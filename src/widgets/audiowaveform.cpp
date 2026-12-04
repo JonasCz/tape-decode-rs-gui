@@ -41,6 +41,10 @@ void AudioWaveform::setInOut(bool hasIn, quint64 in, bool hasOut, quint64 out)
 
 void AudioWaveform::mousePressEvent(QMouseEvent *e)
 {
+    if (m_audio->monitorTrack() < 0) {
+        emit addTrackRequested(e->globalPosition().toPoint());
+        return;
+    }
     const double rf = rfRate();
     const double half = m_window / 2 * rf;
     const double x = e->position().x() - 46;
@@ -60,9 +64,12 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     const int track = m_audio->monitorTrack();
     if (track < 0) {
         p.setPen(Qt::gray);
-        p.drawText(rect(), Qt::AlignCenter, tr("No audio track — File ▸ Add audio track… or Add HiFi RF track…"));
+        p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
+                   tr("No audio track — click to add a sidecar audio file or a HiFi RF capture, or drop one here"));
+        setCursor(Qt::PointingHandCursor);
         return;
     }
+    unsetCursor();
     const AudioTrack &t = m_audio->tracks()[track];
     const AudioSourcePtr src = t.source;
     const AlignParams ap = m_audio->alignParams(track);

@@ -1,8 +1,16 @@
 // FrameRenderer running the tbc-tools chroma decoders (ChromaStage) on the
 // preview frames, with optional dropout correction first.
+//
+// render() may be called concurrently from several threads (the preview
+// renders frames ahead of the playhead in parallel): each call takes its own
+// ChromaStage from a small pool (a ChromaStage must not decode concurrently);
+// the dropout corrector is stateless and shared.
 #pragma once
 
 #include <QMutex>
+
+#include <memory>
+#include <vector>
 
 #include "engine/frame.h"
 #include "stages/chromastage.h"
@@ -20,15 +28,22 @@ public:
     QString lastError() const;
 
 private:
-    bool ensureConfigured(const VideoParams &params);
-    ChromaOptions m_options;
-    std::unique_ptr<DropoutCorrector> m_corrector;
-    ChromaStage m_stage;
-    VideoParams m_configuredFor;
-    bool m_configured = false;
-    bool m_failed = false;
+    // One ChromaStage and its configuration state; used by one render() at a time.
+    struct Slot
+    {
+        ChromaStage stage;
+        VideoParams configuredFor;
+        bool configured = false;
+        bool failed = false;
+    };
+    std::unique_ptr<Slot> acquireSlot();
+    void releaseSlot(std::unique_ptr<Slot> slot);
+    bool ensureConfigured(Slot &slot, const VideoParams &params);
+    const ChromaOptions m_options;
+    std::unique_ptr<DropoutCorrector> m_corrector; // stateless: shared by all calls
+    RawRenderer m_raw;                             // stateless
+    mutable QMutex m_mutex;                        // guards everything below
+    std::vector<std::unique_ptr<Slot>> m_freeSlots;
     QString m_error;
     int m_behind = 0, m_ahead = 0;
-    RawRenderer m_raw;
-    mutable QMutex m_mutex;
 };

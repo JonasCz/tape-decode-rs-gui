@@ -30,14 +30,14 @@
  },
  {
   "key": "preview_threads",
-  "label": "Decode threads",
+  "label": "Preview decode threads",
   "group": "preview",
   "type": "int",
   "default": 0,
   "min": 0,
   "max": 64,
   "consumer": "preview",
-  "help": "Sessions decoding the preview in parallel (staggered segments ahead of the playhead). 0 = number of CPU cores minus one."
+  "help": "Decoder sessions working on the preview in parallel: one decodes from the playhead, the others decode staggered segments ahead of it, and idle ones render (chroma decode, dropout correction) frames ahead. 0 = number of CPU cores minus one. The export has its own setting (Export decode threads)."
  },
  {
   "key": "preview_converge_fields",
@@ -351,7 +351,7 @@
   "type": "enum",
   "default": "none",
   "consumer": "export",
-  "help": "Use a hardware encoder variant of the profile when it has one (tbc-video-export --hwaccel-device).",
+  "help": "Use a hardware encoder variant of the profile when it has one (tbc-video-export --hwaccel-device). Only the encoders the selected profile offers on this platform are listed.",
   "choices": [
    "none",
    "vaapi",
@@ -441,7 +441,7 @@
   "type": "bool",
   "default": true,
   "consumer": "export",
-  "help": "Write timeline markers as chapters."
+  "help": "Write the timeline markers as chapters. Add markers with M, the marker button under the timeline, or the timeline's right-click menu."
  },
  {
   "key": "export_checksum",
@@ -480,12 +480,12 @@
  },
  {
   "key": "export_decode_threads",
-  "label": "Decode threads",
+  "label": "Export decode threads",
   "group": "export",
   "type": "int",
   "default": 4,
   "consumer": "export",
-  "help": "tape-decode multithreaded decode workers (0 = serial).",
+  "help": "tape-decode multithreaded decode workers used by the export (0 = serial). The preview uses Preview quality > Preview decode threads.",
   "min": 0,
   "max": 64
  },
@@ -502,7 +502,7 @@
  },
  {
   "key": "export_chroma_threads",
-  "label": "Chroma threads",
+  "label": "Export chroma threads",
   "group": "export",
   "type": "int",
   "default": 4,

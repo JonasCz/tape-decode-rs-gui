@@ -417,6 +417,12 @@ pub unsafe extern "C" fn td_profile_defaults_json(
             }
             .into(),
         );
+        // Not a decoder option: the profile's FM (HiFi) audio carriers in MHz,
+        // offered by the GUI as RF notch frequencies.
+        if let Some(ch) = &profile.decoder_params.fm_audio_channels {
+            value["fm_audio_carriers_mhz"] =
+                serde_json::json!([ch.channel_0_freq / 1e6, ch.channel_1_freq / 1e6]);
+        }
         Ok(string_out(value.to_string()))
     })
 }

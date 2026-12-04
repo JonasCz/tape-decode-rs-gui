@@ -58,6 +58,20 @@ public:
     bool isVisible(const QString &key) const { return !m_hiddenByRule.contains(key); }
     QString disabledReason(const QString &key) const { return m_reasons.value(key); }
 
+    // Resolved defaults of the current tape profile (td::profileDefaultsJson):
+    // what "auto (profile)" means for nullable options, plus extra profile facts
+    // (e.g. fm_audio_carriers_mhz).
+    void setProfileDefaults(const QJsonObject &defaults);
+    QJsonObject profileDefaults() const { return m_profileDefaults; }
+    QJsonValue profileDefault(const QString &key) const { return m_profileDefaults.value(key); }
+    // State decided outside the model (e.g. no markers -> no chapters): a
+    // non-empty reason disables the key; an empty one clears it.
+    void setExternalDisabled(const QString &key, const QString &reason);
+    // Enum choices currently allowed (empty = all), e.g. the hardware encoders
+    // the selected export profile has.
+    void setAllowedChoices(const QString &key, const QStringList &choices);
+    QStringList allowedChoices(const QString &key) const { return m_allowed.value(key); }
+
     // Only non-default values of one consumer, as a JSON object (e.g. the
     // decoder options JSON passed to tdgui-core).
     QJsonObject changedValues(const QString &consumer) const;
@@ -80,4 +94,7 @@ private:
     bool m_colour = true;
     QSet<QString> m_disabled, m_hiddenByRule;
     QHash<QString, QString> m_reasons;
+    QHash<QString, QString> m_external;
+    QHash<QString, QStringList> m_allowed;
+    QJsonObject m_profileDefaults;
 };

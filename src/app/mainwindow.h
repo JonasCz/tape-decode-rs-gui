@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 #include <QPointer>
+#include <QElapsedTimer>
 #include <QTimer>
 
 #include "engine/frame.h"
@@ -61,7 +62,8 @@ public:
     bool saveProject(const QString &path, QString *error = nullptr);
     Project currentProject() const;
     ExportDialog *exportDialog();
-    void showExport();
+    // chooseFile: ask for the output file first (the menu); scripts pass false.
+    void showExport(bool chooseFile = true);
     JobsWindow *showJobs();
     QString projectPath() const { return m_projectPath; }
     PreviewEngine *engine() const { return m_engine; }
@@ -78,8 +80,14 @@ public:
     // Seek by RF sample and keep the timeline in sync.
     void seekTo(quint64 sample);
 
+    // Open the Open RF capture options for `path` (file chooser already done:
+    // menu, drag and drop, click in the empty picture).
+    void openDialogFor(const QString &path);
+
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
 private:
     void buildUi();
@@ -99,6 +107,14 @@ private:
     void scheduleAutoSave();
     void applyProjectState(const Project &p);
     void onSettingChanged(const QString &key, const QString &consumer);
+    void selectProfile(const QString &key);
+    void saveUserProfile();
+    void updateProfileDefaults();
+    void updateExportChoices();
+    void addAudioTrackDialog();
+    void addHiFiTrackDialog();
+    void updatePlayRate();
+    void rememberSettings();
 
     PreviewEngine *m_engine = nullptr;
     AudioEngine *m_audio = nullptr;
@@ -132,6 +148,7 @@ private:
     VectorscopePanel *m_vectorscope = nullptr;
     QImage m_image;
     QToolBar *m_transport = nullptr;
+    QToolBar *m_timelineBar = nullptr;
     QLabel *m_timeLabel = nullptr;
     QLabel *m_frameLabel = nullptr;
     QLabel *m_infoLabel = nullptr;
@@ -141,4 +158,9 @@ private:
     bool m_seekPending = false;
     OpenRequest m_open;
     FramePtr m_frame;
+    QString m_profileKey;           // selected entry of the profile list (built-in or user)
+    QVector<qint64> m_playFrameTimes; // ms of recent frames shown while playing
+    QElapsedTimer m_playClock;
+    QString m_playText;
+    QString m_pendingSidecar, m_pendingHiFi; // dropped with an RF capture
 };

@@ -10,6 +10,7 @@ endfunction()
 tdgui_add_test(test_alignmap)
 tdgui_add_test(test_fieldindex)
 tdgui_add_test(test_jobqueue)
+tdgui_add_test(test_chromarenderer)
 tdgui_add_test(test_hifi)
 set_tests_properties(test_hifi PROPERTIES TIMEOUT 300)
 

@@ -7,6 +7,7 @@ qt_add_library(tdgui-app STATIC
     app/audiotracksdialog.cpp app/audiotracksdialog.h
     app/mainwindow.cpp app/mainwindow.h
     app/opendialog.cpp app/opendialog.h
+    app/profiles.cpp app/profiles.h
     app/project.cpp app/project.h
     app/script.cpp app/script.h
     audio/alignmap.cpp audio/alignmap.h
@@ -34,6 +35,7 @@ qt_add_library(tdgui-app STATIC
     settings/settingspanel.cpp settings/settingspanel.h
     settings/stageoptions.cpp settings/stageoptions.h
     widgets/audiowaveform.cpp widgets/audiowaveform.h
+    widgets/icons.cpp widgets/icons.h
     widgets/scopes.cpp widgets/scopes.h
     widgets/timeline.cpp widgets/timeline.h
     widgets/videoview.cpp widgets/videoview.h

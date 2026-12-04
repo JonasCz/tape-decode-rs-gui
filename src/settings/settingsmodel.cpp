@@ -217,13 +217,46 @@ void SettingsModel::applyLinks()
         disableGroup(QStringLiteral("dropout_correction"), why);
         disableGroup(QStringLiteral("chroma_decoder"), why);
     }
-    if (disabled != m_disabled || hidden != m_hiddenByRule) {
+    for (auto it = m_external.begin(); it != m_external.end(); ++it)
+        if (!disabled.contains(it.key()))
+            disable(it.key(), it.value());
+    if (disabled != m_disabled || hidden != m_hiddenByRule || reasons != m_reasons) {
         m_disabled = disabled;
         m_hiddenByRule = hidden;
         m_reasons = reasons;
         emit stateChanged();
     }
     m_reasons = reasons;
+}
+
+void SettingsModel::setProfileDefaults(const QJsonObject &defaults)
+{
+    if (defaults == m_profileDefaults)
+        return;
+    m_profileDefaults = defaults;
+    emit stateChanged();
+}
+
+void SettingsModel::setExternalDisabled(const QString &key, const QString &reason)
+{
+    if (m_external.value(key) == reason)
+        return;
+    if (reason.isEmpty())
+        m_external.remove(key);
+    else
+        m_external.insert(key, reason);
+    applyLinks();
+}
+
+void SettingsModel::setAllowedChoices(const QString &key, const QStringList &choices)
+{
+    if (m_allowed.value(key) == choices)
+        return;
+    if (choices.isEmpty())
+        m_allowed.remove(key);
+    else
+        m_allowed.insert(key, choices);
+    emit stateChanged();
 }
 
 void SettingsModel::loadBuiltinSchemas()

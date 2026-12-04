@@ -18,6 +18,8 @@ public:
 
 signals:
     void seekRequested(quint64 rfSample);
+    // Clicked while there is no audio track: offer to add one.
+    void addTrackRequested(const QPoint &globalPos);
 
 protected:
     void paintEvent(QPaintEvent *) override;

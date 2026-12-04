@@ -1,5 +1,7 @@
 #include "app/opendialog.h"
 
+#include "app/profiles.h"
+
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -39,9 +41,9 @@ OpenDialog::OpenDialog(QWidget *parent) : QDialog(parent)
     form->addRow(tr("RF sample rate:"), m_rate);
 
     m_profile = new QComboBox;
-    m_profile->addItems(td::profileNames());
-    m_profile->setEditable(true);
+    profiles::setupCombo(m_profile);
     form->addRow(tr("Tape profile:"), m_profile);
+    m_profile->setToolTip(m_profile->toolTip() + tr(" The choice is remembered."));
 
     m_sidecar = new QLineEdit;
     m_sidecar->setPlaceholderText(tr("optional: same-clock audio (WAV/FLAC)"));
@@ -77,7 +79,27 @@ OpenDialog::OpenDialog(QWidget *parent) : QDialog(parent)
     connect(m_path, &QLineEdit::editingFinished, this, &OpenDialog::guess);
 
     QSettings s;
-    setProfile(s.value(QStringLiteral("open/profile"), QStringLiteral("PAL_VHS")).toString());
+    setProfile(s.value(QStringLiteral("profile/last"), s.value(QStringLiteral("open/profile"), QStringLiteral("PAL_VHS"))).toString());
+    // The last-used format and rate, unless the file name says otherwise (guess()).
+    const int fmt = m_format->findData(s.value(QStringLiteral("open/format"), int(td::InputFormat::Flac)).toInt());
+    if (fmt >= 0)
+        m_format->setCurrentIndex(fmt);
+    m_rate->setValue(s.value(QStringLiteral("open/rateMHz"), 40.0).toDouble());
+    connect(this, &QDialog::accepted, this, [this] {
+        QSettings st;
+        st.setValue(QStringLiteral("open/format"), m_format->currentData().toInt());
+        st.setValue(QStringLiteral("open/rateMHz"), m_rate->value());
+    });
+}
+
+void OpenDialog::setSidecarPath(const QString &path)
+{
+    m_sidecar->setText(path);
+}
+
+void OpenDialog::setHiFiPath(const QString &path)
+{
+    m_hifi->setText(path);
 }
 
 void OpenDialog::setPath(const QString &path)
@@ -89,17 +111,13 @@ void OpenDialog::setPath(const QString &path)
 QString OpenDialog::path() const { return m_path->text(); }
 td::InputFormat OpenDialog::format() const { return td::InputFormat(m_format->currentData().toInt()); }
 double OpenDialog::rfHz() const { return m_rate->value() * 1e6; }
-QString OpenDialog::profile() const { return m_profile->currentText(); }
+QString OpenDialog::profile() const { return profiles::currentKey(m_profile); }
 QString OpenDialog::sidecarPath() const { return m_sidecar->text(); }
 QString OpenDialog::hifiPath() const { return m_hifi->text(); }
 
 void OpenDialog::setProfile(const QString &profile)
 {
-    const int i = m_profile->findText(profile);
-    if (i >= 0)
-        m_profile->setCurrentIndex(i);
-    else
-        m_profile->setEditText(profile);
+    profiles::selectKey(m_profile, profile);
 }
 
 void OpenDialog::browse()

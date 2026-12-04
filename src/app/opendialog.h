@@ -24,6 +24,8 @@ public:
     void setProfile(const QString &profile);
     QString sidecarPath() const;
     QString hifiPath() const;
+    void setSidecarPath(const QString &path);
+    void setHiFiPath(const QString &path);
 
 private:
     void browse();

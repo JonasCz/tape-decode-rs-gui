@@ -1,0 +1,127 @@
+#include "widgets/icons.h"
+
+#include <QApplication>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPalette>
+#include <QPixmap>
+
+#include <functional>
+
+namespace icons {
+namespace {
+
+constexpr QColor kAccent(80, 140, 230);   // in/out colour on the timeline
+constexpr QColor kMarker(220, 200, 60);   // marker colour on the timeline
+
+// paint() draws into a 16x16 logical box.
+QIcon make(const std::function<void(QPainter &, const QColor &)> &paint)
+{
+    QIcon icon;
+    for (const QIcon::Mode mode : {QIcon::Normal, QIcon::Disabled}) {
+        QColor fg = QApplication::palette().color(mode == QIcon::Disabled ? QPalette::Disabled : QPalette::Active,
+                                                  QPalette::WindowText);
+        for (const int scale : {1, 2}) {
+            QPixmap pm(16 * scale, 16 * scale);
+            pm.setDevicePixelRatio(scale);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing);
+            if (mode == QIcon::Disabled)
+                p.setOpacity(0.45);
+            paint(p, fg);
+            p.end();
+            icon.addPixmap(pm, mode);
+        }
+    }
+    return icon;
+}
+
+void bracket(QPainter &p, bool in, const QColor &fg)
+{
+    QPen pen(kAccent, 2.2, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin);
+    p.setPen(pen);
+    const double x = in ? 4 : 12, dx = in ? 3.5 : -3.5;
+    p.drawPolyline(QPolygonF({QPointF(x + dx, 2.5), QPointF(x, 2.5), QPointF(x, 13.5), QPointF(x + dx, 13.5)}));
+    // a small play-direction triangle inside the bracket
+    p.setPen(Qt::NoPen);
+    p.setBrush(fg);
+    if (in)
+        p.drawPolygon(QPolygonF({QPointF(8, 5), QPointF(13, 8), QPointF(8, 11)}));
+    else
+        p.drawPolygon(QPolygonF({QPointF(3, 5), QPointF(8, 8), QPointF(3, 11)}));
+}
+
+void pin(QPainter &p, double cx)
+{
+    p.setPen(QPen(kMarker.darker(140), 1));
+    p.setBrush(kMarker);
+    p.drawPolygon(QPolygonF({QPointF(cx - 4, 2), QPointF(cx + 4, 2), QPointF(cx + 4, 8), QPointF(cx, 12), QPointF(cx - 4, 8)}));
+    p.setPen(QPen(kMarker, 1.4));
+    p.drawLine(QPointF(cx, 12), QPointF(cx, 15));
+}
+
+} // namespace
+
+QIcon inPoint()
+{
+    return make([](QPainter &p, const QColor &fg) { bracket(p, true, fg); });
+}
+
+QIcon outPoint()
+{
+    return make([](QPainter &p, const QColor &fg) { bracket(p, false, fg); });
+}
+
+QIcon clearInOut()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(QPen(kAccent, 1.8, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+        p.drawPolyline(QPolygonF({QPointF(4, 3), QPointF(2, 3), QPointF(2, 13), QPointF(4, 13)}));
+        p.drawPolyline(QPolygonF({QPointF(12, 3), QPointF(14, 3), QPointF(14, 13), QPointF(12, 13)}));
+        p.setPen(QPen(fg, 1.8, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(5.5, 5.5), QPointF(10.5, 10.5));
+        p.drawLine(QPointF(10.5, 5.5), QPointF(5.5, 10.5));
+    });
+}
+
+QIcon addMarker()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        pin(p, 6);
+        p.setPen(QPen(fg, 1.6, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(12.5, 8), QPointF(12.5, 14));
+        p.drawLine(QPointF(9.5, 11), QPointF(15.5, 11));
+    });
+}
+
+QIcon removeMarker()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        pin(p, 6);
+        p.setPen(QPen(fg, 1.6, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(9.5, 11), QPointF(15.5, 11));
+    });
+}
+
+QIcon previousMarker()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        pin(p, 11);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawPolygon(QPolygonF({QPointF(6, 4), QPointF(1, 8), QPointF(6, 12)}));
+    });
+}
+
+QIcon nextMarker()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        pin(p, 5);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawPolygon(QPolygonF({QPointF(10, 4), QPointF(15, 8), QPointF(10, 12)}));
+    });
+}
+
+} // namespace icons

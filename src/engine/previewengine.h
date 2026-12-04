@@ -53,7 +53,10 @@ public:
 
     // Decode threads for the preview: 1 = one serial session; N > 1 adds N-1
     // helper sessions that decode staggered segments ahead of the playhead
-    // (as the CLI's multithreaded mode, without exact stitching; plan §4.2).
+    // (as the CLI's multithreaded mode, without exact stitching; plan §4.2),
+    // and N-1 render threads that render (chroma decode) frames ahead of the
+    // playhead in parallel with the worker. Takes effect immediately: decoding
+    // resumes after the frames already buffered with the new thread count.
     void setDecodeThreads(int threads);
     // Two-stage seek: a seek is shown from a decoder started 2 fields before
     // the target; then a "converge" decoder started this many fields earlier
@@ -96,10 +99,26 @@ private:
         FramePtr frame;
         QImage image;
         int renderVersion = -1;
+        // A render of this entry in progress (0 = none) and the settings
+        // version it renders with: other threads skip or wait for it.
+        quint64 renderToken = 0;
+        int renderingVersion = -1;
+    };
+    // A render prepared under m_mutex and run without it.
+    struct RenderJob
+    {
+        FramePtr frame;
+        QVector<FramePtr> window;
+        int target = 0;
+        std::shared_ptr<FrameRenderer> renderer;
+        RenderSettings settings;
+        VideoParams params;
+        quint64 token = 0; // 0 when the frame has no cache entry
     };
 
     void workerLoop();
     void helperLoop();
+    void renderLoop();
     void convergeLoop();
     void convergeRange(quint64 from, quint64 to, quint64 gen);
     // Insert a frame from the converge pass: replaces a cached frame at the
@@ -117,9 +136,17 @@ private:
     FramePtr prevContiguousLocked(const FramePtr &frame) const;
     int aheadLocked() const;          // decoded contiguous frames after current
     int readyAheadLocked() const;     // ... of which rendered with the current settings
-    // Render up to maxCount not-yet-rendered frames ahead of the current one.
+    // Render up to maxCount not-yet-rendered frames ahead of the current one
+    // (skipping frames another thread is rendering).
     bool renderAheadLocked(std::unique_lock<std::mutex> &lock, int maxCount);
+    // First frame ahead of the current one that needs rendering and is not
+    // being rendered, or null.
+    FramePtr nextToRenderLocked() const;
+    // Render a frame (waits for another thread's render of it instead of
+    // rendering it twice).
     QImage renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame);
+    void prepareRenderLocked(const FramePtr &frame, RenderJob &job);
+    QImage runRenderLocked(std::unique_lock<std::mutex> &lock, const RenderJob &job);
     void insertFrameLocked(const FramePtr &frame);
     void evictLocked();
     void startJobLocked(quint64 target);
@@ -154,9 +181,10 @@ private:
     FramePtr m_current;
     QImage m_currentImage;
 
-    // Segment helpers
+    // Segment helpers and render threads (m_threads - 1 of each)
     int m_threads = 1;
     std::vector<std::thread> m_helpers;
+    quint64 m_renderTokenNext = 0;
     bool m_helpersStop = false;
     quint64 m_segGen = 0;        // bumped per seek job: older segments are dropped
     quint64 m_segBoundary = 0;   // the main run stops at frames starting here

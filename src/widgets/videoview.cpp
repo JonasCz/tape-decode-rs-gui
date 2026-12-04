@@ -272,7 +272,12 @@ void VideoView::paintEvent(QPaintEvent *)
         }
     } else if (m_message.isEmpty()) {
         p.setPen(QColor(150, 150, 150));
-        p.drawText(rect(), Qt::AlignCenter, tr("No RF capture open — File ▸ Open RF capture…"));
+        QFont f = font();
+        f.setPointSizeF(f.pointSizeF() * 1.25);
+        p.setFont(f);
+        p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
+                   tr("Click to open an RF capture\nor drop a capture or project file here"));
+        p.setFont(font());
     }
 
     if (!m_message.isEmpty()) {
@@ -318,6 +323,10 @@ void VideoView::mouseMoveEvent(QMouseEvent *event)
 
 void VideoView::mousePressEvent(QMouseEvent *event)
 {
+    if (m_image.isNull() && m_message.isEmpty() && !m_busy && event->button() == Qt::LeftButton) {
+        emit emptyClicked();
+        return;
+    }
     const int line = frameLineAt(event->position());
     m_hoverLine = line;
     if (line >= 0)

@@ -7,16 +7,40 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
+#include <QMenu>
 #include <QScrollArea>
+#include <QSettings>
+#include <QStandardItemModel>
 #include <QSpinBox>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <QEvent>
+#include <QSet>
+#include <QJsonArray>
 
 #include <cmath>
 
 namespace {
 constexpr int kAutoIndex = 0; // nullable combos: "auto" first
+
+// Nullable numbers whose null means "not applied" rather than "the profile's value".
+bool nullMeansOff(const QString &key)
+{
+    return key == QLatin1String("notch") || key == QLatin1String("dod_threshold_a")
+        || key == QLatin1String("secam_lo_trim");
 }
+
+QString formatValue(const QJsonValue &v)
+{
+    if (v.isBool())
+        return v.toBool() ? QObject::tr("on") : QObject::tr("off");
+    if (v.isDouble())
+        return QString::number(v.toDouble(), 'g', 6);
+    return v.toVariant().toString();
+}
+} // namespace
 
 SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(parent), m_model(model)
 {
@@ -35,18 +59,37 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
+    // Rows wrap (label above the field) instead of widening the dock.
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *inner = new QWidget;
     m_groupsLayout = new QVBoxLayout(inner);
     m_groupsLayout->setContentsMargins(6, 0, 6, 6);
     m_groupsLayout->setSpacing(4);
     scroll->setWidget(inner);
     outer->addWidget(scroll, 1);
+    m_help = new QLabel;
+    m_help->setWordWrap(true);
+    m_help->setTextFormat(Qt::RichText);
+    m_help->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    m_help->setFrameShape(QFrame::StyledPanel);
+    m_help->setMargin(6);
+    m_help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_help->setFixedHeight(m_help->fontMetrics().lineSpacing() * 5 + 14);
+    QFont hf = m_help->font();
+    hf.setPointSizeF(hf.pointSizeF() * 0.92);
+    m_help->setFont(hf);
+    auto *hl = new QHBoxLayout;
+    hl->setContentsMargins(6, 2, 6, 6);
+    hl->addWidget(m_help);
+    outer->addLayout(hl);
+    showHelp(QString());
     connect(m_filter, &QLineEdit::textChanged, this, &SettingsPanel::applyFilter);
     connect(m_model, &SettingsModel::valueChanged, this, [this](const QString &key) {
         if (!m_updating)
             refreshValue(key);
     });
     connect(m_model, &SettingsModel::stateChanged, this, &SettingsPanel::refreshState);
+    setMinimumWidth(220);
     rebuild();
 }
 
@@ -76,7 +119,8 @@ void SettingsPanel::rebuild()
         auto *header = new QToolButton;
         header->setText(SettingsModel::groupLabel(group));
         header->setCheckable(true);
-        header->setChecked(group != QLatin1String("export") && group != QLatin1String("audio"));
+        const QString stateKey = QStringLiteral("settingsPanel/expanded/") + group;
+        header->setChecked(QSettings().value(stateKey, group != QLatin1String("export") && group != QLatin1String("audio")).toBool());
         header->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         header->setArrowType(header->isChecked() ? Qt::DownArrow : Qt::RightArrow);
         header->setAutoRaise(true);
@@ -88,8 +132,11 @@ void SettingsPanel::rebuild()
         auto *form = new QFormLayout(body);
         form->setContentsMargins(14, 0, 0, 6);
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         body->setVisible(header->isChecked());
-        connect(header, &QToolButton::toggled, body, [header, body](bool on) {
+        connect(header, &QToolButton::toggled, body, [header, body, stateKey](bool on) {
+            QSettings().setValue(stateKey, on);
             body->setVisible(on);
             header->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
         });
@@ -100,9 +147,19 @@ void SettingsPanel::rebuild()
                 continue;
             QWidget *editor = makeEditor(d);
             auto *label = new QLabel(d.label + (d.unit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(d.unit)));
-            const QString tip = QStringLiteral("<b>%1</b> <code>%2</code><br>%3").arg(d.label, d.key, d.help.toHtmlEscaped());
+            const QString tip = QStringLiteral("<p><b>%1</b> <code>%2</code></p><p>%3</p>").arg(d.label, d.key, d.help.toHtmlEscaped());
             label->setToolTip(tip);
             editor->setToolTip(tip);
+            for (QWidget *w : QList<QWidget *>{label, editor}) {
+                w->setProperty("tdgui_key", d.key);
+                w->installEventFilter(this);
+                for (QWidget *c : w->findChildren<QWidget *>()) {
+                    c->setProperty("tdgui_key", d.key);
+                    c->installEventFilter(this);
+                    if (c->toolTip().isEmpty())
+                        c->setToolTip(tip);
+                }
+            }
             form->addRow(label, editor);
             m_rows.insert(d.key, Row{label, editor, body});
             refreshValue(d.key);
@@ -130,6 +187,8 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
     }
     if (d.type == QLatin1String("enum") || (d.type == QLatin1String("bool") && d.nullable)) {
         auto *combo = new QComboBox;
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(8);
         QStringList choices = d.choices, labels = d.choiceLabels;
         if (d.type == QLatin1String("bool")) {
             choices = {QStringLiteral("true"), QStringLiteral("false")};
@@ -161,7 +220,8 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
         h->setContentsMargins(0, 0, 0, 0);
         QCheckBox *autoBox = nullptr;
         if (d.nullable) {
-            autoBox = new QCheckBox(tr("auto"));
+            autoBox = new QCheckBox(nullMeansOff(d.key) ? tr("off") : tr("auto"));
+            autoBox->setToolTip(nullMeansOff(d.key) ? tr("Not applied") : tr("Use the tape profile's value"));
             h->addWidget(autoBox);
         }
         QAbstractSpinBox *spin;
@@ -180,7 +240,20 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
             spin = s;
         }
         spin->setKeyboardTracking(false);
+        spin->setMinimumWidth(fontMetrics().averageCharWidth() * 9);
+        spin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         h->addWidget(spin, 1);
+        QToolButton *presets = nullptr;
+        if (d.key == QLatin1String("notch")) {
+            // Typical notch frequencies: the tape profile's HiFi audio carriers.
+            presets = new QToolButton;
+            presets->setText(tr("…"));
+            presets->setToolTip(tr("Pick a frequency: the HiFi audio carriers of the tape profile"));
+            presets->setPopupMode(QToolButton::InstantPopup);
+            auto *menu = new QMenu(presets);
+            presets->setMenu(menu);
+            h->addWidget(presets);
+        }
         auto commit = [this, key, spin, autoBox, isInt] {
             if (m_updating)
                 return;
@@ -201,11 +274,29 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
             connect(autoBox, &QCheckBox::toggled, spin, [spin](bool on) { spin->setEnabled(!on); });
             connect(autoBox, &QCheckBox::toggled, this, commit);
         }
+        if (presets) {
+            QMenu *menu = presets->menu();
+            connect(menu, &QMenu::aboutToShow, this, [this, menu, key] {
+                menu->clear();
+                const QJsonArray carriers = m_model->profileDefault(QStringLiteral("fm_audio_carriers_mhz")).toArray();
+                const QStringList names{tr("HiFi audio left carrier"), tr("HiFi audio right carrier")};
+                for (int i = 0; i < carriers.size(); ++i) {
+                    const double mhz = carriers[i].toDouble();
+                    menu->addAction(tr("%1 — %2 MHz").arg(names.value(i, tr("HiFi audio carrier"))).arg(mhz, 0, 'g', 6), this,
+                                    [this, key, mhz] { m_model->setValue(key, mhz); });
+                }
+                if (carriers.isEmpty())
+                    menu->addAction(tr("The tape profile has no HiFi audio carriers"))->setEnabled(false);
+                menu->addSeparator();
+                menu->addAction(tr("Off (no notch)"), this, [this, key] { m_model->setValue(key, QJsonValue()); });
+            });
+        }
         w->setProperty("tdgui_spin", QVariant::fromValue<QObject *>(spin));
         w->setProperty("tdgui_auto", QVariant::fromValue<QObject *>(autoBox));
         return w;
     }
     auto *le = new QLineEdit;
+    le->setMinimumWidth(fontMetrics().averageCharWidth() * 8);
     connect(le, &QLineEdit::editingFinished, this, [this, key, le] {
         if (m_updating)
             return;
@@ -253,6 +344,8 @@ void SettingsPanel::refreshValue(const QString &key)
                 ds->setValue(v.toDouble());
         }
     }
+    m_updating = true;
+    refreshAutoDisplay(key);
     // Italic label when changed from the default.
     QFont f = it->label->font();
     f.setItalic(!m_model->isDefault(key));
@@ -271,14 +364,30 @@ void SettingsPanel::refreshState()
         it->editor->setVisible(visible);
         it->label->setVisible(visible);
         const QString reason = m_model->disabledReason(it.key());
-        if (!enabled && !reason.isEmpty())
-            it->label->setStatusTip(reason);
+        it->label->setStatusTip(!enabled ? reason : QString());
+        if (auto *combo = qobject_cast<QComboBox *>(it->editor)) {
+            const QStringList allowed = m_model->allowedChoices(it.key());
+            auto *model = qobject_cast<QStandardItemModel *>(combo->model());
+            auto *view = qobject_cast<QListView *>(combo->view());
+            for (int i = 0; i < combo->count(); ++i) {
+                const QString v = combo->itemData(i).toString();
+                const bool ok = allowed.isEmpty() || v.isEmpty() || allowed.contains(v);
+                if (model && model->item(i))
+                    model->item(i)->setEnabled(ok);
+                if (view)
+                    view->setRowHidden(i, !ok);
+            }
+        }
+        refreshAutoDisplay(it.key());
     }
     applyFilter(m_filter->text());
+    if (!m_helpKey.isEmpty())
+        showHelp(m_helpKey);
 }
 
 void SettingsPanel::applyFilter(const QString &text)
 {
+    QSet<QWidget *> groupsWithMatches;
     for (auto it = m_rows.begin(); it != m_rows.end(); ++it) {
         const SettingDef *d = m_model->def(it.key());
         const bool match = text.isEmpty() || d->label.contains(text, Qt::CaseInsensitive)
@@ -288,5 +397,73 @@ void SettingsPanel::applyFilter(const QString &text)
         it->label->setVisible(visible);
         if (!text.isEmpty() && match)
             it->container->setVisible(true);
+        if (visible)
+            groupsWithMatches.insert(it->container->parentWidget());
     }
+    // While filtering, groups without a match are hidden altogether.
+    for (QWidget *box : std::as_const(m_groupBoxes))
+        box->setVisible(text.isEmpty() || groupsWithMatches.contains(box));
+}
+
+// What "auto" stands for: the profile's value in the disabled spin box (so
+// unticking "auto" starts from it) or in the "auto (profile)" combo entry.
+void SettingsPanel::refreshAutoDisplay(const QString &key)
+{
+    auto it = m_rows.find(key);
+    const SettingDef *d = m_model->def(key);
+    if (it == m_rows.end() || !d || !d->nullable)
+        return;
+    const QJsonValue v = m_model->value(key);
+    const bool isAuto = v.isNull() || v.isUndefined();
+    QJsonValue shown = m_model->profileDefault(key);
+    if (key == QLatin1String("notch") && !shown.isDouble()) {
+        const QJsonArray carriers = m_model->profileDefault(QStringLiteral("fm_audio_carriers_mhz")).toArray();
+        if (!carriers.isEmpty())
+            shown = carriers.first();
+    } else if (key == QLatin1String("frequency")) {
+        shown = 40.0;
+    }
+    const bool wasUpdating = m_updating;
+    m_updating = true;
+    if (auto *combo = qobject_cast<QComboBox *>(it->editor)) {
+        const bool known = !shown.isNull() && !shown.isUndefined();
+        combo->setItemText(kAutoIndex, known ? tr("auto (profile: %1)").arg(formatValue(shown)) : tr("auto (profile)"));
+    } else if (auto *spin = qobject_cast<QAbstractSpinBox *>(it->editor->property("tdgui_spin").value<QObject *>())) {
+        if (isAuto && shown.isDouble()) {
+            if (auto *s = qobject_cast<QSpinBox *>(spin))
+                s->setValue(int(std::lround(shown.toDouble())));
+            else if (auto *ds = qobject_cast<QDoubleSpinBox *>(spin))
+                ds->setValue(shown.toDouble());
+        }
+        if (auto *box = qobject_cast<QCheckBox *>(it->editor->property("tdgui_auto").value<QObject *>()))
+            box->setToolTip(nullMeansOff(key)        ? tr("Not applied")
+                                : shown.isDouble() ? tr("Use the tape profile's value (%1)").arg(formatValue(shown))
+                                                   : tr("Use the tape profile's value"));
+    }
+    m_updating = wasUpdating;
+}
+
+void SettingsPanel::showHelp(const QString &key)
+{
+    m_helpKey = key;
+    const SettingDef *d = key.isEmpty() ? nullptr : m_model->def(key);
+    if (!d) {
+        m_help->setText(tr("<span style='color: gray'>Point at a setting to see what it does. "
+                           "<i>Italic</i> labels are changed from the default.</span>"));
+        return;
+    }
+    QString text = QStringLiteral("<b>%1</b><br>%2").arg(d->label.toHtmlEscaped(), d->help.toHtmlEscaped());
+    if (!m_model->isEnabled(key) && !m_model->disabledReason(key).isEmpty())
+        text += QStringLiteral("<br><i>%1</i>").arg(tr("Unavailable: %1").arg(m_model->disabledReason(key).toHtmlEscaped()));
+    m_help->setText(text);
+}
+
+bool SettingsPanel::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::Enter || event->type() == QEvent::FocusIn) {
+        const QString key = watched->property("tdgui_key").toString();
+        if (!key.isEmpty())
+            showHelp(key);
+    }
+    return QWidget::eventFilter(watched, event);
 }
