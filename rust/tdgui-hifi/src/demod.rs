@@ -1,3 +1,13 @@
+// UPSTREAM-PROVENANCE (tdgui; stripped by scripts/upstream-diff.sh)
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+// Upstream commit: a80106300e175387124634e21e833aa4e57c0738
+// Local changes (see the module docs, `LOCAL:` notes):
+//   DERIVED: FMDiscriminator.demod_quadrature. Input is the analytic signal
+//   of the band (fir.rs), so the conjugate product is rotated by the carrier's
+//   phase step instead of mixing the real RF with an I/Q oscillator (D9).
+//   The Hilbert demodulator (--demod hilbert) is not ported (D12).
+// See docs/UPSTREAM.md (D9-D12).
+// END-PROVENANCE
 //! FM discriminator.
 //!
 //! Ported from vhs-decode `vhsdecode/hifi/HiFiDecode.py`

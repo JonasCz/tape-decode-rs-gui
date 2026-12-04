@@ -1,3 +1,13 @@
+// UPSTREAM-PROVENANCE (tdgui; stripped by scripts/upstream-diff.sh)
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+// Upstream commit: a80106300e175387124634e21e833aa4e57c0738
+// Local changes (see the module docs, `LOCAL:` notes):
+//   DERIVED: headswitch_detect_peaks, headswitch_calc_boundaries,
+//   merge_boundaries, smooth, headswitch_interpolate_boundaries,
+//   headswitch_remove_noise. Python slice semantics at block edges are
+//   clamped (D10).
+// See docs/UPSTREAM.md (D9-D12).
+// END-PROVENANCE
 //! Head-switching spike interpolation.
 //!
 //! Ported from vhs-decode `vhsdecode/hifi/HiFiDecode.py`

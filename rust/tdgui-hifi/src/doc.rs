@@ -1,3 +1,12 @@
+// UPSTREAM-PROVENANCE (tdgui; stripped by scripts/upstream-diff.sh)
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+// Upstream commit: a80106300e175387124634e21e833aa4e57c0738
+// Local changes (see the module docs, `LOCAL:` notes):
+//   DERIVED: _detect_dropouts, _check_other_channel, _fill, _mute_or_fill,
+//   dropout_compensate. Windows aligned to the absolute 192 kHz grid; DFT of
+//   the kept bins only (D10).
+// See docs/UPSTREAM.md (D9-D12).
+// END-PROVENANCE
 //! Dropout compensation: carrier loss shows up as broadband noise above the
 //! audio band; such stretches are filled from the other channel or muted.
 //!

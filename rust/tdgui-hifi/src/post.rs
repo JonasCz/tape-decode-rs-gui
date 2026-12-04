@@ -1,3 +1,14 @@
+// UPSTREAM-PROVENANCE (tdgui; stripped by scripts/upstream-diff.sh)
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/PostProcessor.py
+// Upstream commit: a80106300e175387124634e21e833aa4e57c0738
+// Local changes (see the module docs, `LOCAL:` notes):
+//   DERIVED: DCBlocker, build_shelf_filter, Deemphasis, Expander,
+//   mix_for_mode_stereo, adjust_gain; PostProcessor dc_block/expander/
+//   stereo-mix workers. Spectral NR and the first-block 1.5 ms mute are not
+//   ported (D12); state restarts per block with warm-up (D11).
+// See docs/UPSTREAM.md (D9-D12).
+// END-PROVENANCE
 //! Post-processing at the output rate: DC blocker, de-emphasis, expander
 //! (noise reduction), stereo mixing and gain.
 //!

@@ -42,3 +42,16 @@ derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-exp
 derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/config/profile.py
 derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/common/video_system.py
 derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/common/enums.py
+
+# --- vhs-decode hifi-decode (D9-D12) --------------------------------------------
+# A Python -> Rust port, so every entry is `derived`. third_party/vhs-decode is
+# a reference-only submodule (`update = none`): this script fetches it on use.
+derived  rust/tdgui-hifi/src/params.rs      third_party/vhs-decode/vhsdecode/hifi/constants.py
+derived  rust/tdgui-hifi/src/params.rs      third_party/vhs-decode/vhsdecode/hifi/main.py
+derived  rust/tdgui-hifi/src/params.rs      third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+derived  rust/tdgui-hifi/src/frontend.rs    third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+derived  rust/tdgui-hifi/src/demod.rs       third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+derived  rust/tdgui-hifi/src/doc.rs         third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+derived  rust/tdgui-hifi/src/headswitch.rs  third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+derived  rust/tdgui-hifi/src/post.rs        third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+derived  rust/tdgui-hifi/src/post.rs        third_party/vhs-decode/vhsdecode/hifi/PostProcessor.py

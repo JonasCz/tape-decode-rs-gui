@@ -45,6 +45,17 @@ header_commit() {
     sed -n '/UPSTREAM-PROVENANCE/,/END-PROVENANCE/s/.*[Uu]pstream commit: *\([0-9a-f]\{7,40\}\).*/\1/p' "$1" | head -n1
 }
 
+# Reference-only submodules (`update = none` in .gitmodules, e.g.
+# third_party/vhs-decode for the HiFi port) are not checked out by
+# `git submodule update`; fetch the pinned commit on first use.
+ensure_submodule() {
+    local sub="$1"
+    if [[ -z "$(ls -A "$root/$sub" 2>/dev/null)" ]]; then
+        echo "fetching $sub (pinned commit) ..." >&2
+        git -C "$root" submodule update --init --checkout --depth 1 -- "$sub" >&2
+    fi
+}
+
 status=0
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
@@ -57,6 +68,7 @@ while read -r kind local upstream _rest; do
     lpath="$root/$local"
     upath="$root/$upstream"
     sub="$(submodule_of "$upstream")"
+    ensure_submodule "$sub"
     case "$mode" in
         check)
             if [[ ! -f "$lpath" ]]; then echo "MISSING local:    $local"; status=1; continue; fi

@@ -5,3 +5,8 @@
 	path = third_party/tbc-tools
 	url = https://github.com/harrypm/tbc-tools
 	shallow = true
+[submodule "third_party/vhs-decode"]
+	path = third_party/vhs-decode
+	url = https://github.com/oyvindln/vhs-decode
+	shallow = true
+	update = none

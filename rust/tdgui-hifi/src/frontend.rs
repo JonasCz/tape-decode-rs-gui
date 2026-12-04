@@ -1,3 +1,13 @@
+// UPSTREAM-PROVENANCE (tdgui; stripped by scripts/upstream-diff.sh)
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+// Upstream commit: a80106300e175387124634e21e833aa4e57c0738
+// Local changes (see the module docs, `LOCAL:` notes):
+//   DERIVED: block_decode, demod_process_audio, head_switch_resample,
+//   cancelDC_trim, AFEFilterable. Band-pass as a complex FIR to the same
+//   |H|^2 (D9), sinc resampling instead of soxr (D9), block geometry and
+//   time alignment (D11).
+// See docs/UPSTREAM.md (D9-D12).
+// END-PROVENANCE
 //! Front end: RF → audio at the output rate, one block at a time, each block
 //! independent of the others (random access).
 //!
@@ -8,7 +18,7 @@
 //! subtract the block's mean (carrier bias) → dropout compensation (both
 //! channels) → head-switch interpolation → resample to the output rate.
 //!
-//! LOCAL (docs/UPSTREAM.md D9, D10):
+//! LOCAL (docs/UPSTREAM.md D9, D11, D12):
 //! - The band-pass (`AFEFilterable`: Chebyshev II, order 22, 220 dB, applied
 //!   with `sosfiltfilt`, so |H|² with zero phase) is realised as a complex
 //!   linear-phase FIR designed to the same |H|², decimating to ~1 MHz; for

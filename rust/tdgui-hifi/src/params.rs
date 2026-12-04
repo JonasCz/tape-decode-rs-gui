@@ -1,3 +1,14 @@
+// UPSTREAM-PROVENANCE (tdgui; stripped by scripts/upstream-diff.sh)
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/constants.py
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/HiFiDecode.py
+// Upstream: third_party/vhs-decode/vhsdecode/hifi/main.py
+// Upstream commit: a80106300e175387124634e21e833aa4e57c0738
+// Local changes (see the module docs, `LOCAL:` notes):
+//   DERIVED (Python → Rust): constants.py, AFEParams*/get_standard() and the
+//   option defaults of main.py's decode-options builder.
+//   Options cross the C ABI as JSON (serde) instead of argparse.
+// See docs/UPSTREAM.md (D9-D12).
+// END-PROVENANCE
 //! Decoder options and the tape standards.
 //!
 //! Ported from vhs-decode `vhsdecode/hifi/constants.py`, the `AFEParams*`
