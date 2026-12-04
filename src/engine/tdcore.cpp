@@ -157,6 +157,7 @@ Cancel::Cancel() : m_handle(td_cancel_new()) {}
 Cancel::~Cancel() { td_cancel_free(m_handle); }
 void Cancel::trigger() { td_cancel_trigger(m_handle); }
 void Cancel::reset() { td_cancel_reset(m_handle); }
+bool Cancel::isTriggered() const { return td_cancel_is_triggered(m_handle); }
 
 // --- Source ---
 

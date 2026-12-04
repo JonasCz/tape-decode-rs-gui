@@ -27,6 +27,7 @@
 #include "export/exportdialog.h"
 #include "audio/audioengine.h"
 #include "engine/playback.h"
+#include "engine/indexer.h"
 #include "engine/chromarenderer.h"
 #include "settings/stageoptions.h"
 #include "settings/settingsmodel.h"
@@ -49,6 +50,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_engine = new PreviewEngine(this);
     m_audio = new AudioEngine(this);
     m_playback = new PlaybackController(m_engine, m_audio, this);
+    m_indexer = new BackgroundIndexer(m_engine->index(), this);
     buildUi();
     buildMenus();
     applyPreviewThreads();
@@ -100,6 +102,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (!m_projectPath.isEmpty() && m_engine->source())
         saveProject(m_projectPath);
     m_playback->stop();
+    m_indexer->stop();
     QMainWindow::closeEvent(event);
 }
 
@@ -410,6 +413,27 @@ void MainWindow::buildMenus()
     fit->setShortcut(Qt::CTRL | Qt::Key_0);
     view->addAction(tr("Zoom 1:1"), this, [this] { m_view->setZoom(1); });
     view->addAction(tr("Timeline: zoom to fit"), this, [this] { m_timeline->zoomToFit(); });
+    m_indexAction = view->addAction(tr("Index whole capture in background"));
+    m_indexAction->setCheckable(true);
+    m_indexAction->setToolTip(tr("Decode the whole file at low priority to fill the coverage strip and quality graph (costs a full decode)"));
+    connect(m_indexAction, &QAction::toggled, this, [this](bool on) {
+        if (on && m_engine->source() && m_engine->spec())
+            m_indexer->start(m_engine->source(), m_engine->spec(), 0);
+        else
+            m_indexer->stop();
+    });
+    connect(m_indexer, &BackgroundIndexer::progress, this, [this](double f) {
+        m_indexAction->setText(tr("Index whole capture in background (%1 %)").arg(f * 100, 0, 'f', 1));
+    });
+    connect(m_indexer, &BackgroundIndexer::finished, this, [this](bool completed) {
+        if (completed) {
+            m_indexAction->setText(tr("Index whole capture in background (done)"));
+            statusBar()->showMessage(tr("Background indexing finished"), 5000);
+        }
+        QSignalBlocker b(m_indexAction);
+        m_indexAction->setChecked(false);
+        scheduleAutoSave();
+    });
     view->addSeparator();
     view->addAction(m_settingsDock->toggleViewAction());
     view->addAction(m_scopesDock->toggleViewAction());
@@ -471,6 +495,12 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
     m_frame.reset();
     m_view->clearFrame();
     m_view->setMessage(QString());
+    m_indexer->stop();
+    if (m_indexAction) {
+        QSignalBlocker b(m_indexAction);
+        m_indexAction->setChecked(false);
+        m_indexAction->setText(tr("Index whole capture in background"));
+    }
     m_engine->setInput(source, spec);
     updateRenderer();
     m_timeline->setLength(source->lengthSamples(), request.rfHz);
@@ -732,7 +762,11 @@ void MainWindow::rebuildSpec()
     m_settings->setContext(p.colorSystem, p.colorSystem.toUpper() != QLatin1String("MONOCHROME"));
     updateSourceModes(p);
     m_playback->stop();
+    const bool indexing = m_indexer->isRunning();
+    m_indexer->stop();
     m_engine->setSpec(spec);
+    if (indexing)
+        m_indexer->start(m_engine->source(), spec, 0);
     updateRenderer();
     statusBar()->showMessage(tr("Decoder settings applied: %1").arg(QString::fromUtf8(options)), 5000);
 }
@@ -765,6 +799,7 @@ ExportDialog *MainWindow::exportDialog()
             if (running)
                 m_playback->stop();
             m_engine->setPaused(running);
+            m_indexer->setPaused(running);
             statusBar()->showMessage(running ? tr("Exporting… preview decoding paused") : tr("Export finished"), 5000);
         });
     }

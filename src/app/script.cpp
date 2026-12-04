@@ -62,6 +62,7 @@ void addOptions(QCommandLineParser &p)
         {"export", "Export the in/out range (or everything) to this file and report.", "path"},
         {"set", "Set GUI/export settings from a JSON object (e.g. {\"export_profile\":\"h264\"}).", "json"},
         {"show-export", "Open the export window and save its screenshot to this file.", "png"},
+        {"index-seconds", "Run the background indexer for N seconds, then report the indexed fields.", "n"},
         {"wait", "Wait this long (ms) before screenshots.", "ms"},
         {"screenshot", "Save a screenshot of the main window.", "png"},
         {"frame-png", "Save the displayed frame image.", "png"},
@@ -246,6 +247,18 @@ int run(MainWindow *w, const QCommandLineParser &p)
     const int waitMs = p.isSet("wait") ? p.value("wait").toInt() : 300;
     waitUntil([] { return false; }, waitMs);
 
+    if (p.isSet("index-seconds")) {
+        QAction *a = nullptr;
+        for (QAction *act : w->findChildren<QAction *>())
+            if (act->text().startsWith(QStringLiteral("Index whole capture")))
+                a = act;
+        if (!a)
+            return fail(QStringLiteral("no index action"));
+        a->setChecked(true);
+        waitUntil([] { return false; }, int(p.value("index-seconds").toDouble() * 1000));
+        out << "index: " << e->index()->fieldCount() << " fields, " << e->index()->noSignalRanges().size()
+            << " no-signal ranges\n" << Qt::flush;
+    }
     if (p.isSet("show-export")) {
         w->showExport();
         waitUntil([] { return false; }, 500);

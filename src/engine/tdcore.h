@@ -41,6 +41,7 @@ public:
     Cancel &operator=(const Cancel &) = delete;
     void trigger();
     void reset();
+    bool isTriggered() const;
     td_cancel *handle() const { return m_handle; }
 
 private:

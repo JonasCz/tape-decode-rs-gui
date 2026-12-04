@@ -160,6 +160,10 @@ dragging the handles; `Alt+X` clears both. At export the in point snaps to the f
 it, and the export stops at the last complete frame before the out point. Without an in point the export starts
 at the beginning, without an out point it runs to the end.
 
+**Background indexing** (View ▸ *Index whole capture in background*) decodes the whole file once at idle
+priority so the coverage strip, no-signal ranges and bPSNR graph cover everything. It costs a full decode, is
+off by default, pauses while exporting and is saved in the project's field index.
+
 **Markers** (`M`) are drawn on the timeline and become chapters in the export (when *Write timeline markers as
 chapters* is on). `Shift+M` removes the marker nearest to the playhead, and a right-click on the timeline
 removes the marker nearest to the click. Markers are kept in the project.
