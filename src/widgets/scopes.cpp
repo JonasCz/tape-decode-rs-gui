@@ -207,7 +207,10 @@ void WaveformScope::paintEvent(QPaintEvent *)
     const QRectF r(28, 4, width() - 30, height() - 8);
     if (!m_trace.isNull())
         p.drawImage(r, m_trace);
+    // Without a frame the graticule is only a faint outline.
+    p.setOpacity(m_in.frame ? 1.0 : 0.3);
     drawIreGraticule(p, r, kWfmLo, kWfmHi, true);
+    p.setOpacity(1.0);
     if (!m_in.frame) {
         p.setPen(Qt::gray);
         p.drawText(rect(), Qt::AlignCenter, tr("No frame"));
@@ -270,10 +273,12 @@ void LineScope::paintEvent(QPaintEvent *)
     const VideoParams &vp = m_in.params;
     const QRectF r(28, 4, width() - 32, height() - 22);
     const double lo = -50, hi = 120;
-    drawIreGraticule(p, r, lo, hi, true);
     const FieldData *field = nullptr;
     const quint16 *y = scopes::lineSamples(m_in, m_line, false, &field);
     const quint16 *c = scopes::lineSamples(m_in, m_line, true);
+    p.setOpacity(y ? 1.0 : 0.3);
+    drawIreGraticule(p, r, lo, hi, true);
+    p.setOpacity(1.0);
     if (!y) {
         p.setPen(Qt::gray);
         p.drawText(rect(), Qt::AlignCenter, tr("No line data"));
@@ -433,6 +438,7 @@ void Vectorscope::paintEvent(QPaintEvent *)
     const QPointF c = r.center();
     const double scale = side / 2.0 / 0.5 * 0.9 * m_gain;
     p.setRenderHint(QPainter::Antialiasing, true);
+    p.setOpacity(m_in.rgb.isNull() ? 0.3 : 1.0); // faint without a picture
     p.setPen(QPen(QColor(120, 120, 120, 160), 1));
     p.drawEllipse(c, side * 0.45, side * 0.45);
     p.drawLine(QPointF(r.left(), c.y()), QPointF(r.right(), c.y()));
@@ -455,6 +461,7 @@ void Vectorscope::paintEvent(QPaintEvent *)
     // PAL burst / NTSC burst reference angle (U axis at 180°).
     p.setPen(QPen(QColor(200, 200, 200, 90), 1, Qt::DashLine));
     p.drawLine(c, QPointF(c.x() - side * 0.2, c.y()));
+    p.setOpacity(1.0);
     if (m_in.rgb.isNull()) {
         p.setPen(Qt::gray);
         p.drawText(rect(), Qt::AlignCenter, tr("No decoded picture"));

@@ -24,8 +24,9 @@ public:
     void setShowDropouts(bool on);
     void setShowGuides(bool on);
     void setZoom(double zoom); // 0 = fit
-    // Message overlay, e.g. "No valid fields found at …".
-    void setMessage(const QString &message);
+    // Message overlay, e.g. "No valid fields found at …"; `action`: a link
+    // under it (messageActionClicked when clicked).
+    void setMessage(const QString &message, const QString &action = QString());
     void setBusy(bool busy);
 
     Picture picture() const { return m_picture; }
@@ -43,6 +44,7 @@ signals:
     void frameLineClicked(int frameLine);
     // Clicked while nothing is shown (no capture open): offer to open one.
     void emptyClicked();
+    void messageActionClicked();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -67,6 +69,8 @@ private:
     bool m_busy = false;
     double m_zoom = 0;
     QString m_message;
+    QString m_messageAction;
+    QRect m_actionRect; // where the action link was painted
     int m_hoverLine = -1;
     mutable QImage m_layoutCache;
     mutable bool m_layoutDirty = true;

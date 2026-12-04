@@ -5,8 +5,10 @@
 #include <QVector>
 #include <QWidget>
 
-class FieldIndex;
+#include "engine/fieldindex.h"
+
 class QAction;
+class QPainter;
 
 class Timeline : public QWidget
 {
@@ -36,6 +38,21 @@ public:
     void zoomToInOut();
     // Appended to the right-click menu (nullptr = separator), e.g. go to in/out, export.
     void setExtraContextActions(const QList<QAction *> &actions) { m_extraActions = actions; }
+    // The window's commands matching the right-click entries: the menu shows
+    // their icons and shortcuts (entries acting on the click position) or the
+    // actions themselves (clear in/out, zoom). Any may be null.
+    struct CommandActions
+    {
+        QAction *setIn = nullptr, *setOut = nullptr, *clearInOut = nullptr;
+        QAction *addMarker = nullptr, *removeMarker = nullptr;
+        QAction *zoomToFit = nullptr, *zoomToInOut = nullptr;
+    };
+    void setCommandActions(const CommandActions &actions) { m_commands = actions; }
+
+    // The coverage strip's look for `kind` (also used by the legend).
+    static void paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage kind);
+    // A small widget explaining the coverage strip colours.
+    static QWidget *createLegend(QWidget *parent = nullptr);
 
     QVector<quint64> markers() const { return m_markers; }
     void setMarkers(const QVector<quint64> &markers);
@@ -59,6 +76,8 @@ public:
 signals:
     void seekRequested(quint64 sample);   // emitted while scrubbing (throttled by the receiver) and on release
     void inOutChanged();
+    // An in/out handle is being dragged (inOutChanged follows on release).
+    void inOutDragged();
     void markersChanged();
     // Context menu "Set in/out point here": the receiver snaps to a frame.
     void setInRequested(quint64 sample);
@@ -81,6 +100,7 @@ private:
     double xForSample(quint64 s) const;
     quint64 sampleForX(double x) const;
     void clampView();
+    QString hoverText(double x, double y) const;
 
     FieldIndex *m_index = nullptr;
     quint64 m_length = 0;
@@ -96,4 +116,5 @@ private:
     int m_panStartX = 0;
     quint64 m_panStartBegin = 0;
     QList<QAction *> m_extraActions;
+    CommandActions m_commands;
 };

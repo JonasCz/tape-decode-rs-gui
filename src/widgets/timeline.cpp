@@ -1,6 +1,8 @@
 #include "widgets/timeline.h"
 
 #include <QContextMenuEvent>
+#include <QGridLayout>
+#include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -224,18 +226,22 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
         emit seekRequested(at);
     });
     menu.addSeparator();
-    // The keys of the matching commands for the current frame, for reference.
-    auto key = [](QAction *a, const QKeySequence &k) {
-        a->setShortcut(k);
-        a->setShortcutVisibleInContextMenu(true);
+    // Entries for the click position look like the window's matching commands
+    // (icon, and their key for the current frame, for reference).
+    auto like = [](QAction *a, QAction *command) {
+        if (command) {
+            a->setIcon(command->icon());
+            a->setShortcut(command->shortcut());
+            a->setShortcutVisibleInContextMenu(true);
+        }
         return a;
     };
-    key(menu.addAction(tr("Set in point here"), this, [this, at] { emit setInRequested(at); }), Qt::Key_I);
-    key(menu.addAction(tr("Set out point here"), this, [this, at] { emit setOutRequested(at); }), Qt::Key_O);
-    QAction *clear = key(menu.addAction(tr("Clear in/out"), this, &Timeline::clearInOut), Qt::ALT | Qt::Key_X);
+    like(menu.addAction(tr("Set in point here"), this, [this, at] { emit setInRequested(at); }), m_commands.setIn);
+    like(menu.addAction(tr("Set out point here"), this, [this, at] { emit setOutRequested(at); }), m_commands.setOut);
+    QAction *clear = like(menu.addAction(tr("Clear in/out"), this, &Timeline::clearInOut), m_commands.clearInOut);
     clear->setEnabled(m_hasIn || m_hasOut);
     menu.addSeparator();
-    key(menu.addAction(tr("Add marker here"), this, [this, at] { emit addMarkerRequested(at); }), Qt::Key_M);
+    like(menu.addAction(tr("Add marker here"), this, [this, at] { emit addMarkerRequested(at); }), m_commands.addMarker);
     // A marker within a few pixels of the click.
     const quint64 near = quint64(std::max(1.0, 6.0 * double(m_viewEnd - m_viewBegin) / std::max(1, width())));
     int hit = -1;
@@ -250,6 +256,8 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
         }
     });
     remove->setEnabled(hit >= 0);
+    if (m_commands.removeMarker)
+        remove->setIcon(m_commands.removeMarker->icon());
     QAction *removeAll = menu.addAction(tr("Remove all markers"), this, [this] {
         m_markers.clear();
         update();
@@ -257,19 +265,85 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
     });
     removeAll->setEnabled(!m_markers.isEmpty());
     menu.addSeparator();
-    key(menu.addAction(tr("Zoom to fit"), this, &Timeline::zoomToFit), Qt::SHIFT | Qt::Key_Z);
-    QAction *zoomIo = key(menu.addAction(tr("Zoom to in/out"), this, &Timeline::zoomToInOut), Qt::SHIFT | Qt::ALT | Qt::Key_Z);
+    like(menu.addAction(tr("Zoom to fit"), this, &Timeline::zoomToFit), m_commands.zoomToFit);
+    QAction *zoomIo = like(menu.addAction(tr("Zoom to in/out"), this, &Timeline::zoomToInOut), m_commands.zoomToInOut);
     zoomIo->setEnabled(m_hasIn || m_hasOut);
     if (!m_extraActions.isEmpty()) {
         menu.addSeparator();
         for (QAction *a : std::as_const(m_extraActions)) {
-            if (a)
+            if (a) {
+                a->setShortcutVisibleInContextMenu(true);
                 menu.addAction(a);
-            else
+            } else
                 menu.addSeparator();
         }
     }
     menu.exec(event->globalPos());
+}
+
+void Timeline::paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage kind)
+{
+    // Told apart by brightness and texture too, not only by hue: solid mid
+    // green, bright dotted amber, dark red with a hatch, flat dark grey.
+    switch (kind) {
+    case FieldIndex::Coverage::Decoded:
+        p.fillRect(r, QColor(60, 170, 90));
+        break;
+    case FieldIndex::Coverage::Faulty:
+        p.fillRect(r, QColor(245, 180, 50));
+        p.fillRect(r, QBrush(QColor(90, 50, 0), Qt::Dense6Pattern));
+        break;
+    case FieldIndex::Coverage::NoSignal:
+        p.fillRect(r, QColor(105, 25, 25));
+        p.fillRect(r, QBrush(QColor(240, 90, 90), Qt::BDiagPattern));
+        break;
+    default:
+        p.fillRect(r, QColor(70, 70, 70));
+        break;
+    }
+}
+
+QWidget *Timeline::createLegend(QWidget *parent)
+{
+    auto *w = new QWidget(parent);
+    auto *g = new QGridLayout(w);
+    g->setContentsMargins(10, 8, 10, 8);
+    g->setHorizontalSpacing(8);
+    auto *title = new QLabel(tr("<b>Coverage strip</b> (fills in as the capture is decoded)"));
+    g->addWidget(title, 0, 0, 1, 2);
+    const struct
+    {
+        FieldIndex::Coverage kind;
+        QString text;
+    } rows[] = {
+        {FieldIndex::Coverage::Decoded, tr("Decoded fields (solid green)")},
+        {FieldIndex::Coverage::Faulty, tr("Decoded with faults or low sync confidence (dotted amber)")},
+        {FieldIndex::Coverage::NoSignal, tr("No valid fields found: no signal (hatched dark red)")},
+        {FieldIndex::Coverage::Unknown, tr("Not decoded yet (flat grey)")},
+    };
+    int row = 1;
+    for (const auto &r : rows) {
+        const qreal dpr = w->devicePixelRatioF();
+        QPixmap pm(QSize(36, kStripH) * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            paintCoverage(p, QRectF(0, 0, 36, kStripH), r.kind);
+            p.setPen(QColor(0, 0, 0, 120));
+            p.drawRect(QRectF(0, 0, 35, kStripH - 1));
+        }
+        auto *swatch = new QLabel;
+        swatch->setPixmap(pm);
+        g->addWidget(swatch, row, 0);
+        g->addWidget(new QLabel(r.text), row, 1);
+        ++row;
+    }
+    auto *more = new QLabel(tr("Blue band: in/out range · yellow pins: markers · red line: playhead\n"
+                               "Hover the timeline for the state and quality of the nearest field."));
+    more->setForegroundRole(QPalette::PlaceholderText);
+    g->addWidget(more, row, 0, 1, 2);
+    return w;
 }
 
 QString Timeline::formatTime(quint64 sample, double rfHz, bool withMs)
@@ -346,26 +420,12 @@ void Timeline::paintEvent(QPaintEvent *)
     }
 
     // Coverage strip
-    p.fillRect(0, stripY, w, kStripH, QColor(70, 70, 70));
+    paintCoverage(p, QRectF(0, stripY, w, kStripH), FieldIndex::Coverage::Unknown);
     if (m_index) {
         const auto spans = m_index->coverage(m_viewBegin, m_viewEnd);
         for (const auto &s : spans) {
             const double x0 = xForSample(s.begin), x1 = std::max(xForSample(s.end), x0 + 1);
-            QRectF r(x0, stripY, x1 - x0, kStripH);
-            switch (s.kind) {
-            case FieldIndex::Coverage::Decoded:
-                p.fillRect(r, QColor(60, 170, 90));
-                break;
-            case FieldIndex::Coverage::Faulty:
-                p.fillRect(r, QColor(230, 160, 40));
-                break;
-            case FieldIndex::Coverage::NoSignal:
-                p.fillRect(r, QBrush(QColor(200, 60, 60), Qt::BDiagPattern));
-                p.fillRect(r, QColor(200, 60, 60, 70));
-                break;
-            default:
-                break;
-            }
+            paintCoverage(p, QRectF(x0, stripY, x1 - x0, kStripH), s.kind);
         }
         // Quality graph (bPSNR)
         if (m_showQuality && graphH > 10) {
@@ -480,12 +540,14 @@ void Timeline::mouseMoveEvent(QMouseEvent *event)
         if (m_hasOut && m_in >= m_out)
             m_in = m_out > 0 ? m_out - 1 : 0;
         update();
+        emit inOutDragged();
         break;
     case Drag::Out:
         m_out = sampleForX(x);
         if (m_hasIn && m_out <= m_in)
             m_out = m_in + 1;
         update();
+        emit inOutDragged();
         break;
     case Drag::Pan: {
         const double span = double(m_viewEnd - m_viewBegin);
@@ -496,13 +558,59 @@ void Timeline::mouseMoveEvent(QMouseEvent *event)
         update();
         break;
     }
-    case Drag::None: {
-        QString tip = formatTime(sampleForX(x), m_rfHz);
-        tip += QStringLiteral("  (sample %1)").arg(sampleForX(x));
-        setToolTip(tip);
+    case Drag::None:
+        setToolTip(m_length ? hoverText(x, event->position().y()) : QString());
         break;
     }
+}
+
+QString Timeline::hoverText(double x, double y) const
+{
+    const quint64 at = sampleForX(x);
+    QString tip = tr("%1  (sample %2)").arg(formatTime(at, m_rfHz)).arg(at);
+    if (m_index) {
+        FieldIndex::Coverage kind = FieldIndex::Coverage::Unknown;
+        const auto spans = m_index->coverage(at, at + 1);
+        if (!spans.isEmpty())
+            kind = spans.first().kind;
+        switch (kind) {
+        case FieldIndex::Coverage::Decoded:
+            tip += QLatin1Char('\n') + tr("Decoded");
+            break;
+        case FieldIndex::Coverage::Faulty:
+            tip += QLatin1Char('\n') + tr("Decoded with faults or low sync confidence");
+            break;
+        case FieldIndex::Coverage::NoSignal:
+            tip += QLatin1Char('\n') + tr("No signal (no valid fields found)");
+            break;
+        default:
+            tip += QLatin1Char('\n') + tr("Not decoded yet");
+            break;
+        }
+        // The nearest indexed field, if it is close (a few fields away).
+        FieldSummary before, after, nearest;
+        const bool hasBefore = m_index->fieldBefore(at + 1, &before);
+        const bool hasAfter = m_index->fieldAtOrAfter(at, &after);
+        const bool found = hasBefore || hasAfter;
+        if (hasBefore && hasAfter)
+            nearest = (at - before.fileLoc) <= (after.fileLoc - at) ? before : after;
+        else if (found)
+            nearest = hasBefore ? before : after;
+        const double spf = std::max(1.0, m_index->rfSamplesPerField());
+        const quint64 dist = found ? (nearest.fileLoc > at ? nearest.fileLoc - at : at - nearest.fileLoc) : 0;
+        if (found && double(dist) <= 4 * spf) {
+            QStringList parts;
+            parts << tr("nearest field %1").arg(formatTime(nearest.fileLoc, m_rfHz));
+            if (!std::isnan(nearest.bPsnr) && nearest.bPsnr > 0)
+                parts << tr("bPSNR %1 dB").arg(nearest.bPsnr, 0, 'f', 1);
+            parts << tr("%n dropout(s)", nullptr, nearest.dropoutCount);
+            parts << tr("sync %1").arg(nearest.syncConf);
+            tip += QLatin1Char('\n') + parts.join(QStringLiteral(" · "));
+        }
     }
+    if (y >= kRulerH && y < kRulerH + kStripH)
+        tip += QLatin1Char('\n') + tr("Strip: green decoded · dotted amber faulty · hatched red no signal · grey not decoded");
+    return tip;
 }
 
 void Timeline::mouseReleaseEvent(QMouseEvent *)

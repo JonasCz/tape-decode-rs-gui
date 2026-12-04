@@ -48,8 +48,9 @@ for this capture exists with the same profile, restores it ([Projects](#projects
 
 The profile combo at the top of the Settings dock selects the tape format (system, speed, deck type). Choosing
 one rebuilds the decoder and re-seeks. The profile sets the video system (PAL, NTSC, PAL-M, SECAM, ...), which
-decides which chroma decoders and system-specific options apply. *Reset* returns every setting to the
-profile defaults.
+decides which chroma decoders and system-specific options apply. The `⋯` button beside it and the *Settings*
+menu hold the same commands: *Save current settings as user profile…*, *Delete this user profile…* and *Reset
+all settings to the profile defaults*.
 
 ## The settings panel
 
@@ -120,6 +121,14 @@ Toggles: *Aspect-ratio correction* (on), *Dropout overlay* (on; RF-detected drop
 **Line selection.** In the *Frame (woven)* picture, click (or click and drag) on the picture to pick a frame
 line. The *Line scope* tab opens and shows that line.
 
+**Full screen.** *View ▸ Full screen* (`F11`) shows only the picture; `Esc` or `F11` returns to the previous
+layout (docks and toolbars as they were). The keyboard shortcuts keep working in full screen.
+
+**Saving a frame.** *View ▸ Copy frame* (`Ctrl+C`, when no text field has the focus) copies the displayed
+frame to the clipboard, and *View ▸ Save frame as PNG…* (`Ctrl+Shift+F`) saves it. Both use the decoded frame
+at full resolution as laid out by the *Picture* and *Range* options (not the scaled view). The suggested file
+name is the capture name plus the timecode (`capture_00-01-02.120.png`); the folder is remembered.
+
 ### Scopes
 
 | Tab | Shows |
@@ -134,10 +143,19 @@ Only the visible scope tab is updated.
 
 ### Status and time display
 
-The transport bar shows the RF time of the current frame (`hh:mm:ss.mmm`) and its RF sample number, the frame
-number (relative to the in point when one is set, otherwise approximate), the sync confidence and the bPSNR of
-the first field. The status bar shows the capture, format, rate, profile and field size, and the read-ahead
-state (frames buffered, decode frames per second).
+The right of the transport bar is one fixed-width block: the RF time of the current frame (`hh:mm:ss.mmm`; its
+tooltip has the RF sample number), the frame number (relative to the in point when one is set, otherwise
+approximate), the sync confidence and the bPSNR of the first field. Click the time to open *Go to time or
+frame* (`Ctrl+G`). The status bar shows the capture, format, rate, profile and field size, and the read-ahead
+state (frames buffered, decode frames per second). Messages that name a file show its name; the full path is
+in the status bar's tooltip.
+
+Errors (decode errors, an audio file that cannot be opened, invalid decoder settings) appear in the status bar
+for a few seconds and stay behind a warning button at its right end: click it for the last error and its time,
+with the earlier ones under *Show Details*; *Clear* removes the button.
+
+The window title is `<project or capture> — <tape profile> — Tape Decode GUI` (a project saved under its own
+name shows that name; the auto-saved project shows the capture's file name).
 
 ## Timeline
 
@@ -151,10 +169,16 @@ and the coverage strip.
 | `Shift` + wheel | Pan |
 | Middle-drag, or `Shift` + left-drag | Pan |
 | Drag the in/out handle (ruler area) | Move the in or out point |
-| Hover | Time and sample number tooltip |
+| Hover | Time and sample number; the coverage there (decoded, faulty, no signal, not decoded yet) and the bPSNR, dropout count and sync confidence of the nearest decoded field |
+| Right-click | Go here, set in/out here, add or remove markers, zoom, go to in/out, export (with the same icons and keys as the toolbar and menus) |
 | *View > Timeline: zoom to fit* | Show the whole file |
 
 Click the audio waveform strip to seek to that position.
+
+Under the timeline (once a capture is open): set in / set out / clear in and out, the marker buttons, a `?`
+button that explains the timeline colours, and the in/out readout, e.g. `In 00:01:02.120 – Out 00:45:10.000 ·
+44:07.880 · 66,200 frames` (duration and frame count at the video frame rate; *start*/*end* when only one
+point is set; *No in/out set* otherwise). It follows the handles while they are dragged.
 
 **In/out points** are RF samples. Set them with `I` and `O` (at the start and end of the displayed frame) or by
 dragging the handles; `Alt+X` clears both. At export the in point snaps to the first first-field at or after
@@ -179,12 +203,15 @@ removes the marker nearest to the click. Markers are kept in the project.
 
 ### Coverage strip
 
-| Colour | Meaning |
+| Look | Meaning |
 |---|---|
-| Green | Fields decoded here |
-| Orange | Decoded, but faulty (decode faults reported, or sync confidence below 25) |
-| Red, hatched | No valid fields found (no signal) |
-| Grey | Not decoded yet |
+| Solid green | Fields decoded here |
+| Bright amber, dotted | Decoded, but faulty (decode faults reported, or sync confidence below 25) |
+| Dark red, hatched | No valid fields found (no signal) |
+| Flat dark grey | Not decoded yet |
+
+The four differ in brightness and texture as well as in colour. The `?` button under the timeline shows this
+legend.
 
 The strip fills in as parts of the file are decoded by seeking and playing; it is not a full-file scan. The
 index is saved in the project, so coverage is back when a capture is reopened. Below the strip the blue graph
@@ -202,11 +229,15 @@ before.
 
 | Button / key | Action |
 |---|---|
-| Play / stop (`Space`) | Starts playback in the mode chosen in the mode box |
-| Preview (`P`) | Buffers, then plays the given number of seconds (1 to 30, default 5) and stops |
+| Play / stop (`Space`) | Starts playback in the mode chosen in *If decoding lags* |
+| Play (`L`) / Stop (`K`) | Play forward / stop. Reverse play (`J`) is not supported. |
+| ▶ Preview button (`P`) | Buffers, then plays the number of seconds in the box beside it (1 to 30, default 5) and stops |
+| Loop in/out (`Ctrl+L`, loop button) | While on, Play jumps back to the in point (or the start) when it reaches the out point (or the end) and goes on. Remembered. |
+
+The *A/V offset* box nudges the monitored audio track; it is disabled while there is no audio track.
 
 Decoding may be slower than real time (roughly 0.4x for PAL VHS on four cores, faster on a desktop), so Play
-has three modes:
+has three modes (*If decoding lags*):
 
 | Mode | Behaviour |
 |---|---|
@@ -220,7 +251,7 @@ underrun. The status text shows `starting in ~x s (buffered/needed)`. Preview al
 behaviour regardless of the mode box. The status text shows `behind - audio muted` while playback is behind.
 Starting an export stops playback and pauses preview decoding.
 
-`Home` goes to the in point (or the start), `End` to the out point (or the end of the file).
+`Home` goes to the start of the capture and `End` to its end; `[` and `]` go to the in and out points.
 
 ## Sidecar audio
 
@@ -267,6 +298,9 @@ If the decoder produces no field for about 8 fields' worth of samples (no sync a
 blank tape, a dropout of seconds), the picture area shows *No valid fields found at hh:mm:ss.mmm in file -
 searching...* and then, once fields resume, *No valid fields found from X until Y*. The range is stored in the
 index and drawn red and hatched on the timeline. The preview does not hang: you can seek elsewhere at any time.
+While searching, the message also suggests checking the input format, sample rate and tape profile, with a
+*Reopen with other options…* link that opens the Open RF capture options for the same file (prefilled with the
+last used format, rate and profile).
 
 ![No signal](images/no-signal.jpg)
 
@@ -385,25 +419,51 @@ decoder defaults. Jobs embed the same project JSON.
 
 ## Keyboard shortcuts
 
+*Help ▸ Keyboard shortcuts* (`F1`, `Ctrl+/`) lists every shortcut from the menus (so it is always current),
+with a filter box, plus the mouse actions. The main ones:
+
 | Key | Action |
 |---|---|
-| `Ctrl+O` | Open RF capture |
-| `Ctrl+Shift+S` | Save project as |
-| `Ctrl+E` | Export |
+| `Ctrl+O` / `Ctrl+Shift+O` | Open RF capture / open project |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save project / save project as |
+| `Ctrl+W` | Close capture |
+| `Ctrl+E` / `Ctrl+Shift+E` | Export / Queue export |
+| `Ctrl+J` | Jobs |
 | `Ctrl+Q` | Quit |
 | `Space` | Play / stop |
+| `L` / `K` | Play / stop (`J`, reverse play, is not supported) |
 | `P` | Preview N seconds |
+| `Ctrl+L` | Loop in/out on or off |
 | `Left` / `Right` | Previous / next frame |
+| `Alt+Left` / `Alt+Right` | Back / forward 50 frames |
 | `Shift+Left` / `Shift+Right` | Back / forward 1 second |
-| `Home` / `End` | Go to in point or start / out point or end |
+| `Home` / `End` (`Ctrl+Left` / `Ctrl+Right`) | Go to start / end |
+| `[` / `]` (`Shift+I` / `Shift+O`) | Go to in / out point |
+| `Ctrl+G` | Go to time or frame (or click the timecode) |
 | `I` / `O` | Set in / out point |
-| `Alt+X` | Clear in/out |
-| `M` | Add marker |
-| `Shift+M` | Remove the marker nearest to the playhead |
-| `Ctrl+0` | Zoom picture to fit |
+| `Alt+I` / `Alt+O` / `Alt+X` | Clear in / out / both |
+| `M` / `Shift+M` | Add marker / remove the marker nearest to the playhead |
+| `Shift+Up` / `Shift+Down` | Previous / next marker |
+| `Ctrl+0` / `Ctrl+1` | Zoom picture to fit / 1:1 |
+| `Ctrl+C` | Copy frame (when no text field has the focus) |
+| `Ctrl+Shift+F` | Save frame as PNG |
+| `Ctrl+=` / `Ctrl+-` | Zoom timeline in / out |
+| `Shift+Z` / `Alt+Shift+Z` | Zoom timeline to fit / to in/out |
+| `F11` | Full screen (picture only); `Esc` or `F11` leaves |
+| `F1` | Keyboard shortcuts |
+
+| Mouse | Action |
+|---|---|
+| Click or drag (timeline) | Seek |
+| Wheel (timeline) | Zoom timeline around the pointer |
+| `Shift` + wheel, middle-drag, `Shift` + drag (timeline) | Pan timeline |
+| Drag an in/out handle (timeline ruler) | Move the in/out point |
+| Right-click (timeline) | Timeline menu |
+| Hover (timeline) | Time, coverage and nearest-field quality |
+| Click (audio strip) | Seek (or add a track when there is none) |
 | `Ctrl` + wheel (picture) | Zoom picture |
-| Wheel (timeline) | Zoom timeline |
-| `Shift` + wheel, middle-drag (timeline) | Pan timeline |
+| Click or drag (picture) | Show that line in the Line scope |
+| Click (timecode) | Go to time or frame |
 
 ## Scripted and headless mode
 

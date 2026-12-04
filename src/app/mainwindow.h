@@ -26,6 +26,7 @@ class QLabel;
 class QActionGroup;
 class QAction;
 class QToolBar;
+class QToolButton;
 class QMenu;
 class QDockWidget;
 class QTabWidget;
@@ -90,6 +91,7 @@ protected:
     void closeEvent(QCloseEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     void buildUi();
@@ -128,6 +130,19 @@ private:
     void showShortcuts();
     // Enable what needs an open capture.
     void updateSourceState();
+    // "<project or capture> — <profile> — Tape Decode GUI".
+    void updateWindowTitle();
+    QString profileDisplayName() const;
+    // A transient status message; `tip` (e.g. the full path) as its tooltip.
+    void showStatus(const QString &text, int ms, const QString &tip = QString());
+    // An error: a status message, and kept behind the status bar's warning button.
+    void reportError(const QString &message);
+    void showErrors();
+    // The in/out readout under the timeline and the loop range.
+    void updateInOut();
+    void setFullScreenMode(bool on);
+    void saveFrameDialog();
+    void copyFrame();
 
     PreviewEngine *m_engine = nullptr;
     AudioEngine *m_audio = nullptr;
@@ -162,7 +177,21 @@ private:
     QImage m_image;
     QToolBar *m_transport = nullptr;
     QToolBar *m_timelineBar = nullptr;
-    QLabel *m_timeLabel = nullptr;
+    QToolButton *m_timeLabel = nullptr; // the timecode; click: Go to
+    QLabel *m_offsetLabel = nullptr;
+    QLabel *m_inOutLabel = nullptr;
+    QToolButton *m_errorButton = nullptr;
+    QStringList m_errors;               // "hh:mm:ss  message", newest first
+    QAction *m_saveProfileAction = nullptr;
+    QAction *m_deleteProfileAction = nullptr;
+    QAction *m_resetSettingsAction = nullptr;
+    QAction *m_loopAction = nullptr;
+    QAction *m_fullScreenAction = nullptr;
+    QAction *m_exitFullScreenAction = nullptr;
+    QList<QAction *> m_frameActions;    // disabled without a decoded frame
+    QByteArray m_preFullScreenState;
+    QRect m_preFullScreenRect;
+    bool m_preFullScreenMaximized = false;
     QLabel *m_frameLabel = nullptr;
     QLabel *m_infoLabel = nullptr;
     QLabel *m_bufferLabel = nullptr;
@@ -179,5 +208,4 @@ private:
     QMenu *m_recentMenu = nullptr;
     QList<QAction *> m_sourceActions;  // disabled without a capture
     QList<QWidget *> m_sourceWidgets;
-    QLabel *m_timelineHint = nullptr;
 };

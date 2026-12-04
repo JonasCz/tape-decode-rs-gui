@@ -65,6 +65,7 @@ void PlaybackController::previewSeconds(double n)
 void PlaybackController::stop()
 {
     m_timer.stop();
+    m_wrapping = false;
     if (m_audio)
         m_audio->stop();
     m_audioOn = false;
@@ -106,8 +107,42 @@ void PlaybackController::startPlaying()
     setState(State::Playing);
 }
 
+void PlaybackController::wrap()
+{
+    auto cur = m_engine->currentFrame();
+    if (m_audio)
+        m_audio->stop();
+    m_audioOn = false;
+    if (m_behind) {
+        m_behind = false;
+        emit behindChanged(false);
+    }
+    m_wrapping = true;
+    m_wrapFrom = cur ? cur->begin : 0;
+    m_engine->seek(m_loopBegin);
+    setState(State::Buffering);
+    emit looped(m_loopBegin);
+}
+
 void PlaybackController::tick()
 {
+    if (m_wrapping) {
+        // Wait for the frame at the loop start, then play on from there.
+        auto cur = m_engine->currentFrame();
+        emit bufferingProgress(-1, 0, 1);
+        if (!cur || cur->begin == m_wrapFrom)
+            return;
+        if (m_loopEnd && cur->begin >= m_loopEnd) {
+            stop(); // nothing decodable inside the loop range
+            return;
+        }
+        m_wrapping = false;
+        if (m_mode == Mode::BufferThenPlay)
+            m_needed = preRollFrames(4, m_fps, m_engine->framesPerSecond());
+        else
+            startPlaying();
+        return;
+    }
     if (m_state == State::Buffering) {
         const int ahead = m_engine->framesBufferedAhead();
         const double r = m_engine->framesPerSecond();
@@ -141,6 +176,10 @@ void PlaybackController::tick()
             m_rfAudioPos = rfNow + ahead;
         }
         auto cur = m_engine->currentFrame();
+        if (loopActive() && m_loopEnd && rfNow >= m_loopEnd) {
+            wrap();
+            return;
+        }
         while (cur && cur->end <= rfNow && m_engine->advanceIfReady())
             cur = m_engine->currentFrame();
         m_previewShown += dueFrames - m_framesShown;
@@ -153,12 +192,20 @@ void PlaybackController::tick()
         if (behind) // too far behind: jump decoding to the clock
             m_engine->seek(rfNow);
         if (m_engine->atEnd() && m_engine->framesBufferedAhead() == 0)
-            stop();
+            loopActive() ? wrap() : stop();
         return;
     }
 
     if (m_framesShown >= dueFrames)
         return; // not yet time for the next frame
+    if (loopActive() && m_loopEnd) {
+        // The frame ending at (or past) the out point was the last one in the loop.
+        auto cur = m_engine->currentFrame();
+        if (cur && cur->end >= m_loopEnd) {
+            wrap();
+            return;
+        }
+    }
     if (m_engine->advanceIfReady()) {
         ++m_framesShown;
         ++m_previewShown;
@@ -177,7 +224,7 @@ void PlaybackController::tick()
     }
     // Next frame not decoded yet.
     if (m_engine->atEnd() && m_engine->framesBufferedAhead() == 0) {
-        stop();
+        loopActive() ? wrap() : stop();
         return;
     }
     if (m_mode == Mode::BufferThenPlay) {
