@@ -8,7 +8,7 @@ against the pinned submodule by `scripts/upstream-diff.sh`.
 
 Keep this file current with every change that adds, removes or alters a
 divergence. Sections are appended to by component (tape-decode-rs, tbc-tools);
-keep the headings.
+keep the headings. vhs-decode (hifi-decode) is §7.
 
 ## 1. Pinned revisions
 
@@ -16,6 +16,7 @@ keep the headings.
 |---|---|---|---|
 | tape-decode-rs | `third_party/tape-decode-rs` | `a2206f011e35135526e9cb42c01570e5eb7ed42c` ("profiles: build the VHS family from system and speed bases") | Library crate `tape-decode` used unmodified as a path dependency of `rust/tdgui-core`. |
 | tbc-tools | `third_party/tbc-tools` | `e57936d6615164864c6bd1560e86dce081b28b6b` | Built from our own CMake lists (D4). |
+| vhs-decode | `third_party/vhs-decode` | `a80106300e175387124634e21e833aa4e57c0738` (nightly-2026-11-17) | Reference only (`update = none`, not built or checked out by default): hifi-decode, ported to Rust in `rust/tdgui-hifi` (§7). |
 
 `rust/tdgui-core/Cargo.lock` mirrors the dependency versions of
 `third_party/tape-decode-rs/Cargo.lock` (realfft, rustfft, sci-rs, symphonia…),
@@ -364,3 +365,161 @@ ctest --test-dir build -R stages_
    upstream changed its ffmpeg commands: port the change into
    `src/export/ffmpegargs.cpp` and replace the stored `kOracle` lines in
    `tests/export/tst_ffmpegargs.cpp` with the new `--dry-run` output.
+
+## 7. vhs-decode (hifi-decode)
+
+The HiFi (AFM) audio decoder of plan §4.9 / L1 is a Rust port of hifi-decode
+(`vhsdecode/hifi/`, Python with numba/scipy/soxr; GPL-3) in the crate
+`rust/tdgui-hifi`, exposed by tdgui-core as `td_hifi_*` (§7.3).
+
+### 7.1 Pinned revision
+
+`third_party/vhs-decode` at `a80106300e175387124634e21e833aa4e57c0738`
+(github.com/oyvindln/vhs-decode, the canonical repository). It is a
+**reference-only** submodule: `.gitmodules` sets `update = none` and
+`shallow = true`, so `git submodule update --init --recursive` and CI do not
+fetch it (or its large test-data submodules); `scripts/upstream-diff.sh`
+fetches the pinned commit on first use. Nothing is built from it.
+
+### 7.2 Ported files
+
+All are Python → Rust re-expressions, listed as `derived` in
+`docs/upstream-files.txt`, with provenance headers; the module docs carry the
+`LOCAL:` notes.
+
+| Local file (`rust/tdgui-hifi/src/`) | Upstream (`vhsdecode/hifi/`) | What |
+|---|---|---|
+| `params.rs` | `constants.py`, `HiFiDecode.py` (`AFEParams*`, `get_standard`), `main.py` (option defaults) | Options (JSON instead of argparse), standards, defaults |
+| `frontend.rs` | `HiFiDecode.py` (`block_decode`, `demod_process_audio`, `head_switch_resample`, `cancelDC_trim`, `AFEFilterable`) | Per-block front end (D9, D11) |
+| `demod.rs` | `HiFiDecode.py` (`FMDiscriminator.demod_quadrature`) | FM discriminator (D9) |
+| `doc.rs` | `HiFiDecode.py` (`_detect_dropouts` … `dropout_compensate`) | Dropout compensation (D10) |
+| `headswitch.rs` | `HiFiDecode.py` (`headswitch_*`, `smooth`, `merge_boundaries`) | Head-switch interpolation (D10) |
+| `post.rs` | `HiFiDecode.py` (`DCBlocker`, `build_shelf_filter`, `Deemphasis`, `Expander`, `mix_for_mode_stereo`), `PostProcessor.py` (workers) | DC blocker, de-emphasis, expander, mixing, gain |
+
+Not from vhs-decode: `design.rs`, `iir.rs`, `peaks.rs` re-implement the
+`scipy.signal` functions hifi-decode calls (`cheby2`, `zpk2sos`, `bilinear`,
+`sosfiltfilt` — vhs-decode's `sosfiltfilt_rust` is the same algorithm —
+and `find_peaks`); their unit tests hold values generated with scipy 1.18
+(generators in the test modules' docs). `fir.rs` (FIR design, resampler) and
+`stream.rs` (random access) are new.
+
+### 7.3 API surface
+
+None at build time. The C ABI added on our side: `td_hifi_open`,
+`td_hifi_defaults_json`, `td_hifi_sample_rate/channels/frames`,
+`td_hifi_read` (blocking), `td_hifi_try_read`, `td_hifi_is_ready`,
+`td_hifi_prefetch`, `td_hifi_peaks` (overview), `td_hifi_info_json`,
+`td_hifi_free` (`rust/tdgui-core/include/tdgui_core.h`).
+
+### 7.4 Divergences
+
+#### D9 — band-pass, demodulator and resamplers re-implemented (vhs-decode, derived)
+
+- **Band-pass.** Upstream filters the RF per carrier with a Chebyshev II
+  (order 22, 220 dB, stopband edges `carrier ± 2·(deviation + 35.753 kHz)`)
+  applied with `sosfiltfilt`, i.e. |H|² at zero phase, at the full input rate.
+  Here the same Chebyshev II is designed (scipy-equivalent, at the input rate)
+  and its |H|² is the target of a complex linear-phase FIR (frequency
+  sampling, Kaiser window, 160 µs long) that passes positive frequencies only
+  and decimates to ~1 MHz; inputs above ~5 MHz are first decimated by a real
+  low-pass (≥ 2·(carrier + width) + 0.5 MHz). Same passband shape (including
+  its asymmetry around each carrier), ~10× cheaper.
+- **Demodulator.** Upstream's quadrature demodulator multiplies the real
+  band-passed RF by a cos/−sin oscillator without low-pass filtering and takes
+  the angle of `z[n]·conj(z[n−1])`; the −2·fc image therefore stays in the
+  product. Here `z` is already the analytic signal, so the product is only
+  rotated by the carrier's phase step; the output scaling (`rate / (2π ·
+  deviation)`, 0 at the carrier) is upstream's. On the sample capture (5 MSps)
+  the image corrupts upstream's R channel (1.8 MHz carrier) badly: its R has
+  0.17–0.44 coherence with the linear track's R, ours 0.83–0.88 (L: 0.83 for
+  both). Upstream's dropout detection then flags R as a dropout and copies L
+  into it, so upstream's default output is mono on this tape; ours keeps the
+  stereo. The image also biases upstream's carrier estimate (it reports
+  −54 / +43 kHz "uncalibrated"; we measure +4.0 / +1.3 kHz).
+- **Resampling.** soxr (VHQ) is replaced by a Kaiser-windowed sinc on absolute
+  grids (demodulator rate → 192 kHz: passband 85 %, 120 dB; 192 kHz → output
+  rate: 90 %, 120 dB).
+
+#### D10 — dropout and head-switch details (vhs-decode, derived)
+
+- Dropout detection windows (128 samples at 192 kHz) are aligned to the
+  absolute 192 kHz grid instead of the start of each block, and only the FFT
+  bins upstream keeps (40–96 kHz) are computed (direct DFT).
+- Head-switch interpolation: Python slice semantics with negative indices at
+  block edges are clamped; with the margins of D11 such cases never reach the
+  output. `find_peaks` breaks height ties with a stable sort (scipy: unstable).
+
+#### D11 — random access (vhs-decode, new structure)
+
+Upstream decodes a file front to back in 0.5 s blocks with overlaps and a
+stateful post-processor. `stream.rs` makes it seekable:
+
+- Fixed 0.5 s block grid anchored at RF sample 0. Each block's front end is
+  computed from real RF context on both sides (4096 samples at 192 kHz)
+  instead of upstream's copied/trimmed overlaps; the carrier bias subtracted
+  (`cancelDC_trim`) is the mean over the block itself.
+- **Time alignment.** Output frame n is RF time n / output rate (checked by a
+  synthetic test to the sample's phase). Upstream's output lags the RF by
+  ~132 frames at 48 kHz (~2.75 ms, from its block padding/trimming).
+- Post-processing (DC blocker, de-emphasis, expander) of block b restarts
+  from a fresh state at block b − 1 (upstream primes with block 0, as we do
+  at the start). Output therefore depends only on the position, never on the
+  read history, so preview and export are identical. Against a continuous
+  upstream-style run on the sample the difference is −85 to −105 dB
+  (worst block −66.7 dB) relative to the signal (`examples/warmup.rs`).
+- Caches (64 front-end and 64 output blocks), parallel decoding (blocks, and
+  the two carriers), background read-ahead/prefetch, and a min/max overview
+  kept for every decoded block (`td_hifi_peaks`) for the waveform strip.
+
+#### D12 — not ported (vhs-decode)
+
+`--demod hilbert`, `--bias_guess`, `--auto_fine_tune` (all off by default),
+spectral noise reduction (`--NR_spectral_amount`, default 0), `--normalize`
+(peak normalisation needs the whole file), `--preview` quality settings,
+`--resampler_quality`, GNU Radio output, the 1.5 ms mute at the start of the
+first block, and the UI. Dual-mono modes give two channels of one stream
+instead of two files. Input formats and the MISRC FLAC convention are the
+app's (D1), not hifi-decode's readers. Video8/Hi8 (`tape_format: "8mm"`) is
+ported but untested (no sample).
+
+### 7.5 Quality against hifi-decode (sample capture)
+
+Measured on `hifi_rf_8-bit_5msps.flac` (75 s, PAL VHS) against hifi-decode at
+the pinned commit (`hifi-decode --pal -f 5 --threads 4`, input converted to
+raw `.s8` because libsndfile stops at the MISRC header count; output switched
+to float WAV), 48 kHz, after removing upstream's 132-frame lag:
+
+| Configuration | L level | L response 50 Hz–20 kHz | L residual SNR | L/R lag |
+|---|---|---|---|---|
+| default (expander, de-emphasis, head-switch, DOC) | 0.00 dB | within ±0.05 dB | 34.9 dB | 132 frames |
+| expander off | 0.00 dB | within ±0.02 dB | 36.7 dB | 132 frames |
+| raw (expander, de-emphasis, head-switch, DOC off) | 0.00 dB | within ±0.09 dB | 30.3 dB | 132 frames |
+
+The R channel does not compare (D9): upstream's R is image-corrupted, ours
+matches the linear track as well as L does. The capture's linear audio
+(`baseband_stereo_ch1_ch2.wav`) started ~160 ms before the RF (it is 0.2 s
+longer), so it serves as a content reference, not as an absolute A/V
+reference; absolute timing is verified with synthetic FM signals instead.
+
+Speed (one core of the 4-vCPU build container): 4.8× real time built for
+the native CPU, 4.4× for generic x86-64 (the AVX2/FMA kernels are chosen at
+run time); other architectures use portable, auto-vectorised kernels.
+hifi-decode needs 4 processes for 2.3× (33 s for 75 s). A cold seek returns its first field in ~100 ms on
+4 cores.
+
+`tests/audio/tst_hifiquality.cpp` (ctest `hifi_quality`) re-checks the lag,
+L level/response/SNR and the R-channel finding on 10 s of the sample; it
+needs `hifi_ref_default.wav` (the default-configuration output above) in
+`$TDGUI_SAMPLE_DIR`.
+
+### 7.6 Bump steps (vhs-decode)
+
+1. `git -C third_party/vhs-decode fetch --depth 1 origin <rev> && git -C third_party/vhs-decode checkout <rev>`
+   (or `scripts/upstream-diff.sh` once to fetch the pinned one first).
+2. `scripts/upstream-diff.sh --upstream-changes tdgui-hifi`: port relevant
+   changes of `HiFiDecode.py`, `PostProcessor.py`, `constants.py`, `main.py`
+   (new options → `params.rs` and the options box of the Audio tracks dialog).
+3. Update the commit in the six provenance headers, §1 and §7.1;
+   `scripts/upstream-diff.sh --check` must pass.
+4. Regenerate `hifi_ref_default.wav` with the new hifi-decode and run
+   `hifi_quality` and the `hifi_rust` tests; update §7.5.

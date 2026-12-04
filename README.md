@@ -2,7 +2,7 @@
 
 A Qt 6 desktop application for analog-tape **RF captures** (VHS, Betamax, Video8, U-matic and the other
 formats supported by [tape-decode-rs](https://github.com/namazso/tape-decode-rs)). It opens a capture directly,
-shows it decoded and seekable, plays a same-clock sidecar audio file in sync, and exports an in/out range to a
+shows it decoded and seekable, plays a same-clock sidecar audio file or HiFi RF capture in sync, and exports an in/out range to a
 video file through ffmpeg in a single in-process streaming pipeline. No intermediate `.tbc` file is written.
 
 ![Main window](docs/images/main-window.jpg)
@@ -31,6 +31,10 @@ video file through ffmpeg in a single in-process streaming pipeline. No intermed
   "Preview N seconds" with adaptive pre-roll. Audio mutes while video is behind.
 - **Sidecar audio**: one or more same-clock audio files (WAV/FLAC/W64/AIFF/RF64) aligned per field, an A/V
   offset nudge, a waveform strip and level meters. Exported audio is trimmed to exactly the exported frames.
+- **HiFi audio decoded on the fly** from a same-clock HiFi RF capture (VHS PAL/NTSC, Video8): a Rust port of
+  vhs-decode's hifi-decode with random access (FM demodulation, de-emphasis, noise-reduction expander, dropout
+  and head-switch handling). A HiFi RF file is an audio track like a sidecar file: playback, waveform, export,
+  projects and jobs.
 - **Export** of the in/out range using the tbc-video-export profiles (FFV1, ProRes, v210/v410, JPEG 2000,
   D10, H.264, H.265, AV1 and their variants), with dropout correction, hardware-encoder variants, chapters from
   markers, metadata, optional checksum and optional side outputs (TBC + metadata).
@@ -98,6 +102,9 @@ Scrub the timeline, set in/out with `I`/`O`, then *File > Export* (`Ctrl+E`). Th
   modelled on `tbc-analyse`.
 - Audio alignment follows AutoAudioAlign (vendored in tbc-tools): audio sample 0 and RF sample 0 are the same
   instant, so each decoded field's `fileLoc` gives its audio span directly.
+- HiFi audio is decoded by `rust/tdgui-hifi`, a port of hifi-decode from
+  [oyvindln/vhs-decode](https://github.com/oyvindln/vhs-decode) restructured for seeking; it is compared with
+  hifi-decode on the sample capture (docs/UPSTREAM.md §7).
 - Every divergence from the upstream projects, the pinned revisions and the bump procedure are in
   [docs/UPSTREAM.md](docs/UPSTREAM.md). The design is in [docs/PLAN.md](docs/PLAN.md).
 
@@ -110,7 +117,8 @@ ctest --test-dir build/linux-x86_64/cmake --output-on-failure   # scripts/build.
 On Linux the GUI tests need a display; `scripts/build.sh` uses `xvfb-run` when none is set, and the tests set
 `QT_QPA_PLATFORM=offscreen`. Tests that need a real capture are skipped (exit code 77) unless
 `TDGUI_SAMPLE_DIR` points at a directory holding the sample slice (`slice_10s_3s.s16`, plus
-`baseband_stereo_ch1_ch2.wav` for the export test). The golden tests compare the in-process pipeline with the
+`baseband_stereo_ch1_ch2.wav` for the export test; `hifi_rf_8-bit_5msps.flac` for the HiFi export test and,
+with a hifi-decode output `hifi_ref_default.wav`, the HiFi quality test). The golden tests compare the in-process pipeline with the
 upstream tools run as separate programs: the stage tests (chroma decoding, dropout correction) and the export
 test (needs the tape-decode CLI, `TDGUI_TAPE_DECODE`, plus python3 and ffmpeg). Sample captures are never
 committed.
@@ -128,7 +136,6 @@ See [docs/building.md](docs/building.md#headless-gui-checks) and [docs/usage.md]
 
 Version 0.1 is a development build. Known limitations:
 
-- No on-the-fly HiFi decode yet. HiFi audio has to be decoded separately and added as a sidecar file.
 - The preview can be slower than real time (roughly 0.4x on a 4-core machine for PAL VHS); see the playback
   modes in the user guide.
 - The neural-network chroma decoders of tbc-tools are not available (no ONNX runtime).

@@ -639,6 +639,18 @@ architecturally just another audio source:
 keyed by RF-sample spans, so `HiFiStage` plugs in later without touching the
 alignment, playback, waveform or export code.
 
+**Implemented (option 1).** The crate `rust/tdgui-hifi` ports hifi-decode
+(FM demodulation of both carriers, PAL/NTSC and 8mm carriers, de-emphasis,
+expander noise reduction, dropout compensation, head-switch interpolation,
+stereo modes, gain) and makes it seekable: a fixed 0.5 s block grid from RF
+sample 0, independent front-end blocks, post-processing restarted one block
+earlier (warm-up), caches, parallel decoding and prefetch. tdgui-core exposes
+it as `td_hifi_*`; `HiFiSource : AudioSource` wraps it in the app. Output
+frame n is HiFi RF time n / 48 kHz, so the AlignMap treats it like a sidecar
+that starts at RF sample 0 (the HiFi capture's own rate replaces
+`fileLoc × hifi_rate / video_rf_rate`). Divergences D9–D12 and the measured
+quality are in docs/UPSTREAM.md §7; implementation notes in §12.
+
 ### 4.10 Project file
 
 A `.tdproj` JSON holds:
@@ -752,6 +764,9 @@ expected to grow.
 - **D4 (tbc-tools, build):** our own CMake lists for `library`,
   `tbc-chroma-decoder` (decoder classes only) and the dropout code, instead of
   tbc-tools' top-level CMake.
+- **D9–D12 (vhs-decode, derived):** the hifi-decode port (band-pass as a
+  complex FIR, image-free demodulator, sinc resamplers; dropout/head-switch
+  details; random-access structure and time alignment; options not ported).
 
 ## 10. Decisions
 
@@ -768,7 +783,7 @@ expected to grow.
 | Export audio | Trimmed to exactly the exported frames (R12) |
 | ffmpeg | Bundled binary or system ffmpeg, run as a subprocess |
 | VBI / VITC / CC | Not needed for now |
-| HiFi on the fly | Later. `AudioSource` interface prepared in v1. |
+| HiFi on the fly | Later. `AudioSource` interface prepared in v1. Implemented after v0.1 as a Rust port of hifi-decode (§4.9, §12). |
 | Audio waveform | Simple version in v1 |
 | MISRC capture log | Not read |
 | MISRC FLAC header | Expected convention. Scale by the rate ratio and assume correct files. |
@@ -890,3 +905,31 @@ Recorded during implementation; upstream divergences themselves are in
   and passes `--selftest`); the tree builds against Qt 6.2.4 (the 22.04
   baseline). macOS and Windows scripts and both workflows are lint-checked but
   have not run.
+
+### HiFi decode (L1, after v0.1)
+
+- **Crate split.** The DSP is its own crate (`rust/tdgui-hifi`, no FFI, no
+  tape-decode dependency) so its tests run standalone (ctest `hifi_rust`);
+  tdgui-core adapts its RF readers to it (`hifi.rs`) and owns the C ABI.
+- **Reference.** vhs-decode is pinned as a reference-only submodule
+  (`update = none`); hifi-decode itself was run in a scratch venv for the
+  comparisons (docs/UPSTREAM.md §7.5).
+- **Finding.** On the sample, hifi-decode's quadrature demodulator corrupts
+  the R channel (the 2·fc image at 5 MSps) and its dropout compensation then
+  copies L into R. The port computes the analytic signal instead, which keeps
+  the tape's stereo; the linear audio track confirms ours (D9).
+- **A/V offset.** Ours is aligned to RF time by construction (synthetic
+  tests); hifi-decode's output lags by 132 frames at 48 kHz. The sample's
+  linear audio WAV starts ~160 ms before the RF, so it cannot serve as an
+  absolute sync reference.
+- **Non-blocking UI.** Playback and the waveform strip never wait for HiFi
+  decoding (`try_read`; undecoded audio plays as silence, as when video is
+  behind); seeks prefetch ~2 s; export reads blocking. The waveform strip
+  draws zoomed-out spans from a per-block min/max overview that is never
+  evicted, so a window wider than the caches converges; overview decoding
+  runs at low priority behind playback.
+- **Warm-up.** One block (0.5 s) of post-processing warm-up keeps a seeked
+  block within −66 dB (typically −90 dB) of a continuous decode; cold seek
+  ≈ 0.1 s to the first field on 4 cores.
+- **Standard.** A HiFi track follows the video system (525 lines → NTSC)
+  unless its options set one; changing the profile reopens such tracks.
