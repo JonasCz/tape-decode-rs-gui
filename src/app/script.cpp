@@ -1,5 +1,6 @@
 #include "app/script.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFileInfo>

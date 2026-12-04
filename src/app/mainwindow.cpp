@@ -239,7 +239,8 @@ void MainWindow::buildMenus()
         m_wave->update();
     });
     file->addSeparator();
-    file->addAction(tr("&Quit"), QKeySequence::Quit, qApp, &QApplication::closeAllWindows);
+    QAction *quit = file->addAction(tr("&Quit"), qApp, &QApplication::closeAllWindows);
+    quit->setShortcut(QKeySequence::Quit);
 
     auto *style = QApplication::style();
     auto addT = [this](QAction *a) { m_transport->addAction(a); return a; };

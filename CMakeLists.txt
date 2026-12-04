@@ -15,7 +15,10 @@ option(TDGUI_BUILD_TESTS "Build unit and golden tests" ON)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Multimedia Concurrent Svg)
-qt_standard_project_setup()
+# qt_standard_project_setup() needs Qt 6.3; Ubuntu 22.04 (the .deb baseline) has 6.2.
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+include(GNUInstallDirs)
 
 # --- Rust core (tdgui-core) via Corrosion -----------------------------------
 include(TdguiRust)
