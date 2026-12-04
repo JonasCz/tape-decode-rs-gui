@@ -1,6 +1,6 @@
 # tape-decode-rs-gui — Design & Implementation Plan
 
-Status: draft for review. No code yet.
+Status: **approved for implementation** (decisions recorded in §10). Revision 2.
 
 A cross-platform Qt 6 desktop application that opens an analog-tape **RF
 capture** directly, previews it decoded (seekable, frame-accurate), plays a
@@ -34,9 +34,11 @@ The result is GPL-3.0-or-later.
 | R8 | Export the in/out region to video, in-process, streaming, with dropout correction | Dropout corrector pluggable |
 | R9 | Playback may be slower than real time; audio mutes when behind; "preview N seconds" | Adaptive pre-roll |
 | R10 | Handle "no valid fields here" gracefully | e.g. no sync at start of capture |
-| R11 | Easy to keep up with upstream tape-decode-rs | Minimal or no fork |
+| R11 | Easy to keep up with upstream tape-decode-rs | Minimal or no fork. **No upstreaming for now**: every divergence is documented (§9). |
+| R12 | Export range trims **audio and video identically** | No "short video with the whole input audio" |
+| R13 | GitHub Actions build + packaging for all three platforms | Windows NSIS `.exe`, macOS `.pkg`, Ubuntu `.deb`; dependencies bundled (§11) |
 | L1 | Later: on-the-fly HiFi decode from HiFi RF | Keep the architecture open for it |
-| L2 | Later: audio waveform panel | |
+| R14 | Simple audio waveform panel in v1 | Richer audio views later |
 
 Explicitly **not** required: real-time full-quality playback; bit-exact match
 between preview and export.
@@ -91,20 +93,27 @@ Conclusions:
 - Real-time playback on a typical 8–16-core desktop is borderline. Design for
   "slower than real time" with adaptive pre-roll (R9).
 
-### 2.3 Interop bug: MISRC FLAC headers
+### 2.3 MISRC FLAC headers (convention, not a bug)
 
-MISRC writes the FLAC `STREAMINFO` with the sample rate **and the total
-sample count both divided by 1000**: sample rate 40000 ("kHz"), total
-3,009,413 instead of ≈3.009 × 10⁹. The SEEKTABLE uses real sample numbers.
+MISRC uses FLAC as a general-purpose waveform compressor. FLAC cannot store
+RF-rate sample rates, so MISRC writes `STREAMINFO` with the sample rate **and**
+the total sample count both divided by 1000: rate 40000, total 3,009,413.
+The header is self-consistent: its duration, 3,009,413 / 40000 = 75.2 s, is
+the true duration. The SEEKTABLE carries real sample numbers.
 
-tape-decode trusts the STREAMINFO total, so **any seek past sample
-3,009,413 reports end-of-input**:
+tape-decode itself takes `STREAMINFO.total_samples` literally as the RF
+sample count, so `--offset` past sample 3,009,413 yields 0 fields on such
+files (measured).
 
-- `flac.rs:178` returns EOF early.
-- symphonia also stops at the stated frame count.
+**Handling (minimal, by decision):**
 
-`--offset` on this file produces 0 fields. This must be fixed for R2 and R7,
-ideally upstream (§9, U1).
+- Assume input files are correct and their header duration matches.
+- Our reader computes `rf_samples = header_total × (rf_rate / header_rate)`.
+  That is a no-op for an ordinary FLAC whose header rate equals the RF rate.
+- It does not stop at the header frame count when reading.
+- No further heuristics.
+
+This lives in our copy of the reader (§9, D1).
 
 ### 2.4 tbc-tools pieces we can reuse
 
@@ -200,31 +209,50 @@ tape-decode-rs-gui/
 
 ### 3.2 Keeping up with upstream (R11)
 
-- **tape-decode-rs:** depend on the unmodified `tape-decode` **library** crate
-  by pinned git revision. Everything CLI-only that we need lives in
-  `tdgui-core`. This is only a few hundred lines: reader, flac, profiles,
-  request building.
-  - To avoid drift, upstream a small refactor (U2): move `reader.rs`,
-    `flac.rs`, `profiles/` and request building into a `tape-decode-io`
-    library crate inside upstream's workspace. Until that lands, keep a
-    clearly marked copy, plus a CI job that diffs it against upstream on each
-    bump.
-  - Upgrading then means bumping the rev, running the golden tests (§7) and
-    fixing any `DecodeRequest` field changes. That struct is
-    `deny_unknown_fields`/plain, so the compiler flags every change.
-  - The settings panel is generated from a schema (§4.7), so a new upstream
-    option is one schema entry.
-- **tbc-tools:** use it as a submodule and compile only `src/library`,
-  `src/tbc-chroma-decoder` (as a library) and the extracted dropout code.
-  - Its top-level CMake adds every tool unconditionally
-    (`CMakeLists.txt:369-383`). Either upstream a `TBC_TOOLS_LIBS_ONLY` option
-    (U3), or list the needed sources in our own CMake.
-  - The few changes we need are kept as small patches:
-    - `TbcMetaData::appendField`
-    - de-QThread the dropout corrector
-    - allow `SourceField` construction without `SourceVideo`
+**Decision:** we do not upstream changes for now. Instead, divergences are
+minimised, isolated and documented, so that bumping either upstream is a
+mechanical task.
 
-  These are all upstreamable.
+- **Pinned submodules, never edited in place.**
+  - `third_party/tape-decode-rs` is consumed as the unmodified `tape-decode`
+    library crate (path dependency into the submodule).
+  - `third_party/tbc-tools` is compiled from our own CMake source lists.
+  - A bump is `git -C third_party/<x> checkout <rev>`, then the update
+    procedure in `docs/UPSTREAM.md`.
+- **Copied code is quarantined.** CLI-only pieces of tape-decode-rs we need
+  (`reader.rs`, `flac.rs`, `profiles/` + its JSON, the request-building part
+  of `cli.rs`, `metadata.rs`, the MT stitcher in `decode.rs`) are copied into
+  `rust/tdgui-core/src/upstream/`.
+  - Each file starts with a provenance header: upstream path, upstream
+    commit, list of local changes.
+  - Local changes are kept to the minimum and marked `// LOCAL:`.
+  - `scripts/upstream-diff.sh` diffs every copied file against the pinned
+    submodule, so a bump shows exactly what changed upstream and what we
+    changed.
+  - The profile JSON files are read straight from the submodule at build
+    time (`include_str!`), not copied.
+- **tbc-tools: adapt, don't patch.** Where possible we subclass or wrap:
+  - build `SourceField`s ourselves
+  - keep our own metadata store that fills `TbcMetaData::Field`/
+    `VideoParameters` values
+
+  Where a source change is unavoidable (e.g. making
+  `DropOutCorrect::correctField` callable without its QThread/`CorrectorPool`),
+  the changed file is copied to `src/thirdparty_patched/tbc-tools/` with the
+  same provenance header and `// LOCAL:` markers. It is listed in
+  `docs/UPSTREAM.md`, and `scripts/upstream-diff.sh` covers it too.
+- **`docs/UPSTREAM.md`** is the divergence log. It is kept current with every
+  change and holds:
+  - pinned revisions
+  - every copied or patched file and why
+  - API surfaces we depend on (`Decoder::new/decode`, `WriteableField`,
+    `DecodeRequest`, `DecoderSpec`, chroma `Decoder`/`DecoderThread`,
+    `SourceField`, `ComponentFrame`, `TbcMetaData`)
+  - a step-by-step bump procedure, with the golden tests (§7) as the
+    acceptance gate
+- `DecodeRequest` and profile changes upstream surface as compile errors in
+  the request builder. The settings panel is generated from a schema (§4.7),
+  so a new upstream option is one schema entry.
 
 ### 3.3 Rust ↔ C++ boundary
 
@@ -266,15 +294,13 @@ CLI flags. That keeps the ABI stable when upstream adds options.
 - **Auto-detect from the file name:** MISRC/cxadc conventions
   (`_40msps`, `12-bit`, `.u8`, `.s16`…). The user can override.
 - **FLAC:**
-  - If `STREAMINFO.sample_rate × 1000` matches a plausible RF rate, or the
-    SEEKTABLE points exceed `total_samples`, treat the header as kHz-scaled.
-    The real length then comes from the last seek point plus scanning the
-    final frames, and the real rate from the user/profile.
-  - Never trust `total_samples` for EOF; read until the decoder reports the
-    end. This fix belongs upstream (U1).
+  - The RF rate comes from the user/profile.
+  - The RF sample count is `header_total × rf_rate / header_rate` (§2.3).
+    That is identity for ordinary FLACs and ×1000 for MISRC.
+  - Files are assumed correct; no further heuristics (D1).
 - **Length:**
   - Raw formats: file size / sample width.
-  - FLAC: corrected header, or the last seek point.
+  - FLAC: scaled header total.
   - Used to size the timeline (R7).
 - **Seeking:** sample-accurate. FLAC seeks via the seek table, then decodes
   forward up to one block (≤ 4096 samples).
@@ -396,8 +422,14 @@ Each consumes `(ComponentFrame, raw 4fsc fields, VideoParameters)` from the
 current frame. Port the drawing widgets from tbc-analyse, replacing the
 `TbcSource::getScanLineData` dependency with an adapter.
 
-**Later (L2): audio waveform and level meters.** These read from
-`AudioEngine`'s aligned stream around the playhead.
+**Audio waveform (R14, v1, simple):** a strip under the scopes or above the
+timeline.
+
+- It shows the aligned sidecar audio (min/max envelope per pixel column) for a
+  window around the playhead, with peak level meters.
+- It reads from `AudioEngine`'s aligned stream, so it shows exactly what will
+  play and export.
+- Richer views later: full-file overview, spectrogram, per-track lanes.
 
 ### 4.6 Sidecar audio (R3)
 
@@ -408,7 +440,7 @@ current frame. Port the drawing widgets from tbc-analyse, replacing the
   `[fileLoc_i, fileLoc_{i+1}) × (audio_rate / rf_rate) + offset`.
   - *offset* defaults to 0, since the capture started on the same clock.
   - A **manual nudge** (± samples/ms) covers devices whose audio starts late.
-  - The headswitch channel (MISRC ch3) is a possible automatic check (§10, Q4).
+  - Headswitch-based auto-calibration (MISRC ch3) is a possible later addition.
 - **Output timeline:** each output field gets exactly `audio_out_rate / field_rate` samples
   (e.g. 48000 / 50 = 960). The span is resampled to that length; this is the
   AAA linear projection done per field, with a short cross-fade at section
@@ -426,6 +458,15 @@ current frame. Port the drawing widgets from tbc-analyse, replacing the
 - **Export:** the same mapping produces the aligned audio stream (§4.8). Live
   and export alignment share one implementation, so a preview that sounds
   right exports right.
+- **Export range trimming (R12):**
+  - Audio is generated per exported field from that field's `fileLoc` span.
+    The exported audio therefore covers exactly the exported frames: same
+    start, same length (`frames × samples_per_frame`).
+  - It never runs on with the rest of the input file.
+  - ffmpeg gets the already-trimmed PCM stream, with no `-ss`/`-t`/`-itsoffset`
+    on audio inputs, and `-shortest` as a safety net.
+  - An export test asserts |audio duration − video duration| ≤ 1 audio frame
+    for in/out ranges in the middle of the capture.
 - **Multiple sidecars:** linear L/R, HiFi, mono. There is a track list with
   per-track enable, offset, title and language, mapped to output audio tracks.
 
@@ -533,7 +574,7 @@ AlignMap + SidecarReader(s) ─► resampled PCM ─► pipe(s) ─► ffmpeg
     1. `None`
     2. `TbcDropoutCorrect`, extracted from `DropOutCorrect::correctField`:
        intra/inter-field, overcorrect, luma/chroma/combined interfield
-    3. Later: others, e.g. a temporal-median corrector or plugins
+    3. Others later. v1 ships `None` and `TbcDropoutCorrect`.
   - Each declares the window it needs (look-behind/ahead in fields), so
     `FieldBuffer` holds exactly enough.
 - **Chroma:** the same decoder classes as tbc-chroma-decoder, so output
@@ -568,9 +609,8 @@ AlignMap + SidecarReader(s) ─► resampled PCM ─► pipe(s) ─► ffmpeg
   - the `--tbc-tools-appimage` handling
   - separate Y/C-TBC input merging. Not needed: we always have both
     components in memory.
-  - `--process-vbi` (tbc-process-vbi is a separate file-based tool). Deferred:
-    could be linked in-process later for VITC/CC.
-  - `--export-metadata` (tbc-export-metadata, ffmetadata/subtitles). Deferred.
+  - `--process-vbi` and `--export-metadata` (VBI, VITC, closed captions):
+    not needed for now.
   - `--oftest`
   - `--dump-default-config` / `--config-file`, replaced by GUI presets
 - **Side outputs (optional):** the `.tbc` + `.tbc.json` for the range, for
@@ -594,7 +634,10 @@ architecturally just another audio source:
   2. Run `hifi-decode` as a subprocess on the needed range. Quick, but needs
      Python/numba installed and is not seek-friendly.
 
-This is planned for after v1. Q1 covers it.
+**Decision:** this comes after v1. In v1, `AudioEngine` already consumes an
+`AudioSource` interface (`SidecarFileSource` is the v1 implementation)
+keyed by RF-sample spans, so `HiFiStage` plugs in later without touching the
+alignment, playback, waveform or export code.
 
 ### 4.10 Project file
 
@@ -633,19 +676,19 @@ Estimates assume one developer working full time. They are rough.
 
 | # | Milestone | Contents | Est. |
 |---|---|---|---|
-| M0 | Skeleton & build | CMake + Corrosion + Qt 6 + tbc-tools libs + tape-decode on Win/macOS/Linux CI. cbindgen header. Empty main window with docks. | 1–1.5 wk |
+| M0 | Skeleton, build & CI | CMake + Corrosion + Qt 6 + tbc-tools libs + tape-decode submodules. cbindgen header. Empty main window with docks. Build scripts, `build.yml` + packaging (NSIS/pkg/deb) per §11. `docs/UPSTREAM.md`. | 1.5–2 wk |
 | M1 | Rust core & FFI | `tdgui-core`: readers (with the MISRC FLAC fix), profiles, options JSON → `DecodeRequest`, sessions, field buffers, cancel. Rust unit tests + golden test against the CLI. | 1.5–2 wk |
 | M2 | Seekable luma preview | Open RF, timeline over samples, seek/step, FrameCache, luma display, no-signal overlay and coverage strip | 1.5–2 wk |
 | M3 | Chroma + display modes + settings panel | ChromaStage with tbc-chroma decoders, all view modes, schema-driven settings, links, live re-decode | 2–3 wk |
 | M4 | Scopes | Waveform monitor, line scope, vectorscope docks | 1–1.5 wk |
-| M5 | Audio | Sidecar reader, AlignMap, QAudioSink playback, mute when behind, "Preview N s" adaptive pre-roll, offset nudge | 1.5–2 wk |
+| M5 | Audio | Sidecar reader (`AudioSource`), AlignMap, QAudioSink playback, mute when behind, "Preview N s" adaptive pre-roll, offset nudge, simple audio waveform + meters | 2–2.5 wk |
 | M6 | Export | MT decode → dropout corrector (extracted) → chroma → y4m + audio → ffmpeg. Profile JSON port, export panel, progress, cancel, side outputs. | 3–4 wk |
-| M7 | Polish | Project files, batch queue, presets, packaging (AppImage, macOS bundle, Windows installer), docs | 1.5–2 wk |
+| M7 | Polish | Project files, batch queue, presets, installer polish, docs | 1–1.5 wk |
 | — | **v1 total** | | **≈ 13–18 weeks** |
 | L1 | HiFi on the fly (Rust port) | | +3–5 wk |
-| L2 | Audio waveform panel | | +0.5–1 wk |
+| L2 | Richer audio views (overview, spectrogram) | | +0.5–1 wk |
 
-Upstream contributions (U1–U3, §9) run alongside M0–M1.
+Divergences (§9) are logged in `docs/UPSTREAM.md` as they are made.
 
 ---
 
@@ -668,8 +711,8 @@ Upstream contributions (U1–U3, §9) run alongside M0–M1.
     duplicates.
   - Cross-check against AAA's `stream-align` output on the sample.
   - Check against the headswitch pulses (MISRC ch3).
-- **FLAC quirks:** the MISRC header (scaled STREAMINFO) and a normal FLAC;
-  seeks near the end; truncated files.
+- **FLAC:** a MISRC (scaled header) file and a normal FLAC; seeks near
+  the end.
 - **No-signal handling:** a synthetic RF of noise + silence, then real
   signal. The UI must report the no-signal range and then lock on.
 - **Performance tracking:** fields/s for preview and export, and seek latency,
@@ -683,65 +726,114 @@ Upstream contributions (U1–U3, §9) run alongside M0–M1.
 |---|---|---|
 | Decode throughput (≈0.4× real time on 4 cores) | Playback slower than real time | Accepted (R9). Adaptive pre-roll, preview-quality knobs, cache. |
 | Preview ≠ export after a fresh-start seek (wow smoothing, saved levels, SECAM servo, NTSC colour framing) | Minor visual differences in the first fields after a seek | Accepted. Warm-up of a few fields. Export always uses the deterministic MT stitch. |
-| tbc-tools internals change (chroma/dropout APIs) | Breakage on bump | Pin a submodule rev. Small patch set. Upstream the seams (U3). |
-| tape-decode `DecodeRequest`/profile changes | Breakage on bump | Compiler catches field changes. Schema update. Golden tests. Upstream `tape-decode-io` (U2). |
-| MISRC FLAC header quirk (and other capture tools' quirks) | Seek/length broken | Robust FLAC length/rate detection, upstream fix (U1), tests. |
+| tbc-tools internals change (chroma/dropout APIs) | Breakage on bump | Pin a submodule rev. Adapt rather than patch; a few copied files with `// LOCAL:` markers; `upstream-diff.sh`; `docs/UPSTREAM.md`. |
+| tape-decode `DecodeRequest`/profile changes | Breakage on bump | Compiler catches field changes. Schema update. Golden tests. Copied CLI code diffed by `upstream-diff.sh`. |
+| MISRC FLAC scaled header | Seek/length broken if taken literally | Scale by the RF/header rate ratio (§2.3). Tests. |
 | Rust nightly SIMD vs stable; x86-64-v3 baseline; macOS untested upstream | Perf/portability | Build stable by default with a nightly-optimised CI flavour. Runtime CPU-feature dispatch is not available upstream, so ship v3 and v1/arm64 builds. Add macOS CI early (M0). |
 | QtMultimedia availability/quality on all platforms | Audio playback | Fall back to miniaudio (single header, permissive licence). |
-| ffmpeg runtime dependency | Export needs ffmpeg | Bundle ffmpeg in packages, as tbc-tools releases do. A configurable path. |
+| ffmpeg runtime dependency | Export needs ffmpeg | Bundled in every installer, with a system ffmpeg used if configured or found on PATH. A configurable path. |
 | 3D chroma look-ahead and dropout windows in streaming | Latency/memory | `FieldBuffer` sized from the stages' declared windows. |
 
 ---
 
-## 9. Proposed upstream contributions
+## 9. Divergences from upstream (tracked, not upstreamed)
 
-- **U1 (tape-decode-rs):** FLAC — don't treat `STREAMINFO.total_samples` as
-  authoritative; tolerate kHz-scaled MISRC headers. Today, `--offset` on MISRC
-  FLACs yields 0 fields.
-- **U2 (tape-decode-rs):** split the CLI's reusable parts (readers, profiles,
-  request building, metadata types, MT stitcher) into a library crate.
-- **U3 (tbc-tools):**
-  - a libs-only CMake option
-  - `SourceField` constructible without `SourceVideo`
-  - `TbcMetaData::appendField`
-  - `DropOutCorrect::correctField` usable without the file-backed
-    `CorrectorPool`
+These are maintained in `docs/UPSTREAM.md`. They are initial entries,
+expected to grow.
+
+- **D1 (tape-decode-rs, copy):** `flac.rs` — RF sample count derived from the
+  scaled MISRC header (§2.3); reading does not stop at the header frame count.
+- **D2 (tape-decode-rs, copy):** readers, profiles, request building, metadata
+  types and MT stitcher, copied out of the CLI crate into
+  `tdgui-core/src/upstream/`. Changes are limited to visibility, error
+  plumbing and cancel hooks.
+- **D3 (tbc-tools, copy):** `tbc-dropout-correct/dropoutcorrect.{h,cpp}` —
+  `correctField` usable on in-memory field windows without `CorrectorPool`.
+- **D4 (tbc-tools, build):** our own CMake lists for `library`,
+  `tbc-chroma-decoder` (decoder classes only) and the dropout code, instead of
+  tbc-tools' top-level CMake.
+
+## 10. Decisions
+
+| Topic | Decision |
+|---|---|
+| App structure | New Qt 6 app, reusing tbc-tools libraries and widgets |
+| tape-decode source | namazso/tape-decode-rs |
+| Upstreaming | Not for now. Documented divergences (§3.2, §9). |
+| Preview speed | Non-real-time is fine. Fast seeking is the priority. "Preview N seconds" with adaptive pre-roll. Mute audio when behind. |
+| Preview vs export | Small differences after a seek are acceptable |
+| Export | Full in-process streaming pipeline from the start. Complex tbc-video-export options may be dropped. |
+| Dropout correction | Pluggable. v1 = `None` + tbc-dropout-correct algorithm. |
+| Audio sync | Sidecar on the same clock. Assume audio sample 0 = RF sample 0, with a manual nudge. |
+| Export audio | Trimmed to exactly the exported frames (R12) |
+| ffmpeg | Bundled binary or system ffmpeg, run as a subprocess |
+| VBI / VITC / CC | Not needed for now |
+| HiFi on the fly | Later. `AudioSource` interface prepared in v1. |
+| Audio waveform | Simple version in v1 |
+| MISRC capture log | Not read |
+| MISRC FLAC header | Expected convention. Scale by the rate ratio and assume correct files. |
+| Platforms | As MarvinCapture: Windows x64 + arm64, macOS arm64 + x86_64, Linux x64 + arm64 (.deb). x86_64 builds use tape-decode's x86-64-v3 baseline. |
+| CI / packaging | GitHub Actions in the MarvinCapture style (§11) |
 
 ---
 
-## 10. Open questions
+## 11. CI and packaging
 
-**Q1. HiFi on the fly: Rust port of hifi-decode, or subprocess?**
-A Rust port fits the design best: seekable and real-time capable. It is
-3–5 weeks. A subprocess needs a Python environment and is awkward with
-seeking.
+These mirror the conventions of `JonasCz/MarvinCapture` (`.github/workflows/build.yml`,
+`scripts/`, `packaging/`, `docs/ci.md`).
 
-**Q2. Upstreaming: are U1–U3 acceptable, and do you want to drive them?**
-The alternative is vendoring. That means more drift work on every bump.
-
-**Q3. Other dropout correctors: which ones?**
-Is there a specific algorithm or tool (e.g. one from vhs-decode or
-decode-orc) you want as the second implementation? Or is "pluggable with None
-+ tbc-dropout-correct" enough for v1?
-
-**Q4. Audio start alignment: does MISRC start audio and RF on the same sample?**
-In the sample the WAV runs 0.2 s longer than the RF. Is that slack at the end
-(fine) or at the start (needs an offset)?
-- If unknown, we default to offset 0 with a manual nudge.
-- Optionally, auto-calibrate from the headswitch channel.
-
-**Q5. ffmpeg: bundled binary/subprocess, or link libav*?**
-The plan assumes a subprocess, matching tbc-video-export's profiles and
-licensing.
-
-**Q6. Minimum platforms: is Windows on ARM needed? Is x86-64-v1 needed?**
-tape-decode targets x86-64-v3 by default.
-
-**Q7. VBI/VITC/closed captions in export: needed in v1, or deferred?**
-These come from `--process-vbi` and `--export-metadata`. The plan defers
-them.
-
-**Q8. The capture log says "VHS NTSC", but the file and the decode say PAL.**
-The decode settles it here: 50 fields/s, PAL sync. Should the app read MISRC
-`.log` files to pre-select the profile? Given this mismatch, it would only
-suggest one.
+- **One workflow,** `.github/workflows/build.yml`, run **on demand only**
+  (`workflow_dispatch`).
+  - Inputs:
+    - one checkbox per platform: `windows_x64`, `windows_arm64`,
+      `macos_arm64`, `macos_x64`, `linux_x64`, `linux_arm64`
+    - `run_tests`
+    - `publish`: "artifacts only" / "draft release"
+    - `version`: empty means use `VERSION`
+  - A `setup` job builds the matrix with `jq`, using these runners:
+    `windows-2025`, `windows-11-arm`, `macos-15`, `macos-15-intel`,
+    `ubuntu-22.04`, `ubuntu-22.04-arm`.
+  - The YAML only picks runners, restores and saves caches, and hands the
+    installers on. **All logic lives in scripts** that also work locally.
+  - A lightweight `ci.yml` (push/PR: Linux build + tests, under the
+    virtual display) is acceptable in addition.
+- **Scripts:**
+  - `scripts/install-deps.sh [--tests]` (macOS: Homebrew; Linux: apt) and
+    `scripts/install-deps.ps1 -Arch <x64|arm64> -Msys2 <root>` (MSYS2
+    UCRT64 / CLANGARM64 packages: Qt 6, FFTW, libsndfile, NSIS…).
+  - Rust comes from rustup in all three.
+  - `scripts/build.sh` / `scripts/build.ps1`: CMake + Ninja, Release, plus
+    ctest unless `--skip-tests`.
+  - `scripts/package-linux.sh`: stage `/usr/lib/tape-decode-gui/` (binary,
+    bundled ffmpeg), `/usr/bin` symlink, `.desktop` file, icons, copyright,
+    then `dpkg-deb --build --root-owner-group`.
+    - Depends: Qt 6 and other runtime libraries from the distro, with the
+      minimum glibc computed from the binaries.
+    - Output: `build/linux-<arch>/installer/tape-decode-gui_<version>_<debarch>.deb`.
+  - `scripts/package-macos.sh`: `macdeployqt` the `.app` and bundle ffmpeg
+    inside it, ad-hoc `codesign`, `pkgbuild` + `productbuild` with
+    `packaging/macos/distribution.xml` (welcome, license and conclusion
+    pages).
+    - Output: `build/macos-<arch>/installer/*.pkg`.
+  - `scripts/package-windows.ps1`: `windeployqt` plus the MSYS2 runtime DLLs
+    (dependency walk) and bundled `ffmpeg.exe`, then `makensis` on
+    `packaging/windows/TapeDecodeGui.nsi` (Start-menu entry, uninstaller,
+    optional file association).
+    - Output: `build/windows-<arch>/installer/*.exe`.
+  - `scripts/build-ffmpeg.sh`: a static ffmpeg per platform (LGPL/GPL
+    configuration matching our needs), cached in Actions keyed on the script
+    hash, as in MarvinCapture.
+  - `scripts/set-version.sh` and `scripts/publish-release.sh` (draft release
+    with `SHA256SUMS.txt`). The version and release notes live in a
+    top-level `VERSION` JSON file.
+- **Caches:** ffmpeg build/source, MSYS2 pacman packages, Cargo
+  registry/target, Homebrew downloads.
+- **Artifacts:** exactly one installer per platform, uploaded with
+  `actions/upload-artifact` and `archive: false`. It is the file itself, not a
+  zip; retention is 30 days.
+- **Docs:** `docs/ci.md` (how to run it, options, caches) and `docs/building.md`
+  (local builds on each OS).
+- **GUI checks in CI and development:** on Linux the app and its tests run
+  under `xvfb-run` (virtual X11 display). A `--selftest` / scripted mode
+  opens a sample slice, seeks, renders and screenshots, so CI and developers
+  can verify the GUI headlessly.
