@@ -261,7 +261,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
         });
         const ExportResult r = job.run();
         e->setPaused(false);
-        out << "export: " << (r.ok ? "OK" : "FAILED") << " frames " << r.frames << " fields " << r.fields
+        out << "export: " << (r.ok ? "OK" : "FAILED") << " frames " << r.frames << " fields " << r.fields << " black " << r.blackFrames
             << " audio " << r.audioFrames << " first " << r.firstFileLoc << " last " << r.lastFileLoc << " in "
             << r.seconds << " s " << r.error << "\n" << Qt::flush;
         if (!r.ok) {

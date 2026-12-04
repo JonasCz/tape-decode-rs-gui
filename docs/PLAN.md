@@ -873,8 +873,10 @@ Recorded during implementation; upstream divergences themselves are in
   sample capture's ch3 has no usable 25 Hz head-switch component. Alignment is
   verified by the export golden test (cross-correlation against the resampled
   source span) and AlignMap unit tests; AAA's `stream-align` was not run.
-- **Export.** Spans without fields (no signal) are skipped, not filled with
-  black. Raw PCM inputs to ffmpeg need `-probesize 32 -analyzeduration 0`
+- **Export.** Spans without fields (before the first lock, or gaps of
+  ≥ 1.5 frames) become black frames with the sidecar audio of that time
+  (setting; default on), or are skipped. Mid-tape signal loss normally yields
+  free-running (noise) fields, not gaps. Raw PCM inputs to ffmpeg need `-probesize 32 -analyzeduration 0`
   (otherwise ffmpeg waits for seconds of audio while the video pipe is full).
   The d10 profile's VBI line preset is not applied to the chroma decoder.
 - **Settings.** The ffmpeg path is an export setting; the preview-quality

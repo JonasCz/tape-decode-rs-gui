@@ -453,6 +453,23 @@
   "help": "Write <output>.sha256 after export (--checksum)."
  },
  {
+  "key": "export_no_signal",
+  "label": "No-signal stretches",
+  "group": "export",
+  "type": "enum",
+  "default": "black",
+  "consumer": "export",
+  "choices": [
+   "black",
+   "skip"
+  ],
+  "choice_labels": {
+   "black": "black frames (keep length and audio)",
+   "skip": "skip"
+  },
+  "help": "Where the range has no fields (before the decoder first locks on, or a gap), insert black frames at nominal spacing with the sidecar audio of that time, or leave the stretch out. Once it has locked, tape-decode free-runs through dropouts, so this mostly affects the start of a capture."
+ },
+ {
   "key": "export_side_tbc",
   "label": "Also write .tbc + .tbc.json",
   "group": "export",

@@ -19,6 +19,11 @@ namespace {
 struct ExportFrame
 {
     FieldPtr first, second;
+    // A black frame filling a stretch without fields (no signal): no fields,
+    // nominal RF positions for its two fields (audio spans).
+    bool black = false;
+    quint64 loc0 = 0, loc1 = 0;
+    quint64 begin() const { return black ? loc0 : first->fileLoc; }
 };
 
 // Pool of configured ChromaStage instances, one per worker.
@@ -53,6 +58,11 @@ public:
         m_cv.notify_one();
     }
     ChromaStage *any() const { return m_all.empty() ? nullptr : m_all.front().get(); }
+    void setBlankTemplate(const FieldPtr &first, const FieldPtr &second)
+    {
+        for (auto &s : m_all)
+            s->setBlankFieldTemplate(first, second);
+    }
 
 private:
     std::vector<std::unique_ptr<ChromaStage>> m_all;
@@ -99,6 +109,11 @@ QByteArray luma4fscFrame(const ExportFrame &f, const VideoParams &vp)
     const int off = out.size();
     out.resize(off + w * h * 2);
     auto *dst = reinterpret_cast<quint16 *>(out.data() + off);
+    if (f.black) {
+        const quint16 black = quint16(std::clamp(std::lround(vp.black16bIre), 0l, 65535l));
+        std::fill(dst, dst + size_t(w) * h, black);
+        return out;
+    }
     for (int line = 0; line < h; ++line) {
         const FieldPtr &field = (line % 2 == 0) ? f.first : (f.second ? f.second : f.first);
         const quint16 *src = field->luma.constData() + size_t(line / 2) * w;
@@ -270,6 +285,9 @@ ExportResult ExportJob::run()
     QVector<FieldPtr> pendingFields;    // fields not yet paired
     qint64 exportEnd = -1;              // export index of the first frame at/after `out` (context only)
     bool started = false;               // reached the first first-field at/after in
+    bool haveRealFrame = false;         // a decoded frame was queued
+    quint64 nextExpected = 0;           // RF position the next frame should start at
+    const double spf = std::max(1000.0, vp.rfSamplesPerField);
     bool eof = false;
     bool failed = false;
 
@@ -281,15 +299,22 @@ ExportResult ExportJob::run()
         for (int i = 0; i < frames.size(); ++i) {
             const ExportFrame &f = frames[i];
             if (res.frames == 0)
-                res.firstFileLoc = f.first->fileLoc;
-            QVector<quint64> locs{f.first->fileLoc};
-            if (f.second)
-                locs << f.second->fileLoc;
+                res.firstFileLoc = f.begin();
+            QVector<quint64> locs;
+            if (f.black)
+                locs << f.loc0 << f.loc1;
+            else {
+                locs << f.first->fileLoc;
+                if (f.second)
+                    locs << f.second->fileLoc;
+            }
+            if (f.black)
+                res.blackFrames++;
             for (int t = 0; t < nAudio; ++t) {
                 // Next field location: from the following frame if known (gap detection inside the map).
                 quint64 nextLoc = 0;
                 if (i + 1 < frames.size())
-                    nextLoc = frames[i + 1].first->fileLoc;
+                    nextLoc = frames[i + 1].begin();
                 const auto spans = maps[size_t(t)].spans(locs, nextLoc, outFieldIndex);
                 QVector<float> pcm;
                 for (const auto &s : spans)
@@ -433,6 +458,34 @@ ExportResult ExportJob::run()
                     break;
                 }
             }
+            if (!haveRealFrame && !m_s.luma4fsc) {
+                // Black frames are the chroma stage's blank frames, which take
+                // their metadata from a real frame.
+                stages.setBlankTemplate(f.first, f.second);
+            }
+            if (m_s.fillNoSignal) {
+                // A stretch of a frame and a half or more without fields (no
+                // signal: before the decoder first locked, or a gap) becomes
+                // black frames at nominal spacing, so the export keeps its
+                // length and the sidecar audio stays continuous.
+                const double frameLen = 2.0 * spf;
+                const quint64 from = haveRealFrame ? nextExpected : inS;
+                const quint64 to = f.first->fileLoc;
+                if (to > from && double(to - from) >= 1.5 * frameLen) {
+                    const qint64 n = qint64(std::floor(double(to - from) / frameLen));
+                    for (qint64 k = 0; k < n; ++k) {
+                        ExportFrame b;
+                        b.black = true;
+                        b.loc0 = from + quint64(double(k) * frameLen);
+                        b.loc1 = b.loc0 + quint64(spf);
+                        if (m_s.outSample && b.loc0 >= outS)
+                            break;
+                        window.push_back(b);
+                    }
+                }
+            }
+            haveRealFrame = true;
+            nextExpected = f.second ? f.second->fileLoc + (f.second->fileLoc - f.first->fileLoc) : f.first->fileLoc + quint64(2 * spf);
             window.push_back(f);
             consumed = std::max(consumed, last + 1);
         }

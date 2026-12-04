@@ -302,6 +302,12 @@ stitching as the tape-decode command line), dropout correction, chroma decoding,
 audio of each exported field is generated from that field's position and piped to ffmpeg, so the audio covers
 exactly the exported frames: same start, same length as the video.
 
+**No-signal stretches** (setting *No-signal stretches*, default *black frames*): where the range has no fields
+— before the decoder first locks on, or a gap of 1.5 frames or more — black frames are inserted at nominal
+spacing, with the sidecar audio of that time, so the export keeps its length and stays in sync. Once it has
+locked, tape-decode free-runs through dropouts and outputs (noisy) fields, so this mostly affects the start of a
+capture. *skip* leaves such stretches out. Side outputs (`.tbc`) contain only decoded fields.
+
 **Export now / job queue.** *Export* runs the export in this window (the table lists the exports run here).
 *Add to job queue* appends the export as a job to the job queue file instead (see below).
 

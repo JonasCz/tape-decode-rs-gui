@@ -42,6 +42,9 @@ struct ExportSettings
     QVector<ExportAudioTrack> audio;
     double audioRate = 48000;
     int audioBits = 24;       // 16, 24 or 32 (signed little-endian PCM)
+    // Stretches without fields (no signal) as black frames (with the sidecar
+    // audio of that time) instead of skipping them.
+    bool fillNoSignal = true;
     bool writeTbcSideOutputs = false; // <output>.tbc / _chroma.tbc / .tbc.json for the range
     // For tests: skip ffmpeg and write the y4m stream / raw PCM to these files.
     QString debugY4mPath;
@@ -56,6 +59,7 @@ struct ExportResult
     qint64 frames = 0;
     qint64 fields = 0;
     qint64 audioFrames = 0;   // per track (all equal)
+    qint64 blackFrames = 0;   // frames filled in for stretches without signal
     quint64 firstFileLoc = 0;
     quint64 lastFileLoc = 0;
     double seconds = 0;
