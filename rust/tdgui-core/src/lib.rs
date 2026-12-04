@@ -1,2 +1,22 @@
 //! tdgui-core: the Rust side of tape-decode-gui. See docs/PLAN.md §3.
+//!
+//! - [`upstream`]: code copied from the tape-decode CLI crate (D1, D2).
+//! - [`source`], [`options`], [`spec`]: inputs and decoder configuration.
+//! - [`session`] (preview) and [`export`] (deterministic decode) produce
+//!   [`field::Field`]s.
+//! - [`ffi`]: the C ABI (cbindgen → include/tdgui_core.h).
+pub mod upstream;
+
+// The copied files refer to each other as `crate::<module>`, as upstream.
+pub(crate) use upstream::{cli, decode, fields_match, flac, metadata, profiles, reader, spec_metadata};
+
+pub mod export;
 pub mod ffi;
+pub mod field;
+pub mod options;
+pub mod session;
+pub mod source;
+pub mod spec;
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,468 @@
+[
+  {
+    "key": "input_format",
+    "cli_flag": "--input-format",
+    "type": "enum",
+    "default": "u8",
+    "choices": [
+      "u8",
+      "s8",
+      "s16le",
+      "u16le",
+      "f32le",
+      "flac"
+    ],
+    "nullable": false,
+    "help": "Input format.",
+    "group": "input",
+    "consumer": "source",
+    "choice_help": {
+      "u8": "Unsigned 8-bit samples.",
+      "s8": "Signed 8-bit samples.",
+      "s16le": "Signed little-endian 16-bit samples.",
+      "u16le": "Unsigned little-endian 16-bit samples.",
+      "f32le": "Little-endian 32-bit float samples.",
+      "flac": "Mono FLAC stream (decoded to its native bit depth)."
+    }
+  },
+  {
+    "key": "frequency",
+    "cli_flag": "--frequency",
+    "type": "float",
+    "default": null,
+    "min": 2.0,
+    "max": 1000.0,
+    "nullable": true,
+    "unit": "MHz",
+    "help": "Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. (Here: a number in MHz; null = 40.)",
+    "group": "input",
+    "consumer": "source"
+  },
+  {
+    "key": "chroma_trap",
+    "cli_flag": "--chroma-trap",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Apply a chroma trap to the luma path.",
+    "group": "rf_demod",
+    "consumer": "decoder"
+  },
+  {
+    "key": "sharpness",
+    "cli_flag": "--sharpness",
+    "type": "int",
+    "default": 0,
+    "min": 0,
+    "max": 100,
+    "nullable": false,
+    "help": "Video EQ sharpening amount from 0 to 100; 0 disables sharpening.",
+    "group": "rf_demod",
+    "consumer": "decoder"
+  },
+  {
+    "key": "notch",
+    "cli_flag": "--notch",
+    "type": "float",
+    "default": null,
+    "min": 0.0,
+    "nullable": true,
+    "unit": "MHz",
+    "help": "Apply an RF notch filter at the given frequency in MHz.",
+    "group": "rf_demod",
+    "consumer": "decoder"
+  },
+  {
+    "key": "notch_q",
+    "cli_flag": "--notch-q",
+    "type": "float",
+    "default": 10.0,
+    "nullable": false,
+    "help": "Q factor for the RF notch filter.",
+    "group": "rf_demod",
+    "consumer": "decoder"
+  },
+  {
+    "key": "high_boost",
+    "cli_flag": "--high-boost",
+    "type": "float",
+    "default": null,
+    "nullable": true,
+    "help": "Override the profile's RF high-boost multiplier.",
+    "group": "rf_demod",
+    "consumer": "decoder"
+  },
+  {
+    "key": "disable_diff_demod",
+    "cli_flag": "--disable-diff-demod",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Disable differential video demodulation.",
+    "group": "rf_demod",
+    "consumer": "decoder"
+  },
+  {
+    "key": "fm_audio_notch",
+    "cli_flag": "--fm-audio-notch",
+    "type": "float",
+    "default": null,
+    "min": 0.0,
+    "nullable": true,
+    "help": "Notch the FM audio carriers out of the RF with this Q factor; by default the profile's setting, 0 for no notch.",
+    "group": "rf_demod",
+    "consumer": "decoder",
+    "profile_default": true
+  },
+  {
+    "key": "nldeemp",
+    "cli_flag": "--nldeemp",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Enable nonlinear deemphasis.",
+    "group": "rf_demod",
+    "consumer": "decoder"
+  },
+  {
+    "key": "subdeemp",
+    "cli_flag": "--subdeemp",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Enable sub-deemphasis.",
+    "group": "rf_demod",
+    "consumer": "decoder"
+  },
+  {
+    "key": "ntscj",
+    "cli_flag": "--ntscj",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Treat NTSC black level as 0 IRE instead of 7.5 IRE.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "level_adjust",
+    "cli_flag": "--level-adjust",
+    "type": "float",
+    "default": 0.1,
+    "nullable": false,
+    "help": "Fraction by which the metadata's black level is lowered and its white level raised: black16bIRE * (1 - x), white16bIRE * (1 + x).",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "ire0_adjust",
+    "cli_flag": "--ire0-adjust",
+    "type": "enum",
+    "default": null,
+    "choices": [
+      "backporch",
+      "hsync"
+    ],
+    "multiple": true,
+    "nullable": true,
+    "help": "Adjust the video levels from each field's sync and blanking: backporch, hsync, or both separated by a comma.",
+    "group": "sync_tbc",
+    "consumer": "decoder",
+    "choice_help": {
+      "backporch": "Set the black level from each field's back porch level.",
+      "hsync": "Scale the levels from each field's sync tip to back porch distance, which corrects AGC errors on second-generation tapes."
+    }
+  },
+  {
+    "key": "disable_burst_hsync",
+    "cli_flag": "--disable-burst-hsync",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Disable burst-based hsync correction. (Also off when the profile disables burst hsync.)",
+    "group": "sync_tbc",
+    "consumer": "decoder",
+    "profile_default": true
+  },
+  {
+    "key": "disable_right_hsync",
+    "cli_flag": "--disable-right-hsync",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Disable the right-edge hsync zero-crossing refinement.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "fallback_vsync",
+    "cli_flag": "--fallback-vsync",
+    "type": "bool",
+    "default": null,
+    "nullable": true,
+    "help": "Override fallback vsync recovery; omitting the value enables it. (null = the profile's setting.)",
+    "group": "sync_tbc",
+    "consumer": "decoder",
+    "profile_default": true
+  },
+  {
+    "key": "relaxed_line0",
+    "cli_flag": "--relaxed-line0",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Relax line-0 recovery checks when sync is difficult to lock.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "field_order_confidence",
+    "cli_flag": "--field-order-confidence",
+    "type": "int",
+    "default": 100,
+    "min": 0,
+    "max": 100,
+    "nullable": false,
+    "unit": "%",
+    "help": "Required confidence percentage for accepting detected field order.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "field_order_action",
+    "cli_flag": "--field-order-action",
+    "type": "enum",
+    "default": null,
+    "choices": [
+      "detect",
+      "duplicate",
+      "drop",
+      "none"
+    ],
+    "nullable": true,
+    "help": "Action to take when consecutive fields have the same detected order. (null = the profile's setting.)",
+    "group": "sync_tbc",
+    "consumer": "decoder",
+    "profile_default": true
+  },
+  {
+    "key": "use_saved_levels",
+    "cli_flag": "--use-saved-levels",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Reuse previously detected levels until sync issues require recalculation.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "skip_hsync_refine",
+    "cli_flag": "--skip-hsync-refine",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Skip hsync location refinement after initial pulse detection.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "wow_level_adjust_smoothing",
+    "cli_flag": "--wow-level-adjust-smoothing",
+    "type": "float",
+    "default": null,
+    "min": 0.0,
+    "nullable": true,
+    "unit": "lines",
+    "help": "Smoothing window, in lines, for the wow level adjustment, by default half the frame's lines; 0 disables the smoothing.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "wow_interpolation_method",
+    "cli_flag": "--wow-interpolation-method",
+    "type": "enum",
+    "default": "linear",
+    "choices": [
+      "linear",
+      "quadratic",
+      "cubic"
+    ],
+    "nullable": false,
+    "help": "Interpolation method for wow correction.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "y_comb",
+    "cli_flag": "--y-comb",
+    "type": "float",
+    "default": 0.0,
+    "min": 0.0,
+    "nullable": false,
+    "unit": "IRE",
+    "help": "Luma Y comb filter clamp in IRE; 0 leaves the comb off.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "cafc",
+    "cli_flag": "--cafc",
+    "type": "bool",
+    "default": null,
+    "nullable": true,
+    "help": "Override chroma automatic frequency control; omitting the value enables it. (null = the profile's setting.)",
+    "group": "chroma_decode",
+    "consumer": "decoder",
+    "profile_default": true
+  },
+  {
+    "key": "track_phase",
+    "cli_flag": "--track-phase",
+    "type": "int",
+    "default": null,
+    "min": 0,
+    "max": 1,
+    "nullable": true,
+    "help": "Force a chroma track phase instead of using the detected/default phase.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "detect_chroma_track_phase",
+    "cli_flag": "--detect-chroma-track-phase",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Detect chroma track phase from the decoded signal.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "enable_color_killer",
+    "cli_flag": "--enable-color-killer",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Enable the color killer: blank the chroma of fields without a detectable color burst.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "disable_phase_correction",
+    "cli_flag": "--disable-phase-correction",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Disable chroma phase correction.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "secam_servo_passes",
+    "cli_flag": "--secam-servo-passes",
+    "type": "int",
+    "default": 1,
+    "min": 0,
+    "max": 2,
+    "nullable": false,
+    "help": "SECAM carrier servo mode (ME-SECAM only): 0 never measures the rest carrier pair to fine-tune the chroma up-conversion, 1 measures and adapts during the decode, 2 runs a short calibration decode first and applies its converged LO trim from the first field.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "secam_lo_trim",
+    "cli_flag": "--secam-lo-trim",
+    "type": "float",
+    "default": null,
+    "nullable": true,
+    "unit": "Hz",
+    "help": "Seed the SECAM chroma conversion LO trim in Hz (e.g. a converged servo value from a previous run) so it applies from the first field; with --secam-servo-passes 0 it is a fixed trim (ME-SECAM only).",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "cti_mix",
+    "cli_flag": "--cti-mix",
+    "type": "float",
+    "default": 1.0,
+    "min": 0.0,
+    "nullable": false,
+    "help": "Chroma transient improvement mix (color-under only); 0 disables it.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "cti_width",
+    "cli_flag": "--cti-width",
+    "type": "int",
+    "default": 2,
+    "min": 0,
+    "nullable": false,
+    "help": "Chroma transient improvement width in subcarrier cycles (color-under only): wider sharpens color edges more at the cost of hue detail.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "no_comb",
+    "cli_flag": "--no-comb",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Disable chroma comb filtering.",
+    "group": "chroma_decode",
+    "consumer": "decoder"
+  },
+  {
+    "key": "no_dod",
+    "cli_flag": "--no-dod",
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Disable RF dropout detection.",
+    "group": "dropouts",
+    "consumer": "decoder"
+  },
+  {
+    "key": "dod_threshold_p",
+    "cli_flag": "--dod-threshold-p",
+    "type": "float",
+    "default": 0.18,
+    "min": 0.0,
+    "nullable": false,
+    "help": "RF dropout threshold as a fraction of the field average envelope.",
+    "group": "dropouts",
+    "consumer": "decoder"
+  },
+  {
+    "key": "dod_threshold_a",
+    "cli_flag": "--dod-threshold-a",
+    "type": "float",
+    "default": null,
+    "min": 0.0,
+    "max": 1.0,
+    "nullable": true,
+    "help": "Absolute RF dropout threshold on the envelope's 0 to 1 scale, overriding the fractional threshold.",
+    "group": "dropouts",
+    "consumer": "decoder"
+  },
+  {
+    "key": "dod_hysteresis",
+    "cli_flag": "--dod-hysteresis",
+    "type": "float",
+    "default": 1.25,
+    "nullable": false,
+    "help": "Hysteresis ratio used by RF dropout detection.",
+    "group": "dropouts",
+    "consumer": "decoder"
+  },
+  {
+    "key": "skip_chroma",
+    "cli_flag": null,
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Decode luma only: no chroma output (the CLI does this when --chroma-out is absent). Ignored for profiles without colour-under chroma.",
+    "group": "output",
+    "consumer": "decoder"
+  }
+]

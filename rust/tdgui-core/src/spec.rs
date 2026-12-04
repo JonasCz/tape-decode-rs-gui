@@ -1,0 +1,205 @@
+//! A resolved decode configuration: profile + options + source rate →
+//! `DecodeRequest` → `DecoderSpec` (plan §3.3, §4.7).
+
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context as _, Result};
+use tape_decode::{ColorSystem, DecodeRequest, DecoderMetadata, DecoderSpec, LineSystem};
+
+use crate::cli::{build_request, resolve_profile, run_secam_calibration, wants_secam_calibration};
+use crate::metadata::metadata_to_tbc;
+use crate::options::DecodeArgs;
+use crate::profiles::profile_names;
+use crate::source::SourceDesc;
+use crate::spec_metadata::metadata_for_request;
+
+/// Profile and decode-independent facts about the output, known as soon as the
+/// spec is built.
+#[derive(Clone)]
+pub struct VideoInfo {
+    pub metadata: DecoderMetadata,
+    /// The video standard's colour system of the profile ("PAL", "NTSC",
+    /// "SECAM", "MONOCHROME"), independent of how chroma is carried.
+    pub color_system: &'static str,
+    pub is_525: bool,
+    pub rf_hz: f64,
+    pub field_rate: f64,
+    pub rf_samples_per_field: u64,
+    pub has_chroma: bool,
+    pub chroma_phase_continuous: bool,
+}
+
+pub struct Spec {
+    pub args: DecodeArgs,
+    pub request: DecodeRequest,
+    pub spec: Arc<DecoderSpec>,
+    pub rf_hz: f64,
+    pub info: VideoInfo,
+    /// Whether `--secam-servo-passes 2` calibration applies.
+    pub needs_secam_calibration: bool,
+    /// The calibrated spec for preview sessions, computed once on first use.
+    preview_calibrated: Mutex<Option<Arc<DecoderSpec>>>,
+}
+
+/// Resolve a profile name, or a path to a profile JSON file when the argument
+/// is not an embedded profile name and names an existing file / ends in .json.
+pub fn load_profile_arg(profile: &str) -> Result<tape_decode::DecodeProfile> {
+    let names = profile_names()?;
+    if names.iter().any(|name| name == profile) {
+        return resolve_profile(Some(profile), None);
+    }
+    let path = Path::new(profile);
+    if path.is_file() || profile.ends_with(".json") {
+        return resolve_profile(None, Some(path));
+    }
+    anyhow::bail!("unknown profile: {profile}")
+}
+
+impl Spec {
+    pub fn new(source: &SourceDesc, profile: &str, options_json: Option<&str>) -> Result<Self> {
+        let args = DecodeArgs::from_json(options_json)?;
+        let profile = load_profile_arg(profile)?;
+        let request = build_request(&args, profile, source.rf_mhz());
+        let spec = Arc::new(DecoderSpec::new(&request).context("invalid decoder settings")?);
+        let needs_secam_calibration = wants_secam_calibration(&args, &request, &spec);
+        let sys = &request.decode_profile.sys_params;
+        let info = VideoInfo {
+            metadata: metadata_for_request(&request),
+            color_system: match sys.color_system {
+                ColorSystem::Ntsc => "NTSC",
+                ColorSystem::Pal => "PAL",
+                ColorSystem::Secam => "SECAM",
+                ColorSystem::Monochrome => "MONOCHROME",
+            },
+            is_525: sys.frame_lines == LineSystem::Line525,
+            rf_hz: source.rf_hz,
+            field_rate: sys.fps * 2.0,
+            rf_samples_per_field: spec.samples_per_field(),
+            has_chroma: spec.decodes_chroma() && !request.skip_chroma,
+            chroma_phase_continuous: spec.chroma_phase_continuous(),
+        };
+        Ok(Self {
+            args,
+            request,
+            spec,
+            rf_hz: source.rf_hz,
+            info,
+            needs_secam_calibration,
+            preview_calibrated: Mutex::new(None),
+        })
+    }
+
+    /// Calibrate the SECAM servo at `start_offset` like the CLI's
+    /// `--secam-servo-passes 2` does at `--offset` (opening its own reader), or
+    /// return the plain spec when no calibration applies.
+    pub fn calibrated_at(
+        &self,
+        source: &SourceDesc,
+        start_offset: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Arc<DecoderSpec>> {
+        if !self.needs_secam_calibration {
+            return Ok(Arc::clone(&self.spec));
+        }
+        let mut reader = source.open_reader()?;
+        let (_, spec) = run_secam_calibration(
+            self.request.clone(),
+            Arc::clone(&self.spec),
+            &mut reader,
+            start_offset,
+            cancel,
+        )?;
+        Ok(spec)
+    }
+
+    /// The spec preview sessions use: calibrated once, at the first session's
+    /// start, when SECAM two-pass calibration applies.
+    pub fn preview_spec(
+        &self,
+        source: &SourceDesc,
+        start_offset: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Arc<DecoderSpec>> {
+        if !self.needs_secam_calibration {
+            return Ok(Arc::clone(&self.spec));
+        }
+        let mut cached = self.preview_calibrated.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(spec) = cached.as_ref() {
+            return Ok(Arc::clone(spec));
+        }
+        let spec = self.calibrated_at(source, start_offset, cancel)?;
+        if !cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            *cached = Some(Arc::clone(&spec));
+        }
+        Ok(spec)
+    }
+
+    /// A complete `.tbc.json` document for `fields_json_array` (a JSON array of
+    /// field objects as `td_field_info_json` writes them), byte-identical to the
+    /// CLI's when the fields are.
+    pub fn tbc_json(&self, fields_json_array: &str) -> Result<String> {
+        let fields = fields_json_array.trim();
+        let parsed: Vec<serde::de::IgnoredAny> =
+            serde_json::from_str(fields).context("fields must be a JSON array")?;
+        let tail = serde_json::to_vec(&metadata_to_tbc(&self.info.metadata, parsed.len()))?;
+        let mut out = String::with_capacity(fields.len() + tail.len() + 16);
+        out.push_str("{\"fields\":");
+        out.push_str(fields);
+        out.push(',');
+        out.push_str(std::str::from_utf8(&tail[1..tail.len() - 1])?);
+        out.push_str("}\n");
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::InputFormat;
+
+    pub(crate) fn dummy_source(rf_hz: f64) -> SourceDesc {
+        SourceDesc {
+            path: "/dev/null".into(),
+            format: InputFormat::S16Le,
+            rf_hz,
+            len_samples: 0,
+            flac_header: None,
+        }
+    }
+
+    #[test]
+    fn every_profile_builds() {
+        for name in profile_names().unwrap() {
+            let spec = Spec::new(&dummy_source(40e6), &name, None)
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let m = &spec.info.metadata;
+            assert!(m.field_width > 0 && m.field_height > 0, "{name}");
+            assert!(m.black_16b_ire < m.white_16b_ire, "{name}");
+        }
+    }
+
+    #[test]
+    fn pal_vhs_params() {
+        let spec = Spec::new(&dummy_source(40e6), "PAL_VHS", None).unwrap();
+        assert_eq!(spec.info.metadata.system, "PAL");
+        assert_eq!(spec.info.color_system, "PAL");
+        assert!(spec.info.has_chroma);
+        assert_eq!(spec.info.field_rate, 50.0);
+        assert_eq!(spec.info.rf_samples_per_field, 800_001);
+        let luma_only = Spec::new(&dummy_source(40e6), "PAL_VHS", Some(r#"{"skip_chroma":true}"#)).unwrap();
+        assert!(!luma_only.info.has_chroma);
+    }
+
+    #[test]
+    fn tbc_json_shape() {
+        let spec = Spec::new(&dummy_source(40e6), "PAL_VHS", None).unwrap();
+        let doc = spec.tbc_json("[]").unwrap();
+        assert!(doc.starts_with("{\"fields\":[],\"pcmAudioParameters\":{"));
+        assert!(doc.ends_with("}}\n"));
+        let v: serde_json::Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(v["videoParameters"]["numberOfSequentialFields"], 0);
+        assert!(spec.tbc_json("{}").is_err());
+    }
+}

@@ -9,14 +9,466 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/**
+ * RF input sample format (the CLI's `--input-format`).
+ */
+typedef enum td_input_format {
+  /**
+   * Unsigned 8-bit samples.
+   */
+  TD_FORMAT_U8 = 0,
+  /**
+   * Signed 8-bit samples.
+   */
+  TD_FORMAT_S8 = 1,
+  /**
+   * Signed little-endian 16-bit samples.
+   */
+  TD_FORMAT_S16LE = 2,
+  /**
+   * Unsigned little-endian 16-bit samples.
+   */
+  TD_FORMAT_U16LE = 3,
+  /**
+   * Little-endian 32-bit float samples.
+   */
+  TD_FORMAT_F32LE = 4,
+  /**
+   * Mono FLAC (MISRC scaled headers supported).
+   */
+  TD_FORMAT_FLAC = 5,
+} td_input_format;
+
+/**
+ * A cancellation flag shared between threads.
+ */
+typedef struct td_cancel td_cancel;
+
+/**
+ * A deterministic export decode (serial or multithreaded stitch).
+ */
+typedef struct td_export td_export;
+
+/**
+ * One decoded field: luma, chroma and metadata. Owned by the caller.
+ */
+typedef struct td_field td_field;
+
+/**
+ * A preview decode session (one serial decoder).
+ */
+typedef struct td_session td_session;
+
+/**
+ * An RF capture: path, format, rate and length. Immutable; shareable.
+ */
+typedef struct td_source td_source;
+
+/**
+ * A resolved decoder configuration (profile + options + source rate).
+ * Immutable; shareable.
+ */
+typedef struct td_spec td_spec;
+
+/**
+ * TBC output parameters of a spec: the `videoParameters` the CLI writes plus
+ * facts the GUI needs. Levels are 16-bit output codes.
+ */
+typedef struct td_video_params {
+  /**
+   * `videoParameters.system` as the CLI writes it: "PAL", "NTSC" or "PAL-M"
+   * (NUL-terminated).
+   */
+  char system[16];
+  /**
+   * The profile's video colour system: "PAL", "NTSC", "SECAM" or
+   * "MONOCHROME" (NUL-terminated). Selects the chroma decoder family;
+   * composite formats carry colour in the luma and report has_chroma false.
+   */
+  char color_system[16];
+  /**
+   * Output samples per line.
+   */
+  uint32_t field_width;
+  /**
+   * Output lines per field.
+   */
+  uint32_t field_height;
+  /**
+   * TBC output sample rate in Hz (4fsc for PAL/NTSC).
+   */
+  double sample_rate;
+  double black_16b_ire;
+  double white_16b_ire;
+  double blanking_16b_ire;
+  int64_t colour_burst_start;
+  int64_t colour_burst_end;
+  int64_t active_video_start;
+  int64_t active_video_end;
+  /**
+   * RF sample rate of the source in Hz.
+   */
+  double rf_sample_rate;
+  /**
+   * Fields per second (50, 59.94...).
+   */
+  double field_rate;
+  /**
+   * Nominal RF samples per field (what the multithreaded decode uses).
+   */
+  uint64_t rf_samples_per_field;
+  /**
+   * 525-line system.
+   */
+  bool is_525;
+  /**
+   * Fields carry a separate chroma plane (colour-under, chroma not skipped).
+   */
+  bool has_chroma;
+  /**
+   * ME-SECAM-style chroma whose carrier phase continues across fields.
+   */
+  bool chroma_phase_continuous;
+} td_video_params;
+
+/**
+ * Per-field metadata (the `.tbc.json` field entry), from `td_field_info`.
+ */
+typedef struct td_field_meta {
+  /**
+   * RF sample at which the field starts (`fileLoc`).
+   */
+  uint64_t file_loc;
+  /**
+   * 1-based position in the session/export output (`seqNo`).
+   */
+  uint64_t seq_no;
+  bool is_first_field;
+  bool detected_first_field;
+  bool is_duplicate_field;
+  /**
+   * Sync confidence, 0..100.
+   */
+  int64_t sync_conf;
+  /**
+   * `fieldPhaseID`.
+   */
+  int64_t field_phase_id;
+  /**
+   * -1: colour killer active for the whole field; 0: colour for the whole
+   * field; n: colour from field line n on.
+   */
+  int64_t burst_start_line;
+  /**
+   * `decodeFaults` bit set; 0 when the field has none.
+   */
+  int64_t decode_faults;
+  /**
+   * VITS black PSNR in dB, NaN when not measured.
+   */
+  double b_psnr;
+  /**
+   * VITS white SNR in dB, NaN when not measured.
+   */
+  double w_snr;
+  /**
+   * `diskLoc`.
+   */
+  double disk_loc;
+  /**
+   * Number of dropout runs (see `td_field_dropouts`).
+   */
+  size_t dropout_count;
+} td_field_meta;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
 
 /**
- * NUL-terminated version string of tdgui-core (static storage).
+ * NUL-terminated version string of tdgui-core (static storage; do not free).
  */
 const char *td_core_version(void);
+
+/**
+ * Release a string returned by this library (error messages included).
+ * NULL is ignored.
+ */
+void td_string_free(char *s);
+
+/**
+ * Guess the input format and RF rate from the file name alone (MISRC/cxadc
+ * conventions: extensions `.flac` `.u8` `.s8` `.s16` `.u16` `.f32`, rate tokens
+ * such as `_40msps`, `28.6msps`, `40mhz`; FLAC and `12-bit`/`misrc` names
+ * default to 40 MHz). Returns true when the format was recognised and stores
+ * it in `*fmt` (if not NULL). `*rf_hz` (if not NULL) receives the rate in Hz,
+ * or 0 when the name states none. The file is not opened.
+ */
+bool td_format_guess(const char *path, enum td_input_format *fmt, double *rf_hz);
+
+/**
+ * Open an RF capture descriptor. `rf_hz` is the RF sample rate in Hz (2 MHz to
+ * 1 GHz). The file is checked (and a FLAC's STREAMINFO read) but no reader is
+ * kept open: every session/export opens its own. Free with `td_source_free`.
+ */
+struct td_source *td_source_open(const char *path,
+                                 enum td_input_format fmt,
+                                 double rf_hz,
+                                 char **err_out);
+
+/**
+ * Length of the capture in RF samples; 0 if unknown. Raw formats: file size /
+ * sample width. FLAC: STREAMINFO total × (rf_hz / STREAMINFO rate), which is
+ * the stated total for an ordinary FLAC and ×1000 for a MISRC FLAC.
+ */
+uint64_t td_source_len_samples(const struct td_source *source);
+
+/**
+ * RF sample rate of the source in Hz.
+ */
+double td_source_rf_hz(const struct td_source *source);
+
+/**
+ * Release a source. Every spec, session and export using it must be freed first.
+ */
+void td_source_free(struct td_source *source);
+
+/**
+ * JSON array of the embedded profile names, sorted (e.g. `["405_BETAMAX",...]`).
+ */
+char *td_profile_names(void);
+
+/**
+ * The decoder options JSON object (every key of resources/decoder-options.json)
+ * with the CLI defaults, and the profile-derived defaults resolved for
+ * `profile` (a profile name or a profile JSON file path): `cafc`,
+ * `fallback_vsync`, `field_order_action`, `fm_audio_notch` and
+ * `disable_burst_hsync`. NULL on error.
+ */
+char *td_profile_defaults_json(const char *profile, char **err_out);
+
+/**
+ * Build a decoder spec. `profile_name_or_path`: an embedded profile name or a
+ * path to a profile JSON file. `options_json`: a JSON object of decoder options
+ * (keys as in resources/decoder-options.json; missing keys take the CLI
+ * defaults; unknown keys are an error); NULL or "" for all defaults. The RF
+ * rate comes from `source` (the `input_format`/`frequency` options are
+ * ignored). Construction validates everything (≈0.1 s). Free with
+ * `td_spec_free`.
+ */
+struct td_spec *td_spec_new(const struct td_source *source,
+                            const char *profile_name_or_path,
+                            const char *options_json,
+                            char **err_out);
+
+/**
+ * Release a spec. Sessions and exports opened with it must be freed first.
+ */
+void td_spec_free(struct td_spec *spec);
+
+/**
+ * The TBC video parameters the decode will report (identical to what the
+ * CLI writes as `videoParameters`), available right after construction.
+ * A zeroed struct for a NULL spec.
+ */
+struct td_video_params td_spec_video_params(const struct td_spec *spec);
+
+/**
+ * A complete `.tbc.json` document: `{"fields":<fields_json_array>,
+ * "pcmAudioParameters":{...},"videoParameters":{...}}` plus a newline, with the
+ * parameter objects exactly as the CLI writes them and
+ * `numberOfSequentialFields` = the array length. `fields_json_array` is a JSON
+ * array of `td_field_info_json` strings joined with "," inside "[...]"; it is
+ * spliced verbatim, so the document is byte-identical to the CLI's for the
+ * same fields. NULL on error.
+ */
+char *td_tbc_json(const struct td_spec *spec, const char *fields_json_array, char **err_out);
+
+/**
+ * A new, untriggered cancellation flag. Free with `td_cancel_free` once no
+ * call uses it any more.
+ */
+struct td_cancel *td_cancel_new(void);
+
+/**
+ * Trigger the flag (any thread). Calls observing it return early.
+ */
+void td_cancel_trigger(const struct td_cancel *cancel);
+
+/**
+ * Clear the flag so it can be reused.
+ */
+void td_cancel_reset(const struct td_cancel *cancel);
+
+/**
+ * Whether the flag is triggered.
+ */
+bool td_cancel_is_triggered(const struct td_cancel *cancel);
+
+/**
+ * Release a flag. NULL is ignored.
+ */
+void td_cancel_free(struct td_cancel *cancel);
+
+/**
+ * Open a preview session: a fresh serial decoder starting at RF sample
+ * `start_sample`, exactly like `tape-decode decode --offset start_sample`
+ * (it opens its own reader and seeks; FLAC seeks via the seek table). No
+ * decoding happens here, except with `secam_servo_passes` 2 on ME-SECAM, where
+ * the first session of a spec runs the calibration decode (~60 fields) once.
+ * Free with `td_session_free`.
+ */
+struct td_session *td_session_open(const struct td_source *source,
+                                   const struct td_spec *spec,
+                                   uint64_t start_sample,
+                                   char **err_out);
+
+/**
+ * Open a preview session for showing RF sample `target_sample` (plan §4.2
+ * seek): the decoder starts `warmup_samples` earlier (2 ×
+ * `rf_samples_per_field` is a good value: a fresh decoder only starts
+ * emitting at a first field after it locked on) and fields with
+ * `file_loc < target_sample` are dropped, so the first field returned is the
+ * first field starting at or after the target. `seq_no` counts delivered
+ * fields from 1. Otherwise like `td_session_open`.
+ */
+struct td_session *td_session_open_seek(const struct td_source *source,
+                                        const struct td_spec *spec,
+                                        uint64_t target_sample,
+                                        uint64_t warmup_samples,
+                                        char **err_out);
+
+/**
+ * Decode forward and store up to `max_fields` new fields in `out[0..n)`
+ * (caller-owned array of at least `max_fields` pointers; each field is then
+ * owned by the caller and freed with `td_field_free`). Returns n ≥ 0, or -1
+ * on error (`*err_out` set). Returns as soon as one of these holds:
+ * `max_fields` fields are ready; the decoder has consumed at least
+ * `max_samples` RF samples during this call (0 = no limit; use it to notice
+ * long stretches without fields); `cancel` (may be NULL) is triggered
+ * (checked before every input chunk, about one field of samples); or the
+ * input ended (`td_session_eof`). Fields decoded beyond `max_fields` are kept
+ * for the next call. Fields are numbered `seq_no` 1, 2, ... per session.
+ */
+int td_session_next(struct td_session *session,
+                    struct td_field **out,
+                    int max_fields,
+                    uint64_t max_samples,
+                    const struct td_cancel *cancel,
+                    char **err_out);
+
+/**
+ * The RF sample the decoder has consumed up to: everything before it is done
+ * with. Starts near the session's start sample.
+ */
+uint64_t td_session_position(const struct td_session *session);
+
+/**
+ * True once the input is exhausted and every decoded field has been returned.
+ */
+bool td_session_eof(const struct td_session *session);
+
+/**
+ * The video parameters as this session's decoder reports them (`DecoderMetadata`),
+ * available once it has decoded a field. Returns false (leaving `*out`
+ * untouched) before that. They equal `td_spec_video_params`.
+ */
+bool td_session_video_params(const struct td_session *session,
+                             const struct td_spec *spec,
+                             struct td_video_params *out);
+
+/**
+ * Release a session. NULL is ignored.
+ */
+void td_session_free(struct td_session *session);
+
+/**
+ * The field's metadata. A zeroed struct for NULL.
+ */
+struct td_field_meta td_field_info(const struct td_field *field);
+
+/**
+ * The field's encoded 16-bit luma, `field_width × field_height` samples in
+ * line order, exactly as the CLI writes it to `.tbc` (native endianness).
+ * `*len` (if not NULL) receives the sample count. Owned by the field.
+ */
+const uint16_t *td_field_luma(const struct td_field *field, size_t *len);
+
+/**
+ * The field's 16-bit chroma exactly as the CLI writes it to `_chroma.tbc`
+ * (same geometry as the luma), or NULL (with `*len` = 0) when the spec has no
+ * chroma. Owned by the field.
+ */
+const uint16_t *td_field_chroma(const struct td_field *field, size_t *len);
+
+/**
+ * Dropout run `i` (0 ≤ i < dropout_count): 1-based field line and the
+ * [startx, endx) sample range on it, as in the `.tbc.json` `dropOuts`.
+ * Returns false when `i` is out of range.
+ */
+bool td_field_dropouts(const struct td_field *field,
+                       size_t i,
+                       uint32_t *field_line,
+                       uint32_t *startx,
+                       uint32_t *endx);
+
+/**
+ * The field's `.tbc.json` entry, serialized exactly as the CLI writes it.
+ */
+char *td_field_info_json(const struct td_field *field);
+
+/**
+ * Release a field. NULL is ignored.
+ */
+void td_field_free(struct td_field *field);
+
+/**
+ * Start a deterministic export decode in background threads: the same fields
+ * as `tape-decode decode --offset in_sample` (with `--mt-threads threads
+ * --mt-distance-size distance` when `threads` > 0; serial when 0), truncated
+ * to the fields with `file_loc < out_sample` (`out_sample` 0 = to the end of
+ * input). The decode stops at the first field at or past `out_sample`.
+ * `--secam-servo-passes 2` calibrates at `in_sample` as the CLI does at its
+ * offset. Fields are numbered `seq_no` 1, 2, ... Free with `td_export_free`.
+ */
+struct td_export *td_export_open(const struct td_source *source,
+                                 const struct td_spec *spec,
+                                 uint64_t in_sample,
+                                 uint64_t out_sample,
+                                 int threads,
+                                 int distance,
+                                 char **err_out);
+
+/**
+ * Store up to `max` next fields in `out[0..n)` (caller-owned array; each field
+ * then owned by the caller). Blocks until at least one field is ready, the
+ * export ends or `cancel` (may be NULL; polled every 20 ms) is triggered.
+ * Returns n ≥ 0 (0 with `td_export_eof` true at the end, or 0 on cancel), or
+ * -1 on a decode error (`*err_out` set; the export is then over).
+ */
+int td_export_next(struct td_export *exp,
+                   struct td_field **out,
+                   int max,
+                   const struct td_cancel *cancel,
+                   char **err_out);
+
+/**
+ * True once every field of the export has been returned (or it failed).
+ */
+bool td_export_eof(const struct td_export *exp);
+
+/**
+ * Progress: `file_loc` of the latest field the decode produced (may be ahead
+ * of what `td_export_next` returned so far); `in_sample` before the first.
+ */
+uint64_t td_export_position(const struct td_export *exp);
+
+/**
+ * Stop the export (if still running), join its threads and release it.
+ * Mid-stream this returns once each decoder thread finishes its current
+ * input chunk (well under a second). NULL is ignored.
+ */
+void td_export_free(struct td_export *exp);
 
 #ifdef __cplusplus
 }  // extern "C"

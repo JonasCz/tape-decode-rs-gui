@@ -1,0 +1,224 @@
+//! RF input descriptors (plan §4.1): format guessing, length, and opening an
+//! independent reader per session/export.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context as _, Result};
+
+use crate::flac::read_stream_info;
+use crate::reader::{open_source, DecodeReader, SampleFormat};
+
+/// Input sample rates the decoder accepts, in Hz (tape-decode `INPUT_RATE_MHZ`).
+pub const RF_HZ_RANGE: std::ops::RangeInclusive<f64> = 2.0e6..=1000.0e6;
+
+/// RF input format (the CLI's `--input-format`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputFormat {
+    U8,
+    S8,
+    S16Le,
+    U16Le,
+    F32Le,
+    Flac,
+}
+
+impl InputFormat {
+    pub fn sample_format(self) -> SampleFormat {
+        match self {
+            Self::U8 => SampleFormat::U8,
+            Self::S8 => SampleFormat::S8,
+            Self::S16Le => SampleFormat::S16LE,
+            Self::U16Le => SampleFormat::U16LE,
+            Self::F32Le => SampleFormat::F32LE,
+            Self::Flac => SampleFormat::Flac,
+        }
+    }
+
+    /// Bytes per sample of a raw format; `None` for FLAC.
+    pub fn raw_width(self) -> Option<u64> {
+        match self {
+            Self::U8 | Self::S8 => Some(1),
+            Self::S16Le | Self::U16Le => Some(2),
+            Self::F32Le => Some(4),
+            Self::Flac => None,
+        }
+    }
+}
+
+/// Guess the input format and RF rate from a capture's file name (MISRC and
+/// cxadc naming conventions). Returns the format if the extension (or a
+/// format token in the name) identifies one, and the rate in Hz if the name
+/// states one (`40msps`, `28.6msps`, `40mhz`, `_40m_`...). FLAC and
+/// MISRC-style names (`12-bit`, `misrc`) default to 40 MHz when no rate is
+/// stated; otherwise the rate is `None`. No file content is inspected.
+pub fn guess_format(path: &Path) -> (Option<InputFormat>, Option<f64>) {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let from_token = |token: &str| match token {
+        "flac" => Some(InputFormat::Flac),
+        "u8" | "r8" | "cxadc" => Some(InputFormat::U8),
+        "s8" => Some(InputFormat::S8),
+        "s16" | "s16le" | "r16" | "i16" => Some(InputFormat::S16Le),
+        "u16" | "u16le" => Some(InputFormat::U16Le),
+        "f32" | "f32le" | "float" => Some(InputFormat::F32Le),
+        _ => None,
+    };
+    let tokens: Vec<&str> = name
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .flat_map(|t| t.split('.'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let format = from_token(&ext).or_else(|| tokens.iter().rev().find_map(|t| from_token(t)));
+
+    // Rates are looked for in the name without its extension, keeping
+    // decimal points ("28.636msps").
+    let stem = path
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let rate_tokens: Vec<&str> = stem
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut rate = None;
+    for token in &rate_tokens {
+        // A number followed by a rate unit, within one token: "40msps", "28.636mhz", "40m".
+        let digits_end = token
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(token.len());
+        if digits_end == 0 {
+            continue;
+        }
+        let (number, unit) = token.split_at(digits_end);
+        let Ok(value) = number.parse::<f64>() else {
+            continue;
+        };
+        let hz = match unit {
+            "msps" | "mhz" | "m" | "ms" => value * 1e6,
+            "ksps" | "khz" => value * 1e3,
+            _ => continue,
+        };
+        if RF_HZ_RANGE.contains(&hz) {
+            rate = Some(hz);
+            break;
+        }
+    }
+    // Sample rates written with a separate unit token: "40_msps".
+    if rate.is_none() {
+        for pair in rate_tokens.windows(2) {
+            if let (Ok(value), "msps" | "mhz") = (pair[0].parse::<f64>(), pair[1]) {
+                if RF_HZ_RANGE.contains(&(value * 1e6)) {
+                    rate = Some(value * 1e6);
+                    break;
+                }
+            }
+        }
+    }
+    let misrc_hint = name.contains("misrc") || name.contains("12-bit") || name.contains("12bit");
+    if rate.is_none() && (format == Some(InputFormat::Flac) || misrc_hint) {
+        rate = Some(40e6);
+    }
+    (format, rate)
+}
+
+/// An RF capture: path, format and rate. Opening one validates it; readers are
+/// opened per session/export (they run concurrently on different threads).
+#[derive(Clone, Debug)]
+pub struct SourceDesc {
+    pub path: PathBuf,
+    pub format: InputFormat,
+    pub rf_hz: f64,
+    /// RF samples in the file; 0 if unknown.
+    pub len_samples: u64,
+    /// FLAC STREAMINFO rate/total, for information.
+    pub flac_header: Option<(u32, u64)>,
+}
+
+impl SourceDesc {
+    pub fn open(path: &Path, format: InputFormat, rf_hz: f64) -> Result<Self> {
+        if !RF_HZ_RANGE.contains(&rf_hz) {
+            bail!("RF sample rate must be from 2 to 1000 MHz, not {rf_hz} Hz");
+        }
+        let meta = std::fs::metadata(path)
+            .with_context(|| format!("failed to open input {}", path.display()))?;
+        if !meta.is_file() {
+            bail!("{} is not a regular file", path.display());
+        }
+        let (len_samples, flac_header) = match format.raw_width() {
+            Some(width) => (meta.len() / width, None),
+            None => {
+                let info = read_stream_info(path)?;
+                if info.channels != 1 {
+                    bail!(
+                        "only mono FLAC input is supported, found {} channels",
+                        info.channels
+                    );
+                }
+                if info.sample_rate == 0 {
+                    bail!("FLAC STREAMINFO states a sample rate of 0");
+                }
+                // D1: MISRC states rate and total divided by 1000; scaling by the
+                // RF/header rate ratio is the identity for an ordinary FLAC.
+                let len = if info.total_samples == 0 {
+                    0
+                } else {
+                    (info.total_samples as f64 * (rf_hz / f64::from(info.sample_rate))).round()
+                        as u64
+                };
+                (len, Some((info.sample_rate, info.total_samples)))
+            }
+        };
+        // Fail early on files the reader cannot open (e.g. a FLAC symphonia rejects).
+        let source = Self {
+            path: path.to_path_buf(),
+            format,
+            rf_hz,
+            len_samples,
+            flac_header,
+        };
+        source.open_reader()?;
+        Ok(source)
+    }
+
+    /// A new, independent reader positioned at sample 0.
+    pub fn open_reader(&self) -> Result<DecodeReader> {
+        let file = File::open(&self.path)
+            .with_context(|| format!("failed to open input {}", self.path.display()))?;
+        Ok(DecodeReader::new(open_source(file, self.format.sample_format())?))
+    }
+
+    /// The rate in MHz, as `DecodeRequest::inputfreq` takes it.
+    pub fn rf_mhz(&self) -> f64 {
+        self.rf_hz / 1e6
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guesses() {
+        let g = |s: &str| guess_format(Path::new(s));
+        assert_eq!(
+            g("/x/video_rf_12-bit_40msps.flac"),
+            (Some(InputFormat::Flac), Some(40e6))
+        );
+        assert_eq!(g("capture.flac"), (Some(InputFormat::Flac), Some(40e6)));
+        assert_eq!(g("tape_28msps.u8"), (Some(InputFormat::U8), Some(28e6)));
+        assert_eq!(g("tape_28.636msps.u8"), (Some(InputFormat::U8), Some(28.636e6)));
+        assert_eq!(g("slice_10s_3s.s16"), (Some(InputFormat::S16Le), None));
+        assert_eq!(g("cap_40mhz.u16"), (Some(InputFormat::U16Le), Some(40e6)));
+        assert_eq!(g("cap_20_msps.f32"), (Some(InputFormat::F32Le), Some(20e6)));
+        assert_eq!(g("cap.s8"), (Some(InputFormat::S8), None));
+        assert_eq!(g("misrc_capture.raw"), (None, Some(40e6)));
+        assert_eq!(g("notes.txt"), (None, None));
+    }
+}

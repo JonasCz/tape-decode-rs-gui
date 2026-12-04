@@ -1,0 +1,313 @@
+# Upstream tracking and divergence log
+
+This is the divergence log of plan §3.2 / §9. Upstreams are pinned git
+submodules under `third_party/` and are **never edited in place**. Code we need
+from them in modified form is copied into this repository with a provenance
+header and `// LOCAL:` markers, listed in `docs/upstream-files.txt`, and diffed
+against the pinned submodule by `scripts/upstream-diff.sh`.
+
+Keep this file current with every change that adds, removes or alters a
+divergence. Sections are appended to by component (tape-decode-rs, tbc-tools);
+keep the headings.
+
+## 1. Pinned revisions
+
+| Submodule | Path | Pinned commit | Notes |
+|---|---|---|---|
+| tape-decode-rs | `third_party/tape-decode-rs` | `a2206f011e35135526e9cb42c01570e5eb7ed42c` ("profiles: build the VHS family from system and speed bases") | Library crate `tape-decode` used unmodified as a path dependency of `rust/tdgui-core`. |
+| tbc-tools | `third_party/tbc-tools` | `e57936d6615164864c6bd1560e86dce081b28b6b` | Built from our own CMake lists (D4). |
+
+`rust/tdgui-core/Cargo.lock` mirrors the dependency versions of
+`third_party/tape-decode-rs/Cargo.lock` (realfft, rustfft, sci-rs, symphonia…),
+so our decode is bit-identical to the upstream CLI built with the same
+`-C target-cpu`. Re-sync it on every bump (step 4 below).
+
+## 2. Copied and patched files
+
+The machine-readable list is `docs/upstream-files.txt` (kinds: `copy`,
+`partial`, `derived`, `patched`). Each local file names its upstream path and
+commit in a header between `UPSTREAM-PROVENANCE` and `END-PROVENANCE`.
+
+### 2.1 tape-decode-rs (`rust/tdgui-core/src/upstream/`)
+
+| Local file | Upstream file | Kind | Local changes | Why |
+|---|---|---|---|---|
+| `reader.rs` | `crates/tape-decode-cli/src/reader.rs` | copy | none | Raw readers + `SampleSource`/`DecodeReader` (D2). |
+| `flac.rs` | `crates/tape-decode-cli/src/flac.rs` | copy | `StreamInfoTotalHidden` wrapper; STREAMINFO parser appended | MISRC FLAC (D1). |
+| `metadata.rs` | `crates/tape-decode-cli/src/metadata.rs` | copy | none | `.tbc.json` `videoParameters`/`pcmAudioParameters` (D2). |
+| `fields_match.rs` | `crates/tape-decode-cli/src/fields_match.rs` | copy | none | MSRE used by the MT stitch (D2). |
+| `decode.rs` | `crates/tape-decode-cli/src/decode.rs` | copy | `FieldSink` instead of `DecodeWriter`; cancel hooks; out-sample bound; `Tape` seeks to the first needed sample | Serial decode, SECAM calibration, MT stitcher (D2). |
+| `profiles/mod.rs` | `crates/tape-decode-cli/src/profiles/mod.rs` | copy | `include_str!` paths point into the submodule | Profile resolution; the JSON tables are **not** copied (D2). |
+| `cli.rs` | `crates/tape-decode-cli/src/cli.rs` | partial | value enums derive serde instead of clap; `run_decode` (cli.rs:383-590) split into `resolve_profile` / `build_request` / `wants_secam_calibration` / `run_secam_calibration`; `inputfreq` from the source, `skip_chroma` an option, `rf_export_raw_tbc` false | `DecodeRequest` construction (D2). |
+| `spec_metadata.rs` | `crates/tape-decode/src/decode/mod.rs` (`Decoder::metadata`), `decode/field.rs` (out scale, line count), `spec.rs` (black IRE, colour system) | derived | re-expressed over the public `DecodeRequest` | TBC video parameters before any field decodes (D5). |
+
+The CLI-only `writer.rs`, `os.rs`, `main.rs` and the `compare`/`write-profile`
+subcommands are not copied. `src/options.rs` is our own serde mirror of
+`DecodeArgs` (same field names and types as the clap struct) and must follow
+upstream option changes; `resources/decoder-options.json` describes it for the
+GUI (a unit test keeps both in sync).
+
+### 2.2 tbc-tools (`src/thirdparty_patched/tbc-tools/`)
+
+Patched copies go under `src/thirdparty_patched/tbc-tools/`, keep the
+upstream relative path below `third_party/tbc-tools/`, carry the same
+provenance header (with `//` comments) and are listed as `patched` in
+`docs/upstream-files.txt`. The current list (D3, D6, D7) is in §6.2.
+
+## 3. Upstream API surfaces we depend on
+
+### 3.1 tape-decode (library crate, unmodified)
+
+- `Decoder::new(Arc<DecoderSpec>, start_sample)`, `Decoder::decode(window, window_start, final_chunk) -> (consumed, Vec<WriteableField>)`, `Decoder::metadata()`, `Decoder::secam_lo_trim()`; an empty-window `decode` reports the first sample needed without side effects.
+- `DecoderSpec::new(&DecodeRequest)`, `readlen()`, `samples_per_field()`, `decodes_chroma()`, `chroma_phase_continuous()`.
+- `DecodeRequest` (all fields, built in `upstream/cli.rs`), `DecodeProfile { sys_params, decoder_params, decode_options }`, `SysParams` (read by `spec_metadata.rs`: `color_system`, `frame_lines`, `line_period`, `outlinelen`, `ire0`, `hz_ire`, `vsync_ire`, `output_zero`, `color_burst_us`, `active_video_us`, `fps`), `DecoderParams::is_composite_color`, `DecodeOptions` (profile defaults), `LineSystem::line_count`, `ColorSystem`, `FieldOrderAction`, `WowInterpolation`, `Ire0Adjust`, `NotchFilter`.
+- `WriteableField { info: FieldInfoEntry }`, `luma() -> &LumaOutput`, `chroma()`, `chroma_output()` (second NTSC colour frame inverted), `set_sequence_position(seq_no)`.
+- `FieldInfoEntry` (serde field names define the `.tbc.json` entry), `DropOuts`, `VitsMetrics`, `DecoderMetadata`, `BLOCKSIZE`.
+- Behaviour relied on: a fresh decoder emits its first field only at a detected *first* field after locking on (up to ~2 fields after the start); the MT stitch is deterministic for fixed parameters.
+
+### 3.2 symphonia (via the copied `flac.rs`)
+
+`FlacReader::seek` rejects timestamps past `Track::num_frames` (the STREAMINFO
+total), and `num_frames` is private to the reader (symphonia-bundle-flac 0.6.0,
+`demuxer.rs`). D1 depends on a total of 0 meaning "unknown" there. The reader
+test `flac_normal_and_misrc` asserts the stock behaviour so a fix upstream is
+noticed.
+
+### 3.3 tbc-tools
+
+See §6.3.
+
+## 4. Divergences
+
+### D1 — MISRC FLAC sample count and seeking (tape-decode-rs, copy)
+
+MISRC writes FLAC `STREAMINFO` with the sample rate **and** the total sample
+count divided by 1000 (e.g. 40000 Hz, 3,009,413 samples for 75.2 s at 40 MHz);
+frame headers use the same rate, the SEEKTABLE carries real sample numbers.
+Upstream takes the header total literally: `--offset` past it yields 0 fields
+(verified with the pinned CLI at offset 2.8e9 on the sample capture), because
+symphonia's seek returns `OutOfRange` for any target past the stated total.
+
+Ours (`upstream/flac.rs`, `source.rs`):
+- RF length = `header_total × rf_hz / header_rate` (identity when they agree,
+  ×1000 for MISRC). Files are assumed correct; no other heuristics.
+- The FLAC is read through `StreamInfoTotalHidden`, which presents the 36-bit
+  STREAMINFO total as 0 (= unknown) to symphonia. Seeks past the header total
+  then work (SEEKTABLE + binary search), and reading never stops at it.
+  Nothing else changes (MD5 is not verified on decode).
+- Tests: `tests::readers::flac_normal_and_misrc` (synthetic MISRC-style FLAC:
+  ffmpeg FLAC with the STREAMINFO total patched to /1000; full read, seeks near
+  the end), `tests::golden::golden_session_seek_misrc_flac` (seeks at 10 s,
+  70 s and 74 s of the real capture).
+
+### D2 — CLI-only pieces copied into tdgui-core (tape-decode-rs, copy)
+
+Readers, profile resolution, request building, `.tbc.json` metadata types and
+the serial/MT decode drivers live only in the CLI crate. They are copied into
+`rust/tdgui-core/src/upstream/` (table in §2.1). Local changes are limited to
+visibility/plumbing, error and cancel hooks, and:
+- `decode.rs`: fields go to a `FieldSink` trait object instead of the CLI's
+  file writer; the MT orchestrator takes an exclusive `end` sample and never
+  spawns segments starting past it (the sink stops at the first field with
+  `file_loc ≥ end`; earlier fields are unaffected, so a bounded export equals
+  the CLI's output truncated at `end`); the `Tape` seeks a seekable source to
+  the first sample needed instead of streaming from sample 0 (identical
+  samples reach the decoders; avoids decoding a whole FLAC prefix); worker
+  stop flags are raised together on teardown.
+- `cli.rs`: `inputfreq` comes from the `td_source` rate; luma-only is the
+  `skip_chroma` option instead of an absent `--chroma-out`; raw f32 luma is
+  never requested; SECAM calibration takes a cancel flag.
+
+Equivalence is checked by `tests::golden::golden_export_matches_cli`
+(bit-identical `.tbc`, `_chroma.tbc`, `.tbc.json` vs the CLI, MT and serial).
+
+### D3 — tbc-tools dropout correction on in-memory windows (tbc-tools, copy)
+
+See §6.4 (D3).
+
+### D4 — tbc-tools built from our own CMake lists (tbc-tools, build)
+
+See §6.4 (D4) and `cmake/TbcTools.cmake`. D6 (comb.cpp without ONNX Runtime)
+and D7 (tbc-tools logic re-expressed in `src/stages/`) are in §6.4 too.
+
+### D5 — TBC video parameters derived from the request (tape-decode-rs, derived)
+
+`Decoder::metadata()` is only available after a field has been decoded, and
+the `DecoderSpec` fields it reads are crate-private. `spec_metadata.rs`
+re-derives the same values from the public `DecodeRequest` (sys params, NTSC-J,
+level adjust, composite colour) so `td_spec_video_params` is available right
+after spec construction. The golden session tests assert it equals
+`Decoder::metadata()` bit for bit, and the export golden test that the whole
+`.tbc.json` equals the CLI's. Review it by hand on every bump
+(`scripts/upstream-diff.sh --upstream-changes spec_metadata`).
+
+## 5. Bump procedure
+
+1. `git -C third_party/<name> fetch && git -C third_party/<name> checkout <rev>`.
+2. `scripts/upstream-diff.sh --upstream-changes` — what changed upstream in
+   every file we copied or derived from, since the commit in our headers.
+   Port relevant changes into the copies (keep `// LOCAL:` markers; keep the
+   local changes minimal) and re-check the derived file by hand.
+3. Update the commit in every provenance header (and §1 above), then
+   `scripts/upstream-diff.sh --check` must pass. `scripts/upstream-diff.sh`
+   (or `--stat`) shows the remaining local changes for review.
+4. tape-decode-rs: re-sync `rust/tdgui-core/Cargo.lock` with upstream's
+   (`cp third_party/tape-decode-rs/Cargo.lock rust/tdgui-core/Cargo.lock`, then
+   `cargo build` inside `rust/tdgui-core` re-adds our own dependencies while
+   keeping the shared versions).
+5. Options: compare upstream `DecodeArgs` (cli.rs) with `src/options.rs` and
+   `resources/decoder-options.json` — new, renamed or re-defaulted flags. The
+   `cargo test` unit tests catch struct/schema drift; `DecodeRequest` changes
+   surface as compile errors in `upstream/cli.rs`.
+6. Run the golden tests (acceptance gate): build the upstream CLI from the new
+   submodule with the same `RUSTFLAGS` as the tests, then
+   `TDGUI_SAMPLE_DIR=<samples> TDGUI_TD_CLI=<cli> RUSTFLAGS="-C target-cpu=native" cargo test --release -- --test-threads=1`
+   in `rust/tdgui-core`. Export output must be bit-identical to the CLI.
+7. Update this file (revisions, file table, API surfaces, divergences).
+
+## 6. tbc-tools
+
+Everything specific to tbc-tools (chroma stage, dropout correction): the
+details behind §2.2, §3.3 and D3/D4/D6/D7, plus its tests and bump steps.
+
+### 6.1 Pinned revision
+
+`third_party/tbc-tools` at `e57936d6615164864c6bd1560e86dce081b28b6b`. Never
+edited; running its Python leaves `__pycache__` in the submodule, so use
+`PYTHONDONTWRITEBYTECODE=1` (see 6.6).
+
+### 6.2 Copied, patched and derived files
+
+| Local file | Upstream file | Kind | Local changes | Why |
+|---|---|---|---|---|
+| `src/thirdparty_patched/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.h` | `src/tbc-dropout-correct/dropoutcorrect.h` | patched | no QThread/Q_OBJECT/`run()`/abort flag/`CorrectorPool`; constructor from `VideoParameters`; public `correctFrame()`; `Statistics` public | D3 |
+| `src/thirdparty_patched/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.cpp` | `src/tbc-dropout-correct/dropoutcorrect.cpp` | patched | `run()` replaced by `correctFrame()` (its per-frame body, single source); algorithm unchanged | D3 |
+| `src/thirdparty_patched/tbc-tools/src/tbc-chroma-decoder/comb.cpp` | `src/tbc-chroma-decoder/comb.cpp` | patched | `LDCHROMA_HAS_ONNX` (we set 0): ONNX/CUDA provider helpers and the embedded-model include compiled out; `split3DnnTransform` takes upstream's "nnTransform3D unavailable" fallback | D6 |
+| `src/thirdparty_patched/tbc-tools/stubs/onnxruntime_cxx_api.h` | (none: stands in for ONNX Runtime's header included by upstream `comb.h`) | local | empty header | D6 |
+| `src/stages/tbcadapter.cpp` | `src/library/tbc/tbcmetadata.cpp` | derived | `VideoParameters::read` + `initialiseVideoSystemParameters` (fSC table, line defaults), `getNumberOfFrames`/`getFieldNumber` pairing | D7 |
+| `src/stages/chromastage.cpp` | `src/tbc-chroma-decoder/main.cpp`, `decoderpool.cpp`, `sourcefield.cpp` | derived | option validation / decoder set-up, `DecoderPool::process` ordering, `applyFullFrameDecodeBounds` (verbatim), `SourceField::loadFields` from memory | D7 |
+
+The matching entries in `docs/upstream-files.txt`:
+
+```
+# --- tbc-tools (D3, D6, D7) ----------------------------------------------------
+patched  src/thirdparty_patched/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.h    third_party/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.h
+patched  src/thirdparty_patched/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.cpp  third_party/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.cpp
+patched  src/thirdparty_patched/tbc-tools/src/tbc-chroma-decoder/comb.cpp             third_party/tbc-tools/src/tbc-chroma-decoder/comb.cpp
+derived  src/stages/tbcadapter.cpp      third_party/tbc-tools/src/library/tbc/tbcmetadata.cpp
+derived  src/stages/chromastage.cpp     third_party/tbc-tools/src/tbc-chroma-decoder/main.cpp
+derived  src/stages/chromastage.cpp     third_party/tbc-tools/src/tbc-chroma-decoder/decoderpool.cpp
+derived  src/stages/chromastage.cpp     third_party/tbc-tools/src/tbc-chroma-decoder/sourcefield.cpp
+derived  src/stages/chromastage.cpp     third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/process/wrapper/wrapper_tbc_chroma_decoder.py
+derived  src/stages/dropoutcorrector.cpp third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/process/wrapper/wrapper_tbc_dropout_correct.py
+```
+
+Shipped data: `resources/export-profiles.json` is tbc-video-export's
+`--dump-default-config` output plus a leading `_provenance` key.
+
+### 6.3 API surfaces we depend on
+
+- `TbcMetaData::VideoParameters`, `TbcMetaData::Field` (+ `VitsMetrics`,
+  `DropOuts`), `TbcMetaData::LineParameters::applyTo`, `parseVideoSystemName`,
+  `VideoSystem`.
+- `SourceField { field, data, guide, fieldNumber }` and the layout contract of
+  `SourceField::loadFields` (look-behind / frames / look-ahead, two entries per
+  frame, blank frames = black with frame 1's metadata, second field shifted by
+  2 samples when `isSubcarrierLocked` on 625-line PAL/SECAM).
+- `ComponentFrame` (`init`, `y/u/v`, `getY`, `setY`); `OutputWriter`
+  (`Configuration`, `updateConfiguration` adjusting `VideoParameters` for
+  padding, `getStreamHeader`, `convert`).
+- Decoder classes called directly (not through `DecoderPool`/`DecoderThread`):
+  `PalColour::updateConfiguration/decodeFrames`, `Comb::updateConfiguration/decodeFrames`,
+  `MonoDecoder(MonoConfiguration)::configure/decodeFrames`,
+  `SecamDecoder(SecamConfiguration)::configure/decodeFrames`,
+  `SecamPredemodDecoder(SecamConfiguration)::configure/decodeFrames`, their
+  `Configuration` structs and `getLookBehind/getLookAhead`,
+  `TransformPal3D::getLookBehind/getLookAhead`.
+- `DropOutCorrect` algorithm (patched copy, D3) and `Filters` (library).
+- tbc-video-export behaviour mirrored in C++: export modes and per-TBC
+  decoder options (`program_state.py`, `wrapper_tbc_chroma_decoder.py`),
+  dropout-correct `-i` / `--overcorrect` rules
+  (`wrapper_tbc_dropout_correct.py`), default decoders per system
+  (`common/video_system.py`).
+
+### 6.4 Divergences
+
+#### D3 — dropout correction on in-memory windows (tbc-tools, patched)
+
+`DropOutCorrect` is a `QThread` that pulls frames from a file-reading
+`CorrectorPool`. The patched copy drops the thread/pool plumbing and exposes
+`correctFrame()` (the per-frame body of `run()` for one source) on in-memory
+`SourceVideo::Data`. `TbcDropoutCorrector` (src/stages) wraps it behind our
+`DropoutCorrector` interface and applies it to the luma and chroma planes
+separately, as tbc-video-export runs tbc-dropout-correct once per TBC. Multi-
+source correction (VBI frame mapping, several captures) is not carried over.
+Checked by `tests/stages` `stages_dropoutcorrector`: bit-identical to the
+upstream tool (built unmodified as `tdgui-ref-dropout-correct`) on both TBCs,
+intra/inter-field × overcorrect, with the sample's own dropouts and with ~1600
+synthetic spans (burst, burst/active boundary, line ends, adjacent lines).
+
+#### D4 — tbc-tools built from our own CMake lists (tbc-tools, build)
+
+`cmake/TbcTools.cmake` defines `tbc-library` (dropouts, filters, jsonio,
+logging, sourcevideo, sqliteio, tbcmetadata; Qt6::Sql only for sqliteio; no
+VBI), `tbc-chroma` (all decoder classes, DecoderPool/OutputWriter, no
+`main.cpp`, `LDCHROMA_HAS_CUDA=0`, `LDCHROMA_HAS_ONNX=0`), `tbc-dropout` (D3)
+and `tdgui-stages` (src/stages). Upstream sources are compiled with `-w`.
+Upstream's own CMake (CUDA detection, ONNX Runtime required, model embedding)
+is not used. A bump must compare the source lists with
+`src/library/CMakeLists.txt` and `src/tbc-chroma-decoder/CMakeLists.txt`.
+
+#### D6 — chroma decoder without ONNX Runtime / CUDA (tbc-tools, patched)
+
+Upstream `comb.cpp` links ONNX Runtime unconditionally (NN Transform 3D
+decoder; optional CUDA provider) and `comb.h` includes its header. We do not
+want that dependency: the patched `comb.cpp` compiles the ONNX code out behind
+`LDCHROMA_HAS_ONNX=0`, and an empty stub `onnxruntime_cxx_api.h` (first on the
+`tbc-chroma` include path) satisfies the unmodified `comb.h`. If the NN path is
+ever reached it behaves like upstream's "nnTransform3D unavailable" fallback
+(2D chroma). `ChromaStage` lists `nntsc3d` as unavailable and refuses
+`nntsc3d`/`nntransform3d`/`nnTransform3D`. All other decoders are unaffected
+(golden tests).
+
+#### D7 — tbc-tools logic re-expressed in our stages (tbc-tools, derived)
+
+To run the decoders without files, `src/stages` re-expresses small pieces of
+upstream logic (§6.2): the `.tbc.json` → `VideoParameters` conversion and fSC
+table, frame pairing, `DecoderPool::process` ordering and full-frame bounds,
+`SourceField::loadFields`, and tbc-video-export's Y/C merge rules (Y from the
+luma TBC decoded with the luma decoder and `--chroma-gain 0`; U/V from the
+chroma TBC with `--luma-nr 0`). The golden test `stages_chromastage` compares
+`ChromaStage` against `tbc-chroma-decoder` (upstream `main.cpp` built against
+our `tbc-chroma`) bit for bit: PAL 2D, Transform 2D/3D, SECAM FM, SECAM
+pre-demod, mono, Y/C merge and combined, gain/phase/NR, simple-PAL, threshold,
+padding, line overrides (odd first line → BFF), full frame, black-and-white,
+y4m headers. NTSC comb decoders are not covered (no NTSC sample yet).
+
+Known upstream behaviour kept as is: `SecamDecoder` prints `SECAMDIAG` /
+`SECAMINPUT` diagnostics to stderr for every field.
+
+### 6.5 Tests
+
+```
+TDGUI_SAMPLE_DIR=/path/to/samples \
+TDGUI_TAPE_DECODE=/path/to/tape-decode   # or -DTDGUI_TAPE_DECODE_CLI=... at configure
+ctest --test-dir build -R stages_
+```
+
+`stages_testdata` (fixture) runs `tape-decode decode --input-format s16le
+--frequency 40 --profile PAL_VHS` on `slice_10s_3s.s16` once into
+`build/tests/stages/testdata`; without the sample or CLI the golden cases skip.
+
+### 6.6 Bump steps (tbc-tools)
+
+1. Check out the new revision; `scripts/upstream-diff.sh --upstream-changes tbc-tools`.
+2. Port upstream changes into the three patched files; re-check D7 sources by hand
+   (`tbcmetadata.cpp` defaults/reader, `decoderpool.cpp`, `sourcefield.cpp`,
+   `main.cpp` option handling, tbc-video-export wrappers).
+3. Compare our source lists with upstream's `CMakeLists.txt` files (new
+   decoder sources, new dependencies) and `ChromaOptions` with `main.cpp`'s options.
+4. Regenerate `resources/export-profiles.json`:
+   `cd $(mktemp -d) && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<repo>/third_party/tbc-tools/src/tbc-video-export/src python3 -m tbc_video_export --dump-default-config`
+   and re-add the `_provenance` key with the new commit.
+5. Run `ctest -R stages_` with the sample: all golden cases must pass.
