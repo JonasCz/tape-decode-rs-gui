@@ -30,6 +30,15 @@ public:
     void previewSeconds(double n);  // buffer adaptively, then play N seconds
     void stop();
     void toggle();
+    // Loop: Play (not Preview) seeks back to `begin` and continues when it
+    // reaches `end` (0 = the end of the capture).
+    void setLoop(bool on) { m_loop = on; }
+    bool loop() const { return m_loop; }
+    void setLoopRange(quint64 begin, quint64 end)
+    {
+        m_loopBegin = begin;
+        m_loopEnd = end;
+    }
     // Frames that must be buffered before playing N seconds at rate R when
     // decoding runs at r frames/s: N·R·(1 − r/R), at least a few frames.
     static int preRollFrames(double seconds, double R, double r);
@@ -39,11 +48,16 @@ signals:
     // Seconds until playback starts (buffering), or -1 when unknown.
     void bufferingProgress(double secondsLeft, int buffered, int needed);
     void behindChanged(bool behind);
+    // Looping: jumped back to the loop start.
+    void looped(quint64 sample);
 
 private:
     void tick();
     void startPlaying();
     void setState(State s);
+    bool loopActive() const { return m_loop && m_previewSeconds <= 0; }
+    // Seek back to the loop start; playback resumes once its frame is shown.
+    void wrap();
     PreviewEngine *m_engine;
     AudioEngine *m_audio;
     QTimer m_timer;
@@ -61,4 +75,8 @@ private:
     quint64 m_rfStart = 0;
     quint64 m_rfAudioPos = 0;
     int m_savedReadAhead = 0;
+    bool m_loop = false;
+    quint64 m_loopBegin = 0, m_loopEnd = 0;
+    bool m_wrapping = false;
+    quint64 m_wrapFrom = 0; // begin of the frame shown when the loop wrapped
 };

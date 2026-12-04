@@ -98,7 +98,7 @@ AudioTracksDialog::AudioTracksDialog(AudioEngine *audio, QWidget *parent) : QDia
     m_hDoc->setToolTip(tr("Dropout compensation"));
     f2->addRow(tr("Dropout comp.:"), m_hDoc);
     m_hInfo = new QLabel;
-    m_hInfo->setStyleSheet(QStringLiteral("color: gray"));
+    m_hInfo->setForegroundRole(QPalette::PlaceholderText);
     m_hInfo->setWordWrap(true);
     f1->addRow(m_hInfo);
     v->addWidget(m_hifiBox);

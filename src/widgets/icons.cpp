@@ -173,4 +173,55 @@ QIcon nextMarker()
     });
 }
 
+QIcon preview()
+{
+    // ▶ with a short time bar under it: play a few seconds
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawPolygon(QPolygonF({QPointF(4, 1.5), QPointF(12, 6), QPointF(4, 10.5)}));
+        p.setBrush(kAccent);
+        p.drawRect(QRectF(2, 12.5, 12, 2));
+        p.drawRect(QRectF(2, 11, 1.5, 5));
+        p.drawRect(QRectF(12.5, 11, 1.5, 5));
+    });
+}
+
+QIcon loop()
+{
+    // two arrows chasing each other round a rounded rectangle
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(QPen(fg, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath top;
+        top.moveTo(3, 9);
+        top.lineTo(3, 6.5);
+        top.quadTo(3, 4, 5.5, 4);
+        top.lineTo(12, 4);
+        p.drawPath(top);
+        QPainterPath bottom;
+        bottom.moveTo(13, 7);
+        bottom.lineTo(13, 9.5);
+        bottom.quadTo(13, 12, 10.5, 12);
+        bottom.lineTo(4, 12);
+        p.drawPath(bottom);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawPolygon(QPolygonF({QPointF(11, 1.5), QPointF(14.5, 4), QPointF(11, 6.5)}));
+        p.drawPolygon(QPolygonF({QPointF(5, 9.5), QPointF(1.5, 12), QPointF(5, 14.5)}));
+    });
+}
+
+QIcon warning()
+{
+    return make([](QPainter &p, const QColor &) {
+        p.setPen(QPen(QColor(150, 95, 0), 1));
+        p.setBrush(QColor(245, 180, 50));
+        p.drawPolygon(QPolygonF({QPointF(8, 1.5), QPointF(15, 14.5), QPointF(1, 14.5)}));
+        p.setPen(QPen(QColor(40, 25, 0), 1.8, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(8, 6), QPointF(8, 10));
+        p.drawPoint(QPointF(8, 12.6));
+    });
+}
+
 } // namespace icons

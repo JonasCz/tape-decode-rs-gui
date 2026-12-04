@@ -21,6 +21,9 @@ VideoView::VideoView(QWidget *parent) : QWidget(parent)
 {
     setMouseTracking(true);
     setMinimumSize(320, 240);
+    // Takes the keyboard focus (on click, and from the window at start), so
+    // the single-key commands do not end up in a text field.
+    setFocusPolicy(Qt::ClickFocus);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
@@ -79,9 +82,16 @@ void VideoView::setZoom(double zoom)
     update();
 }
 
-void VideoView::setMessage(const QString &message)
+void VideoView::setMessage(const QString &message, const QString &action)
 {
+    if (m_message == message && m_messageAction == action)
+        return;
     m_message = message;
+    m_messageAction = message.isEmpty() ? QString() : action;
+    if (m_messageAction.isEmpty()) {
+        m_actionRect = QRect();
+        unsetCursor();
+    }
     update();
 }
 
@@ -280,15 +290,33 @@ void VideoView::paintEvent(QPaintEvent *)
         p.setFont(font());
     }
 
+    m_actionRect = QRect();
     if (!m_message.isEmpty()) {
         QFont f = font();
         f.setPointSizeF(f.pointSizeF() * 1.2);
         p.setFont(f);
-        const QRect br = p.fontMetrics().boundingRect(rect().adjusted(40, 0, -40, 0), Qt::AlignCenter | Qt::TextWordWrap, m_message);
-        const QRect box = br.adjusted(-16, -12, 16, 12);
+        const QRect area = rect().adjusted(40, 0, -40, 0);
+        const QRect br = p.fontMetrics().boundingRect(area, Qt::AlignCenter | Qt::TextWordWrap, m_message);
+        QFont lf = font();
+        lf.setPointSizeF(lf.pointSizeF() * 1.1);
+        lf.setUnderline(true);
+        const QFontMetrics lfm(lf);
+        const int linkH = m_messageAction.isEmpty() ? 0 : lfm.height() + 10;
+        const int linkW = m_messageAction.isEmpty() ? 0 : lfm.horizontalAdvance(m_messageAction);
+        QRect box = br.adjusted(-16, -12, 16, 12 + linkH);
+        if (linkW + 32 > box.width())
+            box.adjust(-(linkW + 32 - box.width()) / 2, 0, (linkW + 32 - box.width() + 1) / 2, 0);
+        box.translate(0, -linkH / 2);
         p.fillRect(box, QColor(0, 0, 0, 190));
         p.setPen(QColor(255, 210, 120));
-        p.drawText(box, Qt::AlignCenter | Qt::TextWordWrap, m_message);
+        p.drawText(QRect(box.left(), box.top(), box.width(), box.height() - linkH), Qt::AlignCenter | Qt::TextWordWrap, m_message);
+        if (!m_messageAction.isEmpty()) {
+            p.setFont(lf);
+            p.setPen(QColor(130, 190, 255));
+            m_actionRect = QRect(box.center().x() - linkW / 2, box.bottom() - linkH - 2, linkW, lfm.height() + 4);
+            p.drawText(m_actionRect, Qt::AlignCenter, m_messageAction);
+        }
+        p.setFont(font());
     }
     if (m_busy) {
         p.setPen(QColor(200, 200, 200));
@@ -310,6 +338,12 @@ int VideoView::frameLineAt(const QPointF &pos) const
 
 void VideoView::mouseMoveEvent(QMouseEvent *event)
 {
+    if (!m_actionRect.isNull()) {
+        if (m_actionRect.contains(event->position().toPoint()))
+            setCursor(Qt::PointingHandCursor);
+        else
+            unsetCursor();
+    }
     const int line = frameLineAt(event->position());
     if (line != m_hoverLine && (event->buttons() & Qt::LeftButton)) {
         m_hoverLine = line;
@@ -323,6 +357,10 @@ void VideoView::mouseMoveEvent(QMouseEvent *event)
 
 void VideoView::mousePressEvent(QMouseEvent *event)
 {
+    if (event->button() == Qt::LeftButton && m_actionRect.contains(event->position().toPoint())) {
+        emit messageActionClicked();
+        return;
+    }
     if (m_image.isNull() && m_message.isEmpty() && !m_busy && event->button() == Qt::LeftButton) {
         emit emptyClicked();
         return;
