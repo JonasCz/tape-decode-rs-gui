@@ -1,0 +1,281 @@
+# Builds the installers for the selected platforms, on demand only (Actions tab >
+# "Build" > "Run workflow"). Each platform is built natively on its own GitHub-hosted
+# runner, all in parallel; see docs/ci.md for the caches and the release options.
+#
+# The work is done by the same scripts as a local build (scripts/install-deps.*,
+# scripts/package-*.{sh,ps1}, scripts/publish-release.sh); this file only picks the
+# runners, restores/saves the caches and hands the installers on.
+
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      windows_x64:
+        description: Windows x86_64
+        type: boolean
+        default: true
+      windows_arm64:
+        description: Windows arm64
+        type: boolean
+        default: true
+      macos_arm64:
+        description: macOS arm64 (Apple Silicon)
+        type: boolean
+        default: true
+      macos_x64:
+        description: macOS x86_64 (Intel)
+        type: boolean
+        default: true
+      linux_x64:
+        description: Linux x86_64 (.deb)
+        type: boolean
+        default: true
+      linux_arm64:
+        description: Linux arm64 (.deb)
+        type: boolean
+        default: true
+      run_tests:
+        description: Run the ctest suite
+        type: boolean
+        default: false
+      publish:
+        description: What to do with the installers
+        type: choice
+        options:
+          - artifacts only
+          - draft release
+        default: artifacts only
+      version:
+        description: "Version of this build, like 1.1 (empty: \"version\" from VERSION)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set the version
+        if: inputs.version != ''
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: scripts/set-version.sh "$VERSION_INPUT"
+
+      - id: plan
+        env:
+          SELECTED: >-
+            windows-x86_64=${{ inputs.windows_x64 }}
+            windows-arm64=${{ inputs.windows_arm64 }}
+            macos-arm64=${{ inputs.macos_arm64 }}
+            macos-x86_64=${{ inputs.macos_x64 }}
+            linux-x86_64=${{ inputs.linux_x64 }}
+            linux-arm64=${{ inputs.linux_arm64 }}
+        run: |
+          set -euo pipefail
+          # platform -> GitHub-hosted runner
+          declare -A runner=(
+            [windows-x86_64]=windows-2025   [windows-arm64]=windows-11-arm
+            [macos-arm64]=macos-15          [macos-x86_64]=macos-15-intel
+            [linux-x86_64]=ubuntu-22.04     [linux-arm64]=ubuntu-22.04-arm
+          )
+          m='[]'
+          for sel in $SELECTED; do
+            p="${sel%=*}"
+            [[ "${sel#*=}" == true ]] || continue
+            m="$(jq -c --arg p "$p" --arg r "${runner[$p]}" \
+              '. + [{platform: $p, runner: $r, os: ($p | split("-")[0]), arch: (if ($p | endswith("arm64")) then "arm64" else "x64" end)}]' <<<"$m")"
+          done
+          [[ "$m" != '[]' ]] || { echo "::error::No platform selected"; exit 1; }
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version VERSION)" >> "$GITHUB_OUTPUT"
+
+      # Fail before building anything if the release can't be made.
+      - if: inputs.publish != 'artifacts only'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish-release.sh --check
+
+  build:
+    name: ${{ matrix.platform }}
+    needs: setup
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.setup.outputs.matrix) }}
+    env:
+      SKIP_TESTS: ${{ !inputs.run_tests }}
+    steps:
+      # tbc-tools is large: the submodules are fetched shallow (checkout passes --depth=1 for them)
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Set the version
+        if: inputs.version != ''
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: scripts/set-version.sh "$VERSION_INPUT"
+
+      # ffmpeg: the static build per platform, keyed on build-ffmpeg.sh (whose stamp the package
+      # scripts check, so a hit skips the build). On a miss, the source tarball comes from a
+      # cache shared by all platforms.
+      - name: Cache ffmpeg build
+        id: ffmpeg-cache
+        uses: actions/cache@v5
+        with:
+          path: build/ffmpeg-${{ matrix.platform }}
+          key: ffmpeg-${{ matrix.platform }}-${{ hashFiles('scripts/build-ffmpeg.sh', 'scripts/lib.sh') }}
+
+      - name: Cache ffmpeg source
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v5
+        with:
+          path: build/ffmpeg-src/*.tar.xz
+          key: ffmpeg-src-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+          restore-keys: ffmpeg-src-
+          enableCrossOsArchive: true
+
+      # Rust: the registry downloads, and the Corrosion target directory (the dependencies are
+      # reused; the app's own crate is rebuilt).
+      - name: Cache Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ matrix.platform }}-${{ hashFiles('rust/**/Cargo.lock') }}
+          restore-keys: cargo-registry-${{ matrix.platform }}-
+
+      - name: Cache Cargo target
+        uses: actions/cache@v5
+        with:
+          path: build/${{ matrix.platform }}/cmake/cargo
+          key: cargo-target-${{ matrix.platform }}-${{ hashFiles('rust/**/Cargo.lock', 'rust/**/Cargo.toml') }}
+          restore-keys: cargo-target-${{ matrix.platform }}-
+
+      # --- macOS ------------------------------------------------------------------------
+      - name: Cache Homebrew downloads
+        if: matrix.os == 'macos'
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: brew-${{ matrix.platform }}-${{ hashFiles('scripts/install-deps.sh') }}
+          restore-keys: brew-${{ matrix.platform }}-
+
+      # --- macOS / Linux ----------------------------------------------------------------
+      # --tests: also xvfb (Linux), the virtual display the GUI tests run on
+      - name: Install dependencies
+        if: matrix.os == 'macos' || matrix.os == 'linux'
+        run: |
+          args=()
+          [[ "$SKIP_TESTS" == true ]] || args+=(--tests)
+          scripts/install-deps.sh ${args[@]+"${args[@]}"}
+
+      - name: Build and package
+        if: matrix.os == 'macos' || matrix.os == 'linux'
+        run: |
+          args=(--build-ffmpeg)
+          [[ "$SKIP_TESTS" != true ]] || args+=(--skip-tests)
+          scripts/package-${{ matrix.os }}.sh "${args[@]}"
+
+      # --- Windows ----------------------------------------------------------------------
+      # setup-msys2 only installs MSYS2 itself; the packages come from install-deps.ps1, with
+      # pacman's download cache kept in an Actions cache.
+      - name: Set up MSYS2
+        if: matrix.os == 'windows'
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.arch == 'arm64' && 'CLANGARM64' || 'UCRT64' }}
+          update: false
+          cache: false
+
+      - name: Cache MSYS2 packages
+        if: matrix.os == 'windows'
+        uses: actions/cache@v5
+        with:
+          path: ${{ steps.msys2.outputs.msys2-location }}\var\cache\pacman\pkg
+          key: msys2-${{ matrix.platform }}-${{ hashFiles('scripts/install-deps.ps1') }}
+          restore-keys: msys2-${{ matrix.platform }}-
+
+      - name: Install dependencies
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: scripts/install-deps.ps1 -Arch ${{ matrix.arch }} -Msys2 '${{ steps.msys2.outputs.msys2-location }}' -Refresh
+
+      - name: Build and package
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Msys2 '${{ steps.msys2.outputs.msys2-location }}' -BuildFfmpeg -SkipTests:$($env:SKIP_TESTS -eq 'true')
+
+      # --- Result -----------------------------------------------------------------------
+      # The installer itself is the artifact, not a zip of it (upload-artifact with
+      # archive: false: one file; the artifact is named after the file). Every platform makes
+      # exactly one.
+      - name: Pick the installer
+        id: installer
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(build/${{ matrix.platform }}/installer/*.exe build/${{ matrix.platform }}/installer/*.pkg \
+                 build/${{ matrix.platform }}/installer/*.deb)
+          [[ ${#files[@]} -eq 1 ]] || { echo "expected exactly one installer, found ${#files[@]}: ${files[*]}" >&2; exit 1; }
+          echo "file=${files[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.installer.outputs.file }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Release
+    needs: [setup, build]
+    if: inputs.publish != 'artifacts only'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set the version
+        if: inputs.version != ''
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: scripts/set-version.sh "$VERSION_INPUT"
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/installers
+          merge-multiple: true
+
+      # publish-release.sh looks for the installers directly in the folder; make sure none ended
+      # up in a sub-folder named after its artifact
+      - name: Flatten the downloads
+        run: |
+          find "$RUNNER_TEMP/installers" -mindepth 2 -type f \( -name '*.exe' -o -name '*.pkg' -o -name '*.deb' \) \
+            -exec mv -t "$RUNNER_TEMP/installers" {} +
+          ls -l "$RUNNER_TEMP/installers"
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/publish-release.sh --draft "$RUNNER_TEMP/installers" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,251 @@
+<#
+.SYNOPSIS
+  Builds the Windows installer:
+  build\windows-<arch>\installer\tape-decode-gui-<version>-windows-<arch>-setup.exe
+  (<arch> = x86_64 or arm64).
+
+.DESCRIPTION
+  1. Runs scripts\build.ps1 (skip with -SkipBuild to reuse build\windows-<arch>\cmake).
+  2. -BuildFfmpeg: builds the static ffmpeg (scripts/build-ffmpeg.sh in MSYS2's bash; a no-op
+     when build\ffmpeg-windows-<arch> is current). Otherwise ffmpeg.exe comes from -Ffmpeg <path>,
+     or the build\ffmpeg-windows-<arch> output of an earlier run, or ffmpeg.exe on PATH.
+  3. Stages build\windows-<arch>\stage:
+       tape-decode-gui.exe, ffmpeg.exe (next to it: the app looks for "<app dir>\ffmpeg.exe"),
+       windeployqt's Qt DLLs and plugins, and every MSYS2 runtime DLL they import (a dependency
+       walk with objdump over all .exe and .dll files, repeated until nothing new turns up).
+  4. Runs makensis on packaging\windows\TapeDecodeGui.nsi (Start menu entry, optional desktop
+     shortcut, optional .tdproj file association, uninstaller).
+
+  Requires, besides what build.ps1 needs: NSIS 3.x (MSYS2's mingw-w64-ucrt-x86_64-nsis, see
+  install-deps.ps1, or the official installer).
+
+.PARAMETER Config       Release (default) or Debug; passed to build.ps1.
+.PARAMETER SkipBuild    Don't run build.ps1; package the existing build.
+.PARAMETER SkipTests    Passed to build.ps1.
+.PARAMETER BuildFfmpeg  Build the static ffmpeg first and use only that one (CI).
+.PARAMETER Ffmpeg       ffmpeg.exe to bundle.
+.PARAMETER Msys2        MSYS2 root (default C:\msys64).
+.PARAMETER Makensis     Path of makensis.exe (default: search PATH, NSIS and MSYS2 locations).
+.PARAMETER Arch         x64 or arm64 (default: this machine's); passed to build.ps1.
+.PARAMETER BuildDir     CMake build directory (default build\windows-<arch>\cmake).
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Release', 'Debug')] [string]$Config = 'Release',
+    [switch]$SkipBuild,
+    [switch]$SkipTests,
+    [switch]$BuildFfmpeg,
+    [string]$Ffmpeg,
+    [string]$Msys2 = 'C:\msys64',
+    [string]$Makensis,
+    [ValidateSet('x64', 'arm64')] [string]$Arch = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }),
+    [string]$BuildDir
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+if ($Arch -eq 'arm64') {
+    $platform = 'windows-arm64'; $msysEnv = 'clangarm64'; $msystem = 'CLANGARM64'
+} else {
+    $platform = 'windows-x86_64'; $msysEnv = 'ucrt64'; $msystem = 'UCRT64'
+}
+$build = Join-Path $root "build\$platform"
+if (-not $BuildDir) { $BuildDir = Join-Path $build 'cmake' }
+$stage = Join-Path $build 'stage'
+$outDir = Join-Path $build 'installer'
+$envBin = Join-Path $Msys2 "$msysEnv\bin"
+$ffPrefix = Join-Path $root "build\ffmpeg-$platform"
+$src = Join-Path $root 'packaging\windows'
+
+function Step($msg) { Write-Host "`n== $msg" -ForegroundColor Cyan }
+function Run {
+    param([string]$Exe, [string[]]$Arguments)
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
+}
+function Get-Sha256Lower($file) { (Get-FileHash $file -Algorithm SHA256).Hash.ToLower() }
+
+# --- version ---------------------------------------------------------------------
+$version = [string](Get-Content (Join-Path $root 'VERSION') -Raw | ConvertFrom-Json).version
+if ($version -notmatch '^\d+(\.\d+){0,3}$') { throw "VERSION's ""version"" must look like 1.2 or 1.2.3 (got '$version')" }
+# four-part for the file version resource
+$versionNum = (@($version.Split('.')) + @('0', '0', '0'))[0..3] -join '.'
+$exeName = "tape-decode-gui-$version-$platform-setup.exe"
+Write-Host "Tape Decode GUI $version ($platform)"
+
+# --- makensis --------------------------------------------------------------------
+$nsis = $null
+if ($Makensis) {
+    $nsis = $Makensis
+} else {
+    $cands = @()
+    $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $cands += $cmd.Source }
+    $cands += (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe')
+    $cands += (Join-Path $env:ProgramFiles 'NSIS\makensis.exe')
+    $cands += (Join-Path $Msys2 'ucrt64\bin\makensis.exe')
+    $cands += (Join-Path $Msys2 'clangarm64\bin\makensis.exe')
+    $nsis = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+}
+if (-not $nsis -or -not (Test-Path $nsis)) {
+    throw @"
+makensis.exe (NSIS 3.x) not found. Install it with one of:
+  * the official installer from https://nsis.sourceforge.io/Download (default path
+    C:\Program Files (x86)\NSIS is searched), or
+  * MSYS2:  pacman -S mingw-w64-ucrt-x86_64-nsis   (found in $Msys2\ucrt64\bin)
+or pass -Makensis <path>.
+"@
+}
+$nsisVer = (& $nsis /VERSION) -join ''
+Write-Host "makensis: $nsis ($nsisVer)"
+if ($nsisVer -match 'v(\d+)\.' -and [int]$Matches[1] -lt 3) { throw "NSIS 3.x is required (found $nsisVer)" }
+
+# --- 1. application build ----------------------------------------------------------
+if (-not $SkipBuild) {
+    Step 'Building the application (scripts\build.ps1)'
+    $a = @{ Config = $Config; Msys2 = $Msys2; Arch = $Arch; BuildDir = $BuildDir }
+    if ($SkipTests) { $a.SkipTests = $true }
+    & (Join-Path $PSScriptRoot 'build.ps1') @a
+    if (-not $?) { throw 'build.ps1 failed' }
+}
+$appExe = Get-ChildItem $BuildDir -Recurse -Filter 'tape-decode-gui.exe' -File | Select-Object -First 1
+if (-not $appExe) { throw "tape-decode-gui.exe not found under $BuildDir (run without -SkipBuild)" }
+
+# --- 2. ffmpeg -----------------------------------------------------------------------
+$sh = Join-Path $Msys2 'usr\bin\bash.exe'
+$ffScript = Join-Path $root 'scripts\build-ffmpeg.sh'
+if ($BuildFfmpeg -and -not $Ffmpeg) {
+    Step 'ffmpeg (scripts/build-ffmpeg.sh)'
+    $env:MSYSTEM = $msystem
+    $env:CHERE_INVOKING = '1'
+    Push-Location $root
+    try { Run $sh @('-lc', 'scripts/build-ffmpeg.sh') } finally { Pop-Location }
+}
+$ffBuilt = Join-Path $ffPrefix 'bin\ffmpeg.exe'
+$ffStamp = Join-Path $ffPrefix 'build-script.sha256'
+$ffCurrent = (Test-Path $ffBuilt) -and (Test-Path $ffStamp) -and ((Get-Content $ffStamp -Raw).Trim() -eq (Get-Sha256Lower $ffScript))
+if ($Ffmpeg) {
+    if (-not (Test-Path $Ffmpeg)) { throw "-Ffmpeg $Ffmpeg not found" }
+    $ffmpegExe = (Resolve-Path $Ffmpeg).Path; $ffKind = 'explicit'
+} elseif ($ffCurrent) {
+    $ffmpegExe = $ffBuilt; $ffKind = 'built'
+} elseif ($BuildFfmpeg) {
+    throw "no current static ffmpeg in $ffPrefix after scripts/build-ffmpeg.sh"
+} else {
+    $c = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+    if (-not $c) { $c = Get-Command (Join-Path $envBin 'ffmpeg.exe') -ErrorAction SilentlyContinue }
+    if (-not $c) { throw 'no ffmpeg.exe: use -BuildFfmpeg, or -Ffmpeg <path>' }
+    $ffmpegExe = $c.Source; $ffKind = 'system'
+    Write-Warning "no static ffmpeg built (scripts/build-ffmpeg.sh); bundling $ffmpegExe from PATH together with the DLLs it imports"
+}
+Write-Host "ffmpeg: $ffmpegExe ($ffKind)"
+
+# --- 3. stage ---------------------------------------------------------------------------
+Step 'Staging'
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+New-Item -ItemType Directory -Force $stage | Out-Null
+Copy-Item $appExe.FullName $stage
+Copy-Item $ffmpegExe (Join-Path $stage 'ffmpeg.exe')
+
+$deployqt = @('windeployqt6.exe', 'windeployqt-qt6.exe', 'windeployqt.exe') |
+    ForEach-Object { Join-Path $envBin $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $deployqt) { throw "windeployqt not found in $envBin (pacman -S qt6-tools of the MSYS2 environment)" }
+$env:PATH = "$envBin;$env:PATH"
+$deployMode = if ($Config -eq 'Debug') { '--debug' } else { '--release' }
+Run $deployqt @($deployMode, '--no-translations', '--dir', $stage, (Join-Path $stage 'tape-decode-gui.exe'))
+
+# MSYS2 runtime DLLs: every DLL imported by something in the stage that is not in the stage
+# yet but is in the toolchain's bin folder (Windows' own DLLs are not, and are left alone).
+$objdump = @('objdump.exe', 'llvm-objdump.exe') | ForEach-Object { Join-Path $envBin $_ } |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $objdump) { throw "objdump.exe / llvm-objdump.exe not found in $envBin" }
+function Get-DllImports($file) {
+    & $objdump -p $file 2>$null | ForEach-Object { if ($_ -match 'DLL Name:\s*(\S+)') { $Matches[1] } }
+}
+$have = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+Get-ChildItem $stage -Recurse -Filter *.dll | ForEach-Object { [void]$have.Add($_.Name) }
+$queue = New-Object 'System.Collections.Generic.Queue[string]'
+Get-ChildItem $stage -Recurse -File | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object { $queue.Enqueue($_.FullName) }
+$copied = 0
+while ($queue.Count -gt 0) {
+    $f = $queue.Dequeue()
+    foreach ($dll in (Get-DllImports $f)) {
+        if ($have.Contains($dll)) { continue }
+        $path = Join-Path $envBin $dll
+        if (Test-Path $path) {
+            Copy-Item $path $stage
+            [void]$have.Add($dll)
+            $queue.Enqueue((Join-Path $stage $dll))
+            $copied++
+        }
+    }
+}
+Write-Host "copied $copied MSYS2 runtime DLLs"
+# the plugins that load at run time: Qt SQLite driver and a platform plugin must be there
+foreach ($need in 'platforms\qwindows.dll', 'sqldrivers\qsqlite.dll') {
+    if (-not (Test-Path (Join-Path $stage $need))) { throw "$need missing from the stage (windeployqt did not deploy it)" }
+}
+
+# --- 4. installer -------------------------------------------------------------------------
+Step 'Building the installer'
+New-Item -ItemType Directory -Force $outDir | Out-Null
+$out = Join-Path $outDir $exeName
+if (Test-Path $out) { Remove-Item -Force $out }
+
+# the licence page wants CRLF line endings
+$licSrc = @((Join-Path $root 'LICENSE'), (Join-Path $root 'third_party\tape-decode-rs\COPYING')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $licSrc) { throw 'no LICENSE file in the repository root (the GPL-3.0 text is needed for the installer)' }
+$lic = Join-Path $outDir 'LICENSE.txt'
+$licText = [IO.File]::ReadAllText($licSrc) -replace "`r?`n", "`r`n"
+[IO.File]::WriteAllText($lic, $licText, (New-Object Text.UTF8Encoding($false)))
+
+# the icon (optional: needs ImageMagick in MSYS2; without it the installer has the default icon)
+$ico = Join-Path $outDir 'tape-decode-gui.ico'
+$env:MSYSTEM = $msystem
+$env:CHERE_INVOKING = '1'
+Push-Location $root
+try {
+    $icoUnix = $ico -replace '\\', '/'
+    & $sh -lc "scripts/make-icons.sh ico '$icoUnix'" 2>&1 | Out-Host
+    $icoOk = ($LASTEXITCODE -eq 0) -and (Test-Path $ico)
+} finally { Pop-Location }
+if (-not $icoOk) { Write-Warning 'no .ico made (ImageMagick missing?): the installer gets the default icon' }
+
+# The uninstaller removes exactly the files the installer puts down (NSIS "File /r" has no list of
+# its own), so a folder the user chose and filled with other files keeps everything else.
+$ulist = Join-Path $outDir 'uninstall-files.nsh'
+$ufiles = New-Object Collections.Generic.List[string]
+$udirs = New-Object Collections.Generic.HashSet[string]
+$stageFull = (Resolve-Path $stage).Path.TrimEnd('\')
+foreach ($f in Get-ChildItem $stage -Recurse -File) { $ufiles.Add($f.FullName.Substring($stageFull.Length + 1)) }
+$ufiles.Add('uninstall.exe')
+foreach ($rel in $ufiles) {
+    if ($rel -match '["\r\n]') { throw "cannot list $rel in the uninstaller" }
+    $d = Split-Path $rel -Parent
+    while ($d) { [void]$udirs.Add($d); $d = Split-Path $d -Parent }
+}
+$lines = New-Object Collections.Generic.List[string]
+foreach ($rel in $ufiles) { $lines.Add('  Delete "$INSTDIR\' + $rel.Replace('$', '$$') + '"') }
+# deepest first; RMDir without /r leaves a folder that still holds something else
+foreach ($d in ($udirs | Sort-Object { $_.Length } -Descending)) { $lines.Add('  RMDir "$INSTDIR\' + $d.Replace('$', '$$') + '"') }
+[IO.File]::WriteAllLines($ulist, $lines, (New-Object Text.UTF8Encoding($false)))
+
+$nsisArgs = @(
+    '/V2',
+    "/DVERSION=$version",
+    "/DVERSION_NUM=$versionNum",
+    "/DARCH=$Arch",
+    "/DSTAGE=$stage",
+    "/DLICENSE_FILE=$lic",
+    "/DOUTFILE=$out",
+    "/DUNINSTALL_LIST=$ulist"
+)
+if ($icoOk) { $nsisArgs += "/DICON_FILE=$ico" }
+$nsisArgs += (Join-Path $src 'TapeDecodeGui.nsi')
+Run $nsis $nsisArgs
+
+if (-not (Test-Path $out)) { throw "installer not produced: $out" }
+$hash = Get-Sha256Lower $out
+$mb = [math]::Round((Get-Item $out).Length / 1MB, 1)
+Write-Host "`nDone: $out ($mb MB)" -ForegroundColor Green
+Write-Host "sha256: $hash"

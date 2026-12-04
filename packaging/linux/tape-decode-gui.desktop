@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tape Decode GUI
+GenericName=Analog tape RF decoder
+Comment=Decode, preview and export analog tape RF captures
+Exec=tape-decode-gui %f
+Icon=tape-decode-gui
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=application/x-tape-decode-gui-project;
+StartupWMClass=tape-decode-gui
+Keywords=tape;vhs;rf;decode;tbc;ld-decode;

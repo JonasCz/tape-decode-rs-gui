@@ -1,0 +1,4 @@
+source-path=SCRIPTDIR
+external-sources=true
+# SCRIPT_NAME, DEB_ARCH, FFMPEG_KIND ... are set for the scripts that source lib.sh
+disable=SC2034
