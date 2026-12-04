@@ -112,6 +112,15 @@ VideoParams PreviewEngine::videoParams() const
     return m_spec ? m_spec->videoParams() : VideoParams{};
 }
 
+void PreviewEngine::setPaused(bool paused)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_paused = paused;
+    }
+    m_cv.notify_all();
+}
+
 void PreviewEngine::setReadAheadFrames(int frames)
 {
     {
@@ -488,7 +497,7 @@ void PreviewEngine::workerLoop()
         }
         if (serviceWant(lock))
             continue;
-        if (renderAheadLocked(lock, 1))
+        if (!m_paused && renderAheadLocked(lock, 1))
             continue;
         m_cv.wait(lock);
     }
@@ -570,8 +579,8 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
             renderAheadLocked(lock, 1);
             // Read-ahead limit: wait while enough is buffered after the current frame.
             while (!m_stop && m_jobGen == jobGen && m_current && m_deliveredSerial == m_wantSerial
-                   && aheadLocked() >= m_readAhead) {
-                if (serviceWant(lock) || renderAheadLocked(lock, 1))
+                   && (aheadLocked() >= m_readAhead || m_paused)) {
+                if (serviceWant(lock) || (!m_paused && renderAheadLocked(lock, 1)))
                     continue;
                 m_busy = false;
                 QMetaObject::invokeMethod(this, [this] { emit busyChanged(false); }, Qt::QueuedConnection);

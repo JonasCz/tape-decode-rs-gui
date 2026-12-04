@@ -287,7 +287,56 @@ y4m headers. NTSC comb decoders are not covered (no NTSC sample yet).
 Known upstream behaviour kept as is: `SecamDecoder` prints `SECAMDIAG` /
 `SECAMINPUT` diagnostics to stderr for every field.
 
+#### D8 — export command building re-implemented (tbc-tools, derived)
+
+tbc-video-export is a Python orchestrator that needs a finished `.tbc` and
+complete `.tbc.json` (§2.6). `src/export/ffmpegargs.cpp` re-implements its
+ffmpeg command builder (`process/wrapper/wrapper_ffmpeg.py`, profile selection
+from `config/config.py` / `config/profile.py`, colour and frame-rate tables from
+`common/video_system.py`, bit-depth formats from `common/enums.py`) over the
+shipped `resources/export-profiles.json`. Same argument order, profile/variant
+selection (hwaccel, video system, SECAM→PAL and PAL-M→NTSC geometry fallback,
+including the upstream quirk that an unconstrained variant such as
+`h264_vaapi` wins before the fallback), filter chain, codec options
+(x264/x265 `videoformat=`, mpeg2 `-video_format`, ffv1 full-frame slices),
+automatic `tbc_*` metadata, MKV JSON attachment and checksum tee. Deliberate
+differences:
+
+- One video input, `-thread_queue_size N -i pipe:0`: a y4m stream that is
+  already the merged YUV444P16 (GRAY16 for luma only / 4fsc) from ChromaStage,
+  so the graph starts with `[0:v]`. Upstream has two chroma-decoder pipes and
+  `extractplanes`/`mergeplanes` (bit-identical: OutputWriter is per-plane).
+- Raw 4fsc luma: ExportJob sends the two fields woven into one GRAY16 y4m frame
+  (`A0:0`, unknown SAR, like rawvideo) instead of `-f rawvideo … -i <tbc>` +
+  `il=l=i:c=i`; the woven frame equals `il`'s output.
+- Audio inputs are aligned PCM pipes (`-f s16le|s24le|s32le -ar -ac -i
+  {AUDIO<i>}`) with no `-ss/-t/-itsoffset` (trimming/alignment is done by
+  AlignMap), plus `-shortest` before the output (R12). Each is preceded by
+  `-probesize 32 -analyzeduration 0`: with the default probe size ffmpeg waits
+  for seconds of audio before reading more video, which deadlocks the
+  in-process pipes.
+- Chapters: our markers are written to an FFMETADATA1 file and mapped with
+  `-map_metadata`/`-map_chapters` (upstream only maps tbc-export-metadata's
+  ffmetadata). No subtitle/VBI metadata export, no `--two-step`.
+- `-y` is on by default (the GUI confirms overwrites); `tbc_tools_application`
+  / `tbc_tools_version` name our application.
+
+Checked by `tests/export` `export_ffmpegargs`: the expected command lines are
+tbc-video-export's own `--dry-run` output (12 cases: ffv1 PAL Y/C, prores_hq,
+h264_web NTSC/SECAM/PAL-M anamorphic, luma-only, h264 VA-API, h265 NVENC +
+device, d10 SECAM, checksum + black level + D1, full-frame ffv1 slices, 4fsc),
+stored in the test and rewritten only by the differences above; when python3
+can run the pinned submodule the stored lines are re-checked live, so a bump
+that changes upstream's commands fails the test. `export_golden` runs the real
+tbc-video-export (with our reference tbc-chroma-decoder/tbc-dropout-correct on
+PATH) against ExportJob: byte-identical y4m (pal2d, transform3d), identical
+decoded ffv1 frames and stream parameters, identical raw 4fsc frames.
+
 ### 6.5 Tests
+
+`export_ffmpegargs` and `export_golden` (tests/export) cover D8 and the whole
+export pipeline (see D8); the golden test also needs python3, ffmpeg/ffprobe
+and `baseband_stereo_ch1_ch2.wav` in `$TDGUI_SAMPLE_DIR`.
 
 ```
 TDGUI_SAMPLE_DIR=/path/to/samples \
@@ -311,3 +360,7 @@ ctest --test-dir build -R stages_
    `cd $(mktemp -d) && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<repo>/third_party/tbc-tools/src/tbc-video-export/src python3 -m tbc_video_export --dump-default-config`
    and re-add the `_provenance` key with the new commit.
 5. Run `ctest -R stages_` with the sample: all golden cases must pass.
+6. Run `ctest -R export_` with the sample. If `liveUpstreamDryRun` fails,
+   upstream changed its ffmpeg commands: port the change into
+   `src/export/ffmpegargs.cpp` and replace the stored `kOracle` lines in
+   `tests/export/tst_ffmpegargs.cpp` with the new `--dry-run` output.

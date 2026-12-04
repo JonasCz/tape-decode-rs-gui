@@ -12,6 +12,11 @@
 #include "app/mainwindow.h"
 #include "engine/previewengine.h"
 #include "engine/playback.h"
+#include "export/exportdialog.h"
+#include "export/exportjob.h"
+#include "settings/settingsmodel.h"
+#include "audio/audioengine.h"
+#include <QJsonDocument>
 #include "widgets/timeline.h"
 #include "widgets/videoview.h"
 
@@ -54,6 +59,8 @@ void addOptions(QCommandLineParser &p)
         {"preview-seconds", "Run 'Preview N seconds' and report timings.", "n"},
         {"play-mode", "slow | drop | buffer (for --play-seconds)", "mode"},
         {"play-seconds", "Press Play for N seconds of wall-clock time.", "n"},
+        {"export", "Export the in/out range (or everything) to this file and report.", "path"},
+        {"set", "Set GUI/export settings from a JSON object (e.g. {\"export_profile\":\"h264\"}).", "json"},
         {"wait", "Wait this long (ms) before screenshots.", "ms"},
         {"screenshot", "Save a screenshot of the main window.", "png"},
         {"frame-png", "Save the displayed frame image.", "png"},
@@ -200,6 +207,38 @@ int run(MainWindow *w, const QCommandLineParser &p)
         QObject::disconnect(conn3);
         out << "playback: started after " << startedAt << " ms, " << shown << " frames shown in "
             << (t.elapsed() - std::max<qint64>(0, startedAt)) << " ms (decode " << e->framesPerSecond() << " fps)\n";
+    }
+    if (p.isSet("set"))
+        w->settings()->setValues(QJsonDocument::fromJson(p.value("set").toUtf8()).object());
+    if (p.isSet("export")) {
+        ExportDialog::Context ctx;
+        ctx.source = e->source();
+        ctx.spec = e->spec();
+        ctx.settings = w->settings();
+        ctx.tracks = w->audio()->tracks();
+        ctx.markers = w->timeline()->markers();
+        ctx.range.in = w->timeline()->hasIn() ? w->timeline()->inPoint() : 0;
+        ctx.range.out = w->timeline()->hasOut() ? w->timeline()->outPoint() : 0;
+        ExportSettings es;
+        QStringList cmd;
+        QString err;
+        if (!ExportDialog::prepare(ctx, ctx.range, p.value("export"), {}, &es, &cmd, &err))
+            return fail(QStringLiteral("export: %1").arg(err));
+        out << "export: " << cmd.join(QLatin1Char(' ')) << "\n" << Qt::flush;
+        e->setPaused(true);
+        ExportJob job(ctx.source, ctx.spec, es);
+        QObject::connect(&job, &ExportJob::progress, [&out](double f, qint64 frames, double fps) {
+            out << QStringLiteral("export: %1 %  %2 frames  %3 fps\n").arg(f * 100, 0, 'f', 1).arg(frames).arg(fps, 0, 'f', 1) << Qt::flush;
+        });
+        const ExportResult r = job.run();
+        e->setPaused(false);
+        out << "export: " << (r.ok ? "OK" : "FAILED") << " frames " << r.frames << " fields " << r.fields
+            << " audio " << r.audioFrames << " first " << r.firstFileLoc << " last " << r.lastFileLoc << " in "
+            << r.seconds << " s " << r.error << "\n" << Qt::flush;
+        if (!r.ok) {
+            QTextStream(stderr) << r.ffmpegLog.right(3000) << "\n";
+            return 3;
+        }
     }
     if (p.isSet("scope"))
         w->scopeTabs()->setCurrentIndex(p.value("scope").toInt());

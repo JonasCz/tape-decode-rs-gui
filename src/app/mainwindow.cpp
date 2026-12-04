@@ -20,6 +20,7 @@
 
 #include "app/opendialog.h"
 #include "app/project.h"
+#include "export/exportdialog.h"
 #include "audio/audioengine.h"
 #include "engine/playback.h"
 #include "engine/chromarenderer.h"
@@ -211,6 +212,9 @@ void MainWindow::buildMenus()
         }
     });
     saveAs->setShortcut(QKeySequence::SaveAs);
+    file->addSeparator();
+    QAction *exportAct = file->addAction(tr("&Export…"), this, &MainWindow::showExport);
+    exportAct->setShortcut(Qt::CTRL | Qt::Key_E);
     file->addSeparator();
     file->addAction(tr("Add &audio track…"), this, [this] {
         const QString f = QFileDialog::getOpenFileName(this, tr("Sidecar audio"), QFileInfo(m_open.path).absolutePath(),
@@ -702,4 +706,42 @@ void MainWindow::updateRenderer()
     const QString corrector = m_settings->flag(QStringLiteral("dropout_in_preview")) ? stageoptions::correctorName(*m_settings)
                                                                                      : QStringLiteral("none");
     m_engine->setRenderer(std::make_shared<ChromaRenderer>(chroma, corrector, stageoptions::dropout(*m_settings)));
+}
+
+ExportDialog *MainWindow::exportDialog()
+{
+    if (!m_exportDialog) {
+        m_exportDialog = new ExportDialog(this);
+        connect(m_exportDialog, &ExportDialog::runningChanged, this, [this](bool running) {
+            // Give the export the CPU: pause background decoding of the preview.
+            if (running)
+                m_playback->stop();
+            m_engine->setPaused(running);
+            statusBar()->showMessage(running ? tr("Exporting… preview decoding paused") : tr("Export finished"), 5000);
+        });
+    }
+    return m_exportDialog;
+}
+
+void MainWindow::showExport()
+{
+    if (!m_engine->source() || !m_engine->spec()) {
+        QMessageBox::information(this, tr("Export"), tr("Open an RF capture first."));
+        return;
+    }
+    ExportDialog::Context ctx;
+    ctx.source = m_engine->source();
+    ctx.spec = m_engine->spec();
+    ctx.settings = m_settings;
+    ctx.tracks = m_audio->tracks();
+    ctx.markers = m_timeline->markers();
+    ctx.range.in = m_timeline->hasIn() ? m_timeline->inPoint() : 0;
+    ctx.range.out = m_timeline->hasOut() ? m_timeline->outPoint() : 0;
+    const QFileInfo fi(m_open.path);
+    ctx.suggestedBase = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName();
+    ExportDialog *d = exportDialog();
+    if (!d->isRunning())
+        d->setContext(ctx);
+    d->show();
+    d->raise();
 }

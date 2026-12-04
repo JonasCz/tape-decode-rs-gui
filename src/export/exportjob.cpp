@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <deque>
 #include <future>
+#include <limits>
 #include <mutex>
 
 #include "audio/alignmap.h"
@@ -197,11 +198,13 @@ ExportResult ExportJob::run()
     QByteArray header;
     if (m_s.luma4fsc) {
         const bool ntsc = vp.is525;
+        // A0:0 (unknown) like tbc-video-export's rawvideo input of the TBC;
+        // the woven frame equals its `il=l=i:c=i` output.
         header = QStringLiteral("YUV4MPEG2 W%1 H%2 F%3 It A%4 Cmono16 XYSCSS=MONO16\n")
                      .arg(vp.fieldWidth)
                      .arg(vp.fieldHeight * 2)
                      .arg(ntsc ? QStringLiteral("30000:1001") : QStringLiteral("25:1"))
-                     .arg(QStringLiteral("1:1"))
+                     .arg(QStringLiteral("0:0"))
                      .toLatin1();
     } else {
         header = stages.any()->y4mStreamHeader();
@@ -241,7 +244,16 @@ ExportResult ExportJob::run()
     }
 
     // --- decode ---
-    std::unique_ptr<td::ExportDecode> decode = td::ExportDecode::open(m_source, m_spec, inS, outS, m_s.decodeThreads, m_s.distance, &err);
+    // Decode past `out` far enough to give the last batch its real look-ahead
+    // frames, as tbc-chroma-decoder -l reads them from the rest of the TBC.
+    // (Fields before `out` do not depend on where the decode stops.)
+    quint64 decodeEnd = outS;
+    if (m_s.outSample && ahead > 0) {
+        const double perField = vp.rfSamplesPerField > 0 ? vp.rfSamplesPerField
+                                                         : (vp.fieldRate > 0 ? vp.rfSampleRate / vp.fieldRate : 0);
+        decodeEnd = std::min<quint64>(total ? total : std::numeric_limits<quint64>::max(), outS + quint64(perField * 2.0 * (ahead + 2)));
+    }
+    std::unique_ptr<td::ExportDecode> decode = td::ExportDecode::open(m_source, m_spec, inS, decodeEnd, m_s.decodeThreads, m_s.distance, &err);
     if (!decode) {
         res.error = tr("Decoder: %1").arg(err);
         if (sink)
@@ -256,6 +268,7 @@ ExportResult ExportJob::run()
     std::deque<std::future<BatchResult>> inflight;
     std::deque<QVector<ExportFrame>> inflightFrames; // the frames each batch writes (for audio/side outputs)
     QVector<FieldPtr> pendingFields;    // fields not yet paired
+    qint64 exportEnd = -1;              // export index of the first frame at/after `out` (context only)
     bool started = false;               // reached the first first-field at/after in
     bool eof = false;
     bool failed = false;
@@ -266,10 +279,6 @@ ExportResult ExportJob::run()
             return false;
         }
         for (int i = 0; i < frames.size(); ++i) {
-            if (!writeVideo(r.y4mFrames[i])) {
-                res.error = tr("ffmpeg stopped accepting video");
-                return false;
-            }
             const ExportFrame &f = frames[i];
             if (res.frames == 0)
                 res.firstFileLoc = f.first->fileLoc;
@@ -291,6 +300,12 @@ ExportResult ExportJob::run()
                     res.error = tr("ffmpeg stopped accepting audio");
                     return false;
                 }
+            }
+            // Video after its audio: the audio writers are asynchronous, and
+            // ffmpeg may need this frame's audio before it reads more video.
+            if (!writeVideo(r.y4mFrames[i])) {
+                res.error = tr("ffmpeg stopped accepting video");
+                return false;
             }
             outFieldIndex += locs.size();
             for (const FieldPtr &fp : {f.first, f.second}) {
@@ -314,7 +329,10 @@ ExportResult ExportJob::run()
         // Dispatch batches whose look-ahead is available (or all at EOF).
         for (;;) {
             const qint64 available = windowStartIndex + qint64(window.size());
-            qint64 n = std::min<qint64>(batchFrames, available - nextToDispatch - (flush ? 0 : ahead));
+            const qint64 exportLimit = exportEnd >= 0 ? std::min(exportEnd, available) : available;
+            qint64 n = std::min<qint64>(batchFrames, exportLimit - nextToDispatch);
+            if (!flush)
+                n = std::min<qint64>(n, available - ahead - nextToDispatch);
             if (n <= 0 || (!flush && n < batchFrames))
                 return true;
             // Context frames: behind .. batch .. ahead (null beyond the export range).
@@ -404,11 +422,16 @@ ExportResult ExportJob::run()
                 consumed = std::max(consumed, last + 1);
                 continue; // incomplete frame: dropped
             }
-            // Out-point: the last complete frame that starts before `out`.
+            // Out-point: the last complete frame that starts before `out`;
+            // up to `ahead` following frames are kept as look-ahead context.
             if (m_s.outSample && f.first->fileLoc >= outS) {
-                eof = true;
-                consumed = pendingFields.size();
-                break;
+                if (exportEnd < 0)
+                    exportEnd = windowStartIndex + qint64(window.size());
+                if (windowStartIndex + qint64(window.size()) - exportEnd >= ahead) {
+                    eof = true;
+                    consumed = pendingFields.size();
+                    break;
+                }
             }
             window.push_back(f);
             consumed = std::max(consumed, last + 1);

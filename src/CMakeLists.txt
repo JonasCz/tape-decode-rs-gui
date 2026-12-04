@@ -15,7 +15,9 @@ qt_add_library(tdgui-app STATIC
     engine/fielddata.h
     engine/fieldindex.cpp engine/fieldindex.h
     engine/frame.cpp engine/frame.h
+    export/exportdialog.cpp export/exportdialog.h
     export/exportjob.cpp export/exportjob.h
+    export/ffmpegargs.cpp export/ffmpegargs.h
     export/ffmpegsink.cpp export/ffmpegsink.h
     engine/playback.cpp engine/playback.h
     engine/previewengine.cpp engine/previewengine.h
@@ -39,6 +41,7 @@ qt_add_resources(tdgui-app "resources"
     BASE ${CMAKE_SOURCE_DIR}/resources
     FILES
         ${CMAKE_SOURCE_DIR}/resources/decoder-options.json
+        ${CMAKE_SOURCE_DIR}/resources/export-profiles.json
         ${CMAKE_SOURCE_DIR}/resources/settings-schema.json
 )
 target_compile_definitions(tdgui-app PUBLIC TDGUI_VERSION="${PROJECT_VERSION}")

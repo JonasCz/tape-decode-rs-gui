@@ -35,3 +35,10 @@ derived  src/stages/chromastage.cpp     third_party/tbc-tools/src/tbc-chroma-dec
 derived  src/stages/chromastage.cpp     third_party/tbc-tools/src/tbc-chroma-decoder/sourcefield.cpp
 derived  src/stages/chromastage.cpp     third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/process/wrapper/wrapper_tbc_chroma_decoder.py
 derived  src/stages/dropoutcorrector.cpp third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/process/wrapper/wrapper_tbc_dropout_correct.py
+
+# --- tbc-video-export ffmpeg command (D8) --------------------------------------
+derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/process/wrapper/wrapper_ffmpeg.py
+derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/config/config.py
+derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/config/profile.py
+derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/common/video_system.py
+derived  src/export/ffmpegargs.cpp       third_party/tbc-tools/src/tbc-video-export/src/tbc_video_export/common/enums.py

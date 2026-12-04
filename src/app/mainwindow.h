@@ -13,6 +13,7 @@ class PlaybackController;
 class AudioWaveform;
 class QComboBox;
 class SettingsModel;
+class ExportDialog;
 class SettingsPanel;
 class QDoubleSpinBox;
 class VideoView;
@@ -50,6 +51,7 @@ public:
     bool openProject(const QString &path, QString *error = nullptr);
     bool saveProject(const QString &path, QString *error = nullptr);
     Project currentProject() const;
+    ExportDialog *exportDialog();
     QString projectPath() const { return m_projectPath; }
     PreviewEngine *engine() const { return m_engine; }
     AudioEngine *audio() const { return m_audio; }
@@ -78,6 +80,7 @@ private:
     void updateScopes();
     void rebuildSpec();
     void updateRenderer();
+    void showExport();
     void scheduleAutoSave();
     void applyProjectState(const Project &p);
     void onSettingChanged(const QString &key, const QString &consumer);
@@ -96,6 +99,7 @@ private:
     QComboBox *m_profileCombo = nullptr;
     QTimer m_respecTimer;
     QTimer m_autoSaveTimer;
+    ExportDialog *m_exportDialog = nullptr;
     QString m_projectPath;
     bool m_restoring = false;
     VideoView *m_view = nullptr;

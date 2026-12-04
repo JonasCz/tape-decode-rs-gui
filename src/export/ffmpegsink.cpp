@@ -19,6 +19,9 @@ QString findFfmpeg(const QString &configured)
 {
     if (!configured.isEmpty() && QFileInfo(configured).isExecutable())
         return configured;
+    const QString env = qEnvironmentVariable("TDGUI_FFMPEG");
+    if (!env.isEmpty() && QFileInfo(env).isExecutable())
+        return env;
 #ifdef Q_OS_WIN
     const QString exe = QStringLiteral("ffmpeg.exe");
 #else

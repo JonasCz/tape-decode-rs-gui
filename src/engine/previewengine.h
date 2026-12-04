@@ -56,6 +56,8 @@ public:
     double framesPerSecond() const { return m_fps.load(); }
     bool isBusy() const { return m_busy.load(); }
     bool atEnd() const { return m_atEnd.load(); }
+    // Pause background decoding (e.g. while exporting). Seeks still work.
+    void setPaused(bool paused);
 
     // Synchronously wait (pumping nothing) until the wanted frame is shown or
     // timeoutMs passes. For scripted/self-test mode only.
@@ -133,4 +135,5 @@ private:
     std::atomic<double> m_fps{0};
     std::atomic<bool> m_busy{false};
     std::atomic<bool> m_atEnd{false};
+    bool m_paused = false;
 };

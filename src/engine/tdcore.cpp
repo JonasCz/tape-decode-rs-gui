@@ -3,6 +3,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 
 #include <cmath>
@@ -226,6 +227,12 @@ std::shared_ptr<Spec> Spec::create(const SourcePtr &source, const QString &profi
     p.fieldRate = v.field_rate;
     p.rfSamplesPerField = double(v.rf_samples_per_field);
     p.hasChroma = v.has_chroma;
+    // .tbc.json members td_video_params does not carry (tapeFormat drives the
+    // dropout corrector's overcorrect default, as in tbc-video-export).
+    const QJsonObject jp = QJsonDocument::fromJson(s->tbcJson({})).object().value(QLatin1String("videoParameters")).toObject();
+    p.tapeFormat = jp.value(QLatin1String("tapeFormat")).toString();
+    p.isWidescreen = jp.value(QLatin1String("isWidescreen")).toBool();
+    p.isSubcarrierLocked = jp.value(QLatin1String("isSubcarrierLocked")).toBool();
     return s;
 }
 
