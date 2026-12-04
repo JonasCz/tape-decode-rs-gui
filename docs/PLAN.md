@@ -922,6 +922,11 @@ Recorded during implementation; upstream divergences themselves are in
   tests); hifi-decode's output lags by 132 frames at 48 kHz. The sample's
   linear audio WAV starts ~160 ms before the RF, so it cannot serve as an
   absolute sync reference.
+- **Export check.** A 10 s export (scripted, full capture + HiFi FLAC, AAC)
+  starts within 0 frames of the direct decode at the first field's RF time and
+  then follows the field clock exactly like a sidecar: −15 frames over 10 s on
+  the sample, which is the tape's field length (799,976 RF samples against
+  800,000 nominal) mapped to 960 output samples per field (§4.6, R12).
 - **Non-blocking UI.** Playback and the waveform strip never wait for HiFi
   decoding (`try_read`; undecoded audio plays as silence, as when video is
   behind); seeks prefetch ~2 s; export reads blocking. The waveform strip
