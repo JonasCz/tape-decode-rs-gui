@@ -302,10 +302,8 @@ stitching as the tape-decode command line), dropout correction, chroma decoding,
 audio of each exported field is generated from that field's position and piped to ffmpeg, so the audio covers
 exactly the exported frames: same start, same length as the video.
 
-**Queue.** *Add to queue* stores the current range and output; *Export* runs every queued item in order (adding
-the current one if the queue is empty). Items show `queued`, `running`, `done (frames, seconds)`, `failed`,
-`cancelled` or `skipped` (you declined to overwrite an existing file). *Cancel export* stops the current item
-and cancels the rest. Closing the dialog while an export runs asks first.
+**Export now / job queue.** *Export* runs the export in this window (the table lists the exports run here).
+*Add to job queue* appends the export as a job to the job queue file instead (see below).
 
 **ffmpeg lookup.** The app runs ffmpeg as a subprocess. The first of these that exists is used:
 
@@ -317,6 +315,28 @@ and cancels the rest. Closing the dialog while an export runs asks first.
 5. `ffmpeg` on `PATH`.
 
 The installers bundle ffmpeg in one of the locations next to the application.
+
+## Job queue
+
+Exports can be queued in a **job queue file** (`.tdjobs`, JSON) and run by any number of worker processes,
+VirtualDub style. Each job is self-contained: it stores the capture, format, rate, profile, all changed
+settings, audio tracks, range and output, so the GUI state can change after queuing.
+
+- **Adding jobs:** *Add to job queue* in the Export window, or `--enqueue <queue> --output <file>` in scripted
+  mode. Jobs can be added while workers are running.
+- **Jobs window** (File ▸ *Jobs…*, `Ctrl+J`): pick the queue file (default `queue.tdjobs` in the application
+  data folder), see each job's state, progress, fps and the worker (`host:pid #worker`) that runs it;
+  *Up/Down* reorder waiting jobs, *Reset* puts finished/failed jobs back to waiting, *Abort* asks the worker
+  to stop (a waiting job is marked aborted), *Remove*, *Clear finished*, *Show output*. *Start runner* starts
+  a background process (below) that exits when no job is left; start several to run jobs in parallel.
+- **Runner:** `tape-decode-gui --run-queue <file.tdjobs> [--workers N] [--watch]` runs without a display.
+  Each worker claims the first waiting job, exports it, and claims the next; `--workers N` runs N jobs at once
+  in one process; `--watch` keeps waiting for new jobs (stop with Ctrl+C: the running jobs go back to
+  waiting). Several runner processes, also on other machines sharing the file, can serve one queue.
+- **Safety:** every change is a read-modify-write under `<queue>.lock` and an atomic rename. A running job
+  records its owner (host, PID, worker) and a heartbeat refreshed every 3 s. A job whose owner process no
+  longer exists on this host, or whose heartbeat is older than 2 minutes (any host), is put back to waiting
+  by the next process that touches the queue (the Jobs window does this every 10 s).
 
 ## Projects
 
@@ -375,6 +395,9 @@ window stays open afterwards. A missing frame or timeout prints `script: ...` on
 | `--in <sample>`, `--out <sample>` | In / out point in RF samples |
 | `--seek <sample>`, `--seek-time <seconds>` | Seek and report the frame and time taken |
 | `--step <n>` | Step n frames after seeking (negative: back) |
+| `--enqueue <queue>` + `--output <file>` | Add an export job for the in/out range to a `.tdjobs` queue |
+| `--show-jobs <png>` | Open the Jobs window (on the `--enqueue` queue) and save a screenshot |
+| `--settle <ms>` | Wait after seeking, before stepping |
 | `--preview-seconds <n>` | Run "Preview N seconds"; reports start delay and frames shown |
 | `--play-mode <mode>`, `--play-seconds <n>` | Press Play in `slow`, `drop` or `buffer` mode for n seconds of wall-clock time |
 | `--export <path>` | Export the in/out range (or everything) with the current settings; prints progress and a summary |

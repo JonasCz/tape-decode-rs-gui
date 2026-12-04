@@ -33,7 +33,9 @@ video file through ffmpeg in a single in-process streaming pipeline. No intermed
   offset nudge, a waveform strip and level meters. Exported audio is trimmed to exactly the exported frames.
 - **Export** of the in/out range using the tbc-video-export profiles (FFV1, ProRes, v210/v410, JPEG 2000,
   D10, H.264, H.265, AV1 and their variants), with dropout correction, hardware-encoder variants, chapters from
-  markers, metadata, optional checksum and optional side outputs (TBC + metadata). Batch queue.
+  markers, metadata, optional checksum and optional side outputs (TBC + metadata).
+- **Job queue**: a `.tdjobs` file that several headless runners (`--run-queue`, also on other machines) and
+  the Jobs window share; dead workers' jobs are reset automatically.
 - **Projects**: `.tdproj` files saved automatically next to the capture.
 - **Scripted mode** for headless checks and automation (`--open`, `--seek`, `--export`, `--screenshot`, ...).
 

@@ -15,6 +15,7 @@
 #include "audio/audioengine.h"
 #include "engine/tdcore.h"
 #include "export/exportjob.h"
+#include "export/exportplan.h"
 
 class SettingsModel;
 class QLineEdit;
@@ -26,39 +27,22 @@ class QTableWidget;
 class QTreeWidget;
 class ExportJob;
 
-struct ExportRange
-{
-    quint64 in = 0;
-    quint64 out = 0; // 0 = to the end
-};
 
 class ExportDialog : public QDialog
 {
     Q_OBJECT
 public:
-    struct Context
-    {
-        td::SourcePtr source;
-        td::SpecPtr spec;
-        SettingsModel *settings = nullptr;
-        QVector<AudioTrack> tracks;
-        QVector<quint64> markers;
-        ExportRange range;
-        QString suggestedBase; // output path without extension
-    };
+    using Context = ExportContext;
 
     explicit ExportDialog(QWidget *parent = nullptr);
     ~ExportDialog() override;
     void setContext(const Context &ctx);
     bool isRunning() const { return m_running; }
-    // Build the export settings for one range (also used by tests / scripted mode).
-    static bool prepare(const Context &ctx, const ExportRange &range, const QString &outputPath,
-                        const QVector<bool> &trackEnabled, ExportSettings *out, QStringList *ffmpegCommand,
-                        QString *error);
-    static QJsonObject profilesJson();
 
 signals:
     void runningChanged(bool running);
+    // "Add to job queue": the main window turns it into a .tdjobs entry.
+    void enqueueRequested(ExportRange range, QString outputPath);
 
 protected:
     void closeEvent(QCloseEvent *e) override;

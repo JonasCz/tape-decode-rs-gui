@@ -14,6 +14,11 @@
 #include "engine/previewengine.h"
 #include "engine/playback.h"
 #include "export/exportdialog.h"
+#include "export/exportplan.h"
+#include "app/project.h"
+#include "jobs/jobqueue.h"
+#include "jobs/jobspec.h"
+#include "jobs/jobswindow.h"
 #include "export/exportjob.h"
 #include "settings/settingsmodel.h"
 #include "audio/audioengine.h"
@@ -61,8 +66,11 @@ void addOptions(QCommandLineParser &p)
         {"preview-seconds", "Run 'Preview N seconds' and report timings.", "n"},
         {"play-mode", "slow | drop | buffer (for --play-seconds)", "mode"},
         {"play-seconds", "Press Play for N seconds of wall-clock time.", "n"},
+        {"enqueue", "Add an export job for the in/out range (or everything) to this .tdjobs queue file.", "queue"},
+        {"output", "Output file for --enqueue.", "path"},
         {"export", "Export the in/out range (or everything) to this file and report.", "path"},
         {"set", "Set GUI/export settings from a JSON object (e.g. {\"export_profile\":\"h264\"}).", "json"},
+        {"show-jobs", "Open the Jobs window on the --enqueue queue (or the default) and save its screenshot.", "png"},
         {"show-export", "Open the export window and save its screenshot to this file.", "png"},
         {"index-seconds", "Run the background indexer for N seconds, then report the indexed fields.", "n"},
         {"wait", "Wait this long (ms) before screenshots.", "ms"},
@@ -216,6 +224,21 @@ int run(MainWindow *w, const QCommandLineParser &p)
         out << "playback: started after " << startedAt << " ms, " << shown << " frames shown in "
             << (t.elapsed() - std::max<qint64>(0, startedAt)) << " ms (decode " << e->framesPerSecond() << " fps)\n";
     }
+    if (p.isSet("enqueue")) {
+        ExportRange r;
+        r.in = w->timeline()->hasIn() ? w->timeline()->inPoint() : 0;
+        r.out = w->timeline()->hasOut() ? w->timeline()->outPoint() : 0;
+        QueueJob job;
+        job.name = QFileInfo(p.value("output")).fileName();
+        job.output = p.value("output");
+        job.spec = makeJobSpec(w->currentProject(), r, p.value("output"));
+        JobQueue queue(p.value("enqueue"));
+        QString err;
+        const QString id = queue.add(job, &err);
+        if (id.isEmpty())
+            return fail(QStringLiteral("enqueue: %1").arg(err));
+        out << "enqueued " << id << "\n" << Qt::flush;
+    }
     if (p.isSet("export")) {
         ExportDialog::Context ctx;
         ctx.source = e->source();
@@ -228,7 +251,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
         ExportSettings es;
         QStringList cmd;
         QString err;
-        if (!ExportDialog::prepare(ctx, ctx.range, p.value("export"), {}, &es, &cmd, &err))
+        if (!prepareExport(ctx, ctx.range, p.value("export"), {}, &es, &cmd, &err))
             return fail(QStringLiteral("export: %1").arg(err));
         out << "export: " << cmd.join(QLatin1Char(' ')) << "\n" << Qt::flush;
         e->setPaused(true);
@@ -262,6 +285,14 @@ int run(MainWindow *w, const QCommandLineParser &p)
         waitUntil([] { return false; }, int(p.value("index-seconds").toDouble() * 1000));
         out << "index: " << e->index()->fieldCount() << " fields, " << e->index()->noSignalRanges().size()
             << " no-signal ranges\n" << Qt::flush;
+    }
+    if (p.isSet("show-jobs")) {
+        JobsWindow *jw = w->showJobs();
+        if (p.isSet("enqueue"))
+            jw->setQueuePath(p.value("enqueue"));
+        waitUntil([] { return false; }, 1500);
+        if (!jw->grab().save(p.value("show-jobs")))
+            return fail(QStringLiteral("cannot save %1").arg(p.value("show-jobs")));
     }
     if (p.isSet("show-export")) {
         w->showExport();

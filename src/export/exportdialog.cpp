@@ -23,22 +23,13 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
+#include "export/exportplan.h"
 #include "export/ffmpegargs.h"
 #include "export/ffmpegsink.h"
 #include "settings/settingsmodel.h"
 #include "settings/stageoptions.h"
 #include "widgets/timeline.h"
 
-QJsonObject ExportDialog::profilesJson()
-{
-    static QJsonObject cached;
-    if (cached.isEmpty()) {
-        QFile f(QStringLiteral(":/export-profiles.json"));
-        if (f.open(QIODevice::ReadOnly))
-            cached = QJsonDocument::fromJson(f.readAll()).object();
-    }
-    return cached;
-}
 
 ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
 {
@@ -75,7 +66,7 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     m_command->setFont(mono);
     v->addWidget(m_command);
 
-    v->addWidget(new QLabel(tr("Queue:")));
+    v->addWidget(new QLabel(tr("Exports run in this window:")));
     m_queueTable = new QTableWidget(0, 3);
     m_queueTable->setHorizontalHeaderLabels({tr("Range"), tr("Output"), tr("State")});
     m_queueTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -95,7 +86,8 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     v->addWidget(m_log, 1);
 
     auto *buttons = new QHBoxLayout;
-    m_queueAdd = new QPushButton(tr("Add to queue"));
+    m_queueAdd = new QPushButton(tr("Add to job queue"));
+    m_queueAdd->setToolTip(tr("Append this export to the job queue file; run it from the Jobs window or with tape-decode-gui --run-queue"));
     m_start = new QPushButton(tr("Export"));
     m_start->setDefault(true);
     m_cancel = new QPushButton(tr("Cancel export"));
@@ -110,7 +102,7 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     resize(820, 680);
 
     connect(browse, &QPushButton::clicked, this, &ExportDialog::browse);
-    connect(m_queueAdd, &QPushButton::clicked, this, &ExportDialog::addToQueue);
+    connect(m_queueAdd, &QPushButton::clicked, this, [this] { emit enqueueRequested(m_ctx.range, m_output->text()); });
     connect(m_start, &QPushButton::clicked, this, &ExportDialog::start);
     connect(m_cancel, &QPushButton::clicked, this, &ExportDialog::cancel);
     connect(close, &QPushButton::clicked, this, &QDialog::close);
@@ -127,7 +119,7 @@ ExportDialog::~ExportDialog()
 void ExportDialog::setContext(const Context &ctx)
 {
     m_ctx = ctx;
-    const QString ext = ffmpegargs::containerFor(profilesJson(), ctx.settings->value("export_profile").toString(),
+    const QString ext = ffmpegargs::containerFor(exportProfilesJson(), ctx.settings->value("export_profile").toString(),
                                                  ctx.spec->videoParams(), ctx.settings->value("export_hwaccel").toString());
     if (m_output->text().isEmpty() || !m_running)
         m_output->setText(ctx.suggestedBase + QLatin1Char('.') + (ext.isEmpty() ? QStringLiteral("mkv") : ext));
@@ -165,7 +157,7 @@ void ExportDialog::refresh()
     ExportSettings s;
     QStringList cmd;
     QString err;
-    if (prepare(m_ctx, m_ctx.range, m_output->text(), trackEnabled(), &s, &cmd, &err)) {
+    if (prepareExport(m_ctx, m_ctx.range, m_output->text(), trackEnabled(), &s, &cmd, &err)) {
         if (s.outputPath != m_output->text())
             m_output->setText(s.outputPath); // the profile decides the container extension
         m_command->setPlainText(cmd.join(QLatin1Char(' ')));
@@ -177,122 +169,6 @@ void ExportDialog::refresh()
     }
 }
 
-bool ExportDialog::prepare(const Context &ctx, const ExportRange &range, const QString &outputPath,
-                           const QVector<bool> &enabled, ExportSettings *s, QStringList *command, QString *error)
-{
-    const SettingsModel &st = *ctx.settings;
-    const VideoParams vp = ctx.spec->videoParams();
-    s->inSample = range.in;
-    s->outSample = range.out;
-    s->decodeThreads = st.value("export_decode_threads").toInt();
-    s->distance = st.value("export_mt_distance").toInt();
-    s->chromaThreads = st.value("export_chroma_threads").toInt();
-    s->chroma = stageoptions::chroma(st, vp, false);
-    const bool lumaOnly = st.flag("export_luma_only") || st.flag("skip_chroma")
-        || vp.colorSystem.toUpper() == QLatin1String("MONOCHROME");
-    if (lumaOnly)
-        s->chroma.blackAndWhite = true;
-    s->corrector = stageoptions::correctorName(st);
-    s->dropout = stageoptions::dropout(st);
-    s->luma4fsc = st.flag("export_luma_4fsc");
-    s->audioRate = st.value("audio_rate").toInt();
-    s->audioBits = st.value("audio_bits").toString().toInt();
-    s->writeTbcSideOutputs = st.flag("export_side_tbc");
-    s->ffmpeg = findFfmpeg(st.value("export_ffmpeg_path").toString());
-    if (s->ffmpeg.isEmpty()) {
-        if (error)
-            *error = tr("ffmpeg not found (bundled, next to the application, or on PATH)");
-        return false;
-    }
-
-    // Output geometry / field order from a configured stage.
-    ChromaStage probe;
-    QString err;
-    if (!s->luma4fsc && !probe.configure(vp, s->chroma, &err)) {
-        if (error)
-            *error = err;
-        return false;
-    }
-
-    ffmpegargs::Request r;
-    r.profile = st.value("export_profile").toString();
-    const QString hw = st.value("export_hwaccel").toString();
-    r.hwaccel = hw == QLatin1String("none") ? QString() : hw;
-    r.outputPath = outputPath;
-    r.vp = vp;
-    r.lumaOnly = lumaOnly;
-    r.luma4fsc = s->luma4fsc;
-    r.fullFrame = s->chroma.fullFrame;
-    r.fieldOrder = st.value("export_field_order").toString();
-    r.topFieldFirst = s->luma4fsc ? true : probe.isTopFieldFirst();
-    r.anamorphic = st.flag("export_anamorphic");
-    const QString black = st.value("export_black_level").toString();
-    r.blackLevel = black == QLatin1String("auto") ? QString() : black;
-    const QString filters = st.value("export_extra_filters").toString().trimmed();
-    if (!filters.isEmpty())
-        r.appendVideoFilters << filters;
-    for (const QString &kv : st.value("export_metadata").toString().split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
-        const int eq = kv.indexOf(QLatin1Char('='));
-        if (eq > 0)
-            r.metadata.append({kv.left(eq).trimmed(), kv.mid(eq + 1).trimmed()});
-    }
-    if (st.flag("export_chapters") && !ctx.markers.isEmpty()) {
-        // Chapters at markers inside the range, relative to the in-point.
-        const double rf = ctx.source->rfHz();
-        const quint64 out = range.out ? range.out : ctx.source->lengthSamples();
-        QVector<quint64> inside;
-        for (quint64 m : ctx.markers)
-            if (m > range.in && m < out)
-                inside << m;
-        quint64 prev = range.in;
-        int n = 1;
-        inside << out;
-        for (quint64 m : inside) {
-            r.chapters.push_back({double(prev - range.in) / rf, double(m - range.in) / rf, tr("Chapter %1").arg(n++)});
-            prev = m;
-        }
-        r.ffmetadataPath = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-                               .filePath(QStringLiteral("tdgui-%1.ffmetadata").arg(QFileInfo(outputPath).completeBaseName()));
-    }
-    r.checksum = st.flag("export_checksum");
-    r.threads = st.value("export_ffmpeg_threads").toInt();
-    const QString ap = st.value("audio_profile").toString();
-    r.audioProfileOverride = ap == QLatin1String("auto") ? QString() : ap;
-    r.applicationVersion = QStringLiteral(TDGUI_VERSION);
-    {
-        const QJsonObject vpj = QJsonDocument::fromJson(ctx.spec->tbcJson({})).object().value("videoParameters").toObject();
-        r.sourceGitBranch = vpj.value("gitBranch").toString();
-        r.sourceGitCommit = vpj.value("gitCommit").toString();
-    }
-    r.chromaDecoderLabel = s->luma4fsc ? QStringLiteral("none")
-        : probe.separateLumaChroma() ? probe.lumaDecoderName() + QLatin1Char('+') + probe.chromaDecoderName()
-                                     : probe.chromaDecoderName();
-    s->audio.clear();
-    for (int i = 0; i < ctx.tracks.size(); ++i) {
-        const AudioTrack &t = ctx.tracks[i];
-        if (!enabled.value(i, t.enabled) || !t.source)
-            continue;
-        s->audio.push_back({t.source, t.offsetSeconds, t.title, t.language});
-        ffmpegargs::AudioInput ai;
-        ai.title = t.title;
-        ai.language = t.language;
-        ai.channels = t.source->channels();
-        ai.rate = int(s->audioRate);
-        ai.bits = s->audioBits;
-        r.audio.push_back(ai);
-    }
-    const ffmpegargs::Result res = ffmpegargs::build(profilesJson(), r);
-    if (!res.ok()) {
-        if (error)
-            *error = res.error;
-        return false;
-    }
-    s->ffmpegArgs = res.args;
-    s->outputPath = res.outputPath;
-    if (command)
-        *command = QStringList{s->ffmpeg} + res.args;
-    return true;
-}
 
 void ExportDialog::browse()
 {
@@ -359,7 +235,7 @@ void ExportDialog::runNext()
     ExportSettings s;
     QStringList cmd;
     QString err;
-    if (!prepare(m_ctx, item.range, item.output, trackEnabled(), &s, &cmd, &err)) {
+    if (!prepareExport(m_ctx, item.range, item.output, trackEnabled(), &s, &cmd, &err)) {
         item.state = tr("failed: %1").arg(err);
         updateQueueTable();
         runNext();

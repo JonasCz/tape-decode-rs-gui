@@ -9,6 +9,7 @@ endfunction()
 
 tdgui_add_test(test_alignmap)
 tdgui_add_test(test_fieldindex)
+tdgui_add_test(test_jobqueue)
 
 # Headless GUI self-test (plan §11): opens the sample slice, seeks, steps and
 # checks the rendered picture. Skipped (77) without $TDGUI_SAMPLE_DIR.

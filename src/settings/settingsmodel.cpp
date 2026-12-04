@@ -1,5 +1,6 @@
 #include "settings/settingsmodel.h"
 
+#include <QFile>
 #include <QJsonDocument>
 
 SettingsModel::SettingsModel(QObject *parent) : QObject(parent) {}
@@ -223,4 +224,13 @@ void SettingsModel::applyLinks()
         emit stateChanged();
     }
     m_reasons = reasons;
+}
+
+void SettingsModel::loadBuiltinSchemas()
+{
+    for (const QString &res : {QStringLiteral(":/decoder-options.json"), QStringLiteral(":/settings-schema.json")}) {
+        QFile f(res);
+        if (f.open(QIODevice::ReadOnly))
+            loadSchema(f.readAll());
+    }
 }

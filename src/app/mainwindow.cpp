@@ -25,6 +25,9 @@
 #include <QThread>
 #include "app/project.h"
 #include "export/exportdialog.h"
+#include "jobs/jobqueue.h"
+#include "jobs/jobspec.h"
+#include "jobs/jobswindow.h"
 #include "audio/audioengine.h"
 #include "engine/playback.h"
 #include "engine/indexer.h"
@@ -114,11 +117,7 @@ void MainWindow::buildUi()
     m_settingsDock = new QDockWidget(tr("Settings"), this);
     m_settingsDock->setObjectName(QStringLiteral("settingsDock"));
     m_settings = new SettingsModel(this);
-    for (const QString &res : {QStringLiteral(":/decoder-options.json"), QStringLiteral(":/settings-schema.json")}) {
-        QFile f(res);
-        if (f.open(QIODevice::ReadOnly))
-            m_settings->loadSchema(f.readAll());
-    }
+    m_settings->loadBuiltinSchemas();
     m_settingsPanel = new SettingsPanel(m_settings);
     auto *profileRow = new QWidget;
     auto *pr = new QHBoxLayout(profileRow);
@@ -223,6 +222,8 @@ void MainWindow::buildMenus()
     file->addSeparator();
     QAction *exportAct = file->addAction(tr("&Export…"), this, &MainWindow::showExport);
     exportAct->setShortcut(Qt::CTRL | Qt::Key_E);
+    QAction *jobsAct = file->addAction(tr("&Jobs…"), this, [this] { showJobs(); });
+    jobsAct->setShortcut(Qt::CTRL | Qt::Key_J);
     file->addSeparator();
     file->addAction(tr("Add &audio track…"), this, [this] {
         const QString f = QFileDialog::getOpenFileName(this, tr("Sidecar audio"), QFileInfo(m_open.path).absolutePath(),
@@ -798,6 +799,18 @@ ExportDialog *MainWindow::exportDialog()
 {
     if (!m_exportDialog) {
         m_exportDialog = new ExportDialog(this);
+        connect(m_exportDialog, &ExportDialog::enqueueRequested, this, [this](ExportRange range, QString output) {
+            JobsWindow *w = showJobs();
+            QueueJob job;
+            job.name = QFileInfo(output).fileName();
+            job.output = output;
+            job.spec = makeJobSpec(currentProject(), range, output);
+            JobQueue queue(w->queuePath());
+            QString err;
+            if (queue.add(job, &err).isEmpty())
+                QMessageBox::warning(this, tr("Add to job queue"), err);
+            w->refresh();
+        });
         connect(m_exportDialog, &ExportDialog::runningChanged, this, [this](bool running) {
             // Give the export the CPU: pause background decoding of the preview.
             if (running)
@@ -886,4 +899,13 @@ void MainWindow::updateSourceModes(const VideoParams &p)
     acts[2]->setToolTip(chroma ? QString() : tr("This decode has no separate chroma (luma only or composite)"));
     if (!chroma && acts[2]->isChecked())
         acts[0]->trigger();
+}
+
+JobsWindow *MainWindow::showJobs()
+{
+    if (!m_jobs)
+        m_jobs = new JobsWindow(this);
+    m_jobs->show();
+    m_jobs->raise();
+    return m_jobs;
 }

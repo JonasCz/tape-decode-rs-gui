@@ -5,11 +5,32 @@
 
 #include "app/mainwindow.h"
 #include "app/script.h"
+#include "jobs/jobrunner.h"
 
 int main(int argc, char *argv[])
 {
     // --help / --version must work without a display: answer them before
     // creating the GUI application.
+    // Headless queue runner (no display needed).
+    for (int i = 1; i < argc; ++i) {
+        if (QByteArray(argv[i]) == "--run-queue") {
+            QCoreApplication core(argc, argv);
+            QCoreApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
+            QCoreApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
+            QCommandLineParser p;
+            p.setApplicationDescription(QStringLiteral("Run the export jobs of a .tdjobs queue file."));
+            p.addHelpOption();
+            p.addOptions({{"run-queue", "Queue file (.tdjobs).", "file"},
+                          {"workers", "Jobs to run at the same time in this process (default 1).", "n"},
+                          {"watch", "Keep waiting for new jobs when the queue is empty (stop with Ctrl+C)."}});
+            p.process(core);
+            RunnerOptions o;
+            o.queuePath = p.value("run-queue");
+            o.workers = p.isSet("workers") ? std::max(1, p.value("workers").toInt()) : 1;
+            o.watch = p.isSet("watch");
+            return runJobQueue(o);
+        }
+    }
     for (int i = 1; i < argc; ++i) {
         const QByteArray a(argv[i]);
         if (a == "--help" || a == "-h" || a == "--version" || a == "-v" || a == "--help-all") {

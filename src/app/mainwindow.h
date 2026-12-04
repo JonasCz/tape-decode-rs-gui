@@ -15,6 +15,7 @@ class QComboBox;
 class SettingsModel;
 class ExportDialog;
 class BackgroundIndexer;
+class JobsWindow;
 class SettingsPanel;
 class QDoubleSpinBox;
 class VideoView;
@@ -54,6 +55,7 @@ public:
     Project currentProject() const;
     ExportDialog *exportDialog();
     void showExport();
+    JobsWindow *showJobs();
     QString projectPath() const { return m_projectPath; }
     PreviewEngine *engine() const { return m_engine; }
     AudioEngine *audio() const { return m_audio; }
@@ -105,6 +107,7 @@ private:
     QTimer m_autoSaveTimer;
     QActionGroup *m_sourceGroup = nullptr;
     BackgroundIndexer *m_indexer = nullptr;
+    JobsWindow *m_jobs = nullptr;
     QAction *m_indexAction = nullptr;
     ExportDialog *m_exportDialog = nullptr;
     QString m_projectPath;

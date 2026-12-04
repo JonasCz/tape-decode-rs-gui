@@ -42,6 +42,8 @@ public:
     const SettingDef *def(const QString &key) const;
     QStringList groups() const;
     static QString groupLabel(const QString &group);
+    // Load the application's schemas (decoder options + GUI settings) from the resources.
+    void loadBuiltinSchemas();
 
     QJsonValue value(const QString &key) const;
     bool isDefault(const QString &key) const;

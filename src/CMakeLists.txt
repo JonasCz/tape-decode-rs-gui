@@ -19,11 +19,16 @@ qt_add_library(tdgui-app STATIC
     engine/indexer.cpp engine/indexer.h
     export/exportdialog.cpp export/exportdialog.h
     export/exportjob.cpp export/exportjob.h
+    export/exportplan.cpp export/exportplan.h
     export/ffmpegargs.cpp export/ffmpegargs.h
     export/ffmpegsink.cpp export/ffmpegsink.h
     engine/playback.cpp engine/playback.h
     engine/previewengine.cpp engine/previewengine.h
     engine/tdcore.cpp engine/tdcore.h
+    jobs/jobqueue.cpp jobs/jobqueue.h
+    jobs/jobrunner.cpp jobs/jobrunner.h
+    jobs/jobspec.cpp jobs/jobspec.h
+    jobs/jobswindow.cpp jobs/jobswindow.h
     settings/settingsmodel.cpp settings/settingsmodel.h
     settings/settingspanel.cpp settings/settingspanel.h
     settings/stageoptions.cpp settings/stageoptions.h
