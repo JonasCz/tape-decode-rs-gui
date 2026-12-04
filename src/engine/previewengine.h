@@ -55,6 +55,13 @@ public:
     // helper sessions that decode staggered segments ahead of the playhead
     // (as the CLI's multithreaded mode, without exact stitching; plan §4.2).
     void setDecodeThreads(int threads);
+    // Two-stage seek: a seek is shown from a decoder started 2 fields before
+    // the target; then a "converge" decoder started this many fields earlier
+    // re-decodes those first frames and replaces the ones whose output
+    // differs (0 = off). tape-decode keeps little state between fields, so the
+    // first pass is usually already exact.
+    void setConvergeFields(int fields);
+    int convergeFields() const { return m_convergeFields; }
     int decodeThreads() const { return m_threads; }
     int readAheadFrames() const { return m_readAhead; }
     void setReadAheadFrames(int frames);
@@ -73,6 +80,8 @@ public:
 
 signals:
     void frameChanged(FramePtr frame, QImage image);
+    // The converge pass replaced frames with differing output (count).
+    void converged(int replaced);
     // A stretch without valid fields: [from, to). searching = still looking.
     void noSignal(quint64 from, quint64 to, bool searching);
     void signalFound();
@@ -91,6 +100,11 @@ private:
 
     void workerLoop();
     void helperLoop();
+    void convergeLoop();
+    void convergeRange(quint64 from, quint64 to, quint64 gen);
+    // Insert a frame from the converge pass: replaces a cached frame at the
+    // same position only when its pictures differ.
+    void mergeConvergedLocked(const FramePtr &frame);
     void decodeSegment(quint64 segStart, quint64 segEnd, quint64 segGen);
     void startHelpers();
     void stopHelpers();
@@ -149,6 +163,13 @@ private:
     quint64 m_segNext = 0;       // next segment to hand out
     quint64 m_segRunId = 1ull << 62;
     int m_segActive = 0;
+
+    // Converge pass (two-stage seek)
+    int m_convergeFields = 4;
+    std::thread m_convThread;
+    bool m_convPending = false;
+    quint64 m_convFrom = 0, m_convTo = 0, m_convGen = 0;
+    bool m_convStop = false;
 
     std::map<quint64, Entry> m_cache;
     std::deque<qint64> m_insertTimes; // ms timestamps of recent frame insertions (throughput)

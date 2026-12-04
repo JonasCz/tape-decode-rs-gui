@@ -160,6 +160,14 @@ dragging the handles; `Alt+X` clears both. At export the in point snaps to the f
 it, and the export stops at the last complete frame before the out point. Without an in point the export starts
 at the beginning, without an out point it runs to the end.
 
+**Two-stage seek.** A seek is shown from a decoder started 2 fields before the target, as soon as the two
+fields of the frame exist (typically 1–2 field decodes). A second "converge" decoder then starts *Converge
+fields* (Preview quality, default 4) plus 8 fields earlier: it replaces the first frames of the fast pass only
+where its output differs, and leaves a few decoded frames before the seek point so stepping back is instant.
+A newer seek cancels both. tape-decode keeps very little state between fields: on the sample capture the fast
+pass was already bit-identical to a long-running decode, so a replacement is rare (`TDGUI_DEBUG_ENGINE=1`
+logs it).
+
 **Background indexing** (View ▸ *Index whole capture in background*) decodes the whole file once at idle
 priority so the coverage strip, no-signal ranges and bPSNR graph cover everything. It costs a full decode, is
 off by default, pauses while exporting and is saved in the project's field index.

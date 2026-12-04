@@ -850,9 +850,17 @@ Recorded during implementation; upstream divergences themselves are in
   Runtime/CUDA: the NN 3D decoders are listed but unavailable), D7 (tbc-tools
   logic re-expressed in `src/stages/`) and D8 (tbc-video-export's ffmpeg
   command building re-implemented) were added.
-- **Seek.** A preview seek starts a session 3 fields before the target and
+- **Seek.** Two-stage: a fast session starts 2 fields before the target and
   shows the frame containing it (first frame after it inside no-signal
-  stretches). `td_session_open_seek` exists in the C ABI for callers that want
+  stretches) as soon as its two fields exist; a converge session started
+  *Converge fields* + 8 fields earlier replaces frames whose output differs
+  and pre-fills frames for stepping back. Measured on the PAL VHS sample: a
+  cold decoder matches a long-running one bit for bit from its first field
+  with default options, `--use-saved-levels`, `--cafc`,
+  `--detect-chroma-track-phase` and wow smoothing; `--ire0-adjust backporch`
+  differed in one field. The upstream `Decoder` cannot be repositioned or
+  cloned, so warm decoders are not reused across seeks; the seek cost is the
+  ~2 fields decoded (≈0.5 s on the 4-vCPU container, ~0.85 s before). `td_session_open_seek` exists in the C ABI for callers that want
   the "first field at/after the target" semantics of §4.2 directly.
 - **Preview playback.** "Up to T worker sessions" is implemented as N−1
   helper sessions decoding 40-field segments ahead of the playhead (setting

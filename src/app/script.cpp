@@ -50,6 +50,7 @@ void addOptions(QCommandLineParser &p)
         {"sidecar", "Sidecar audio file.", "path"},
         {"seek", "Seek to an RF sample.", "sample"},
         {"seek-time", "Seek to an RF time in seconds.", "seconds"},
+        {"settle", "Wait this long (ms) after seeking, before stepping.", "ms"},
         {"step", "Step forward N frames after seeking (negative: back).", "n"},
         {"picture", "frame | split | first | second | stretched", "mode"},
         {"source", "decoded | luma | chroma", "mode"},
@@ -163,6 +164,8 @@ int run(MainWindow *w, const QCommandLineParser &p)
         if (p.isSet("selftest") && !(f->begin <= target + quint64(2 * e->videoParams().rfSamplesPerField) && f->end > target - std::min<quint64>(target, 1)))
             return fail(QStringLiteral("seek landed on the wrong frame"));
     }
+    if (p.isSet("settle"))
+        waitUntil([] { return false; }, p.value("settle").toInt());
     const int steps = p.isSet("step") ? p.value("step").toInt() : (p.isSet("selftest") ? 3 : 0);
     for (int i = 0; i < std::abs(steps); ++i) {
         const quint64 before = e->currentFrame()->begin;

@@ -10,6 +10,12 @@
 namespace {
 // Fields of RF decoded before the wanted sample so the decoder has locked on.
 constexpr double kWarmupFields = 3.0;
+// Fields before the target the first (fast) seek pass starts at: a fresh
+// decoder emits from the first first-field after it locks on (0.15-1.9
+// fields after its start), so 2 fields usually catch the frame at the target.
+constexpr double kFastWarmupFields = 2.0;
+// Fields before a seek point the converge pass also decodes (step back).
+constexpr double kBackFields = 8.0;
 // Fields' worth of RF without output before reporting "no valid fields".
 constexpr double kNoSignalFields = 8.0;
 // Fields the main run decodes after a seek before segment helpers take over,
@@ -74,13 +80,23 @@ void PreviewEngine::stopWorker()
     m_cv.notify_all();
     if (m_thread.joinable())
         m_thread.join();
+    if (m_convThread.joinable())
+        m_convThread.join();
+    m_convPending = false;
     m_stop = false;
 }
 
 void PreviewEngine::startWorker()
 {
     m_thread = std::thread([this] { workerLoop(); });
+    m_convThread = std::thread([this] { convergeLoop(); });
     startHelpers();
+}
+
+void PreviewEngine::setConvergeFields(int fields)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_convergeFields = std::clamp(fields, 0, 200);
 }
 
 void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
@@ -330,9 +346,14 @@ void PreviewEngine::insertFrameLocked(const FramePtr &frame)
         m_fps = (m_insertTimes.size() - 1) * 1000.0 / span;
     }
     Entry &e = m_cache[frame->begin];
+    const bool samePictures = e.frame && e.frame->first == frame->first && e.frame->second == frame->second;
+    if (samePictures && m_current == e.frame)
+        m_current = frame; // the same frame with a refined end
     e.frame = frame;
-    e.image = QImage();
-    e.renderVersion = -1;
+    if (!samePictures) {
+        e.image = QImage();
+        e.renderVersion = -1;
+    }
     evictLocked();
 }
 
@@ -382,7 +403,12 @@ QImage PreviewEngine::renderLocked(std::unique_lock<std::mutex> &lock, const Fra
     }
     const VideoParams params = videoParams();
     lock.unlock();
+    QElapsedTimer rt;
+    rt.start();
     QImage img = renderer->render(window, behind, params, settings);
+    static const bool debugTiming = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
+    if (debugTiming)
+        qDebug("render %llu: %lld ms", frame->begin, rt.elapsed());
     lock.lock();
     it = m_cache.find(frame->begin);
     if (it != m_cache.end() && it->second.frame == frame && settings.version == m_settings.version) {
@@ -581,10 +607,15 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
 
     const VideoParams params = spec->videoParams();
     const double spf = std::max(1000.0, params.rfSamplesPerField);
-    const quint64 start = target > quint64(kWarmupFields * spf) ? target - quint64(kWarmupFields * spf) : 0;
+    const quint64 start = target > quint64(kFastWarmupFields * spf) ? target - quint64(kFastWarmupFields * spf) : 0;
 
     QString error;
+    QElapsedTimer openTimer;
+    openTimer.start();
     std::unique_ptr<td::Session> session = td::Session::open(source, spec, start, &error);
+    static const bool debugTiming = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
+    if (debugTiming)
+        qDebug("run %llu: open at %llu (target %llu) took %lld ms", runId, start, target, openTimer.elapsed());
     if (!session) {
         QMetaObject::invokeMethod(this, [this, error] { emit errorOccurred(error); }, Qt::QueuedConnection);
     }
@@ -627,6 +658,18 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
         if (!firstFrameSeen) {
             firstFrameSeen = true;
             m_runFrom = std::min(m_runFrom, done->begin);
+            if (m_jobGen == jobGen) {
+                // Frames decoded before this run had m_convergeFields fields of
+                // history get a second, converged decode; the same pass also
+                // fills a few frames before the seek point so stepping back is
+                // instant.
+                const quint64 back = quint64((m_convergeFields + kBackFields) * spf);
+                m_convFrom = start > back ? start - back : 0;
+                m_convTo = std::max(start + quint64((m_convergeFields + 1) * spf), done->begin + quint64(2 * spf));
+                m_convGen = jobGen;
+                m_convPending = true;
+                m_cv.notify_all();
+            }
         }
         ++framesSinceClock;
     };
@@ -664,7 +707,17 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
                 QMetaObject::invokeMethod(this, [this] { emit busyChanged(true); }, Qt::QueuedConnection);
         }
 
-        td::DecodeChunk chunk = session->next(4, quint64(kNoSignalFields * spf), cancel.get());
+        QElapsedTimer chunkTimer;
+        chunkTimer.start();
+        bool delivered;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            delivered = m_deliveredSerial == m_wantSerial;
+        }
+        td::DecodeChunk chunk = session->next(delivered ? 4 : 1, quint64(kNoSignalFields * spf), cancel.get());
+        if (debugTiming)
+            qDebug("run %llu: next -> %d fields in %lld ms (first %llu)", runId, int(chunk.fields.size()), chunkTimer.elapsed(),
+                   chunk.fields.isEmpty() ? 0ull : chunk.fields.first()->fileLoc);
         if (chunk.error) {
             const QString msg = chunk.errorText;
             QMetaObject::invokeMethod(this, [this, msg] { emit errorOccurred(msg); }, Qt::QueuedConnection);
@@ -718,6 +771,16 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
                     finalize(pendingFirst->fileLoc);
                     openFrame = makeFrame(pendingFirst, field);
                     pendingFirst.reset();
+                    // Show a seek result as soon as its two fields exist: insert
+                    // it now with an estimated end (refined by finalize()).
+                    std::lock_guard<std::mutex> lock(m_mutex);
+                    if (m_deliveredSerial != m_wantSerial && m_jobGen == jobGen && !reachedBoundary) {
+                        auto early = std::make_shared<Frame>(*openFrame);
+                        early->end = field->fileLoc + (field->fileLoc - early->begin);
+                        early->runId = runId;
+                        insertFrameLocked(early);
+                        m_cv.notify_all();
+                    }
                     continue;
                 }
                 finalize(pendingFirst->fileLoc);
@@ -920,4 +983,138 @@ void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segG
             break; // no signal through the rest of the segment
     }
     m_cv.notify_all();
+}
+
+// --- converge pass (two-stage seek) -------------------------------------------
+
+static bool samePlanes(const FieldPtr &a, const FieldPtr &b)
+{
+    if (!a || !b)
+        return a == b;
+    return a->luma == b->luma && a->chroma == b->chroma;
+}
+
+void PreviewEngine::mergeConvergedLocked(const FramePtr &frame)
+{
+    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+    const quint64 tol = quint64(spf / 4);
+    auto it = m_cache.lower_bound(frame->begin > tol ? frame->begin - tol : 0);
+    if (it != m_cache.end() && it->first <= frame->begin + tol) {
+        const FramePtr old = it->second.frame;
+        if (samePlanes(old->first, frame->first) && samePlanes(old->second, frame->second))
+            return; // the fast pass was already exact
+        const bool wasCurrent = m_current == old;
+        m_cache.erase(it);
+        insertFrameLocked(frame);
+        if (wasCurrent) {
+            m_current = frame;
+            ++m_wantSerial; // re-render and re-deliver the converged picture
+        }
+        static const bool debug = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
+        if (debug)
+            qDebug("converge: replaced frame %llu%s", frame->begin, wasCurrent ? " (current)" : "");
+        QMetaObject::invokeMethod(this, [this] { emit converged(1); }, Qt::QueuedConnection);
+        return;
+    }
+    insertFrameLocked(frame); // new frame before the fast pass's start (step back)
+}
+
+void PreviewEngine::convergeLoop()
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    for (;;) {
+        m_cv.wait(lock, [this] { return m_stop || m_convPending; });
+        if (m_stop)
+            return;
+        m_convPending = false;
+        const quint64 from = m_convFrom, to = m_convTo, gen = m_convGen;
+        lock.unlock();
+        convergeRange(from, to, gen);
+        lock.lock();
+        m_cv.notify_all();
+    }
+}
+
+void PreviewEngine::convergeRange(quint64 from, quint64 to, quint64 gen)
+{
+    td::SourcePtr source;
+    td::SpecPtr spec;
+    quint64 runId;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (gen != m_jobGen || m_stop)
+            return;
+        source = m_source;
+        spec = m_spec;
+        runId = ++m_segRunId;
+    }
+    if (!source || !spec)
+        return;
+    const double spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
+    QString error;
+    std::unique_ptr<td::Session> session = td::Session::open(source, spec, from, &error);
+    if (!session)
+        return;
+    td::Cancel cancel;
+    FieldPtr pendingFirst;
+    std::shared_ptr<Frame> openFrame;
+    bool done = false;
+    // Its own first fields lack history too: keep frames from
+    // max(2, converge) fields in.
+    int convergeFields;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        convergeFields = m_convergeFields;
+    }
+    const quint64 keepFrom = from + quint64(std::max(2, convergeFields) * spf);
+    auto finalize = [&](quint64 end) {
+        if (!openFrame)
+            return;
+        openFrame->end = std::max(end, openFrame->begin + 1);
+        openFrame->runId = runId;
+        FramePtr f = openFrame;
+        openFrame.reset();
+        if (f->begin >= to) {
+            done = true;
+            return;
+        }
+        if (f->begin < keepFrom)
+            return;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (gen == m_jobGen)
+            mergeConvergedLocked(f);
+        m_cv.notify_all();
+    };
+    while (!done) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (gen != m_jobGen || m_stop)
+                return; // cancelled by a newer seek
+        }
+        td::DecodeChunk chunk = session->next(2, quint64(kNoSignalFields * spf), &cancel);
+        if (chunk.error || (chunk.fields.isEmpty() && (chunk.eof || chunk.position >= to)))
+            break;
+        for (const FieldPtr &field : chunk.fields) {
+            if (pendingFirst) {
+                finalize(pendingFirst->fileLoc);
+                auto f = std::make_shared<Frame>();
+                f->first = pendingFirst;
+                f->begin = pendingFirst->fileLoc;
+                if (!field->isFirstField) {
+                    f->second = field;
+                    openFrame = f;
+                    pendingFirst.reset();
+                    continue;
+                }
+                openFrame = f;
+                pendingFirst.reset();
+            }
+            if (field->isFirstField) {
+                finalize(field->fileLoc);
+                pendingFirst = field;
+            }
+        }
+        if (chunk.eof)
+            break;
+    }
 }

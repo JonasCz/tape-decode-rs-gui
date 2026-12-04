@@ -40,6 +40,17 @@
   "help": "Sessions decoding the preview in parallel (staggered segments ahead of the playhead). 0 = number of CPU cores minus one."
  },
  {
+  "key": "preview_converge_fields",
+  "label": "Converge fields",
+  "group": "preview",
+  "type": "int",
+  "default": 4,
+  "min": 0,
+  "max": 50,
+  "consumer": "preview",
+  "help": "Two-stage seek: the picture is shown from a decoder started 2 fields before the target, then re-decoded from this many fields earlier and replaced if the output differs (0 = off)."
+ },
+ {
   "key": "chroma_decoder",
   "label": "Chroma decoder",
   "group": "chroma_decoder",

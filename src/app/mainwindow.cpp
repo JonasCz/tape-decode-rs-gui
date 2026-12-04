@@ -744,6 +744,8 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         m_engine->setReadAheadFrames(m_settings->value(key).toInt());
     else if (key == QLatin1String("preview_threads"))
         applyPreviewThreads();
+    else if (key == QLatin1String("preview_converge_fields"))
+        m_engine->setConvergeFields(m_settings->value(key).toInt());
 }
 
 void MainWindow::rebuildSpec()
@@ -778,6 +780,7 @@ void MainWindow::applyPreviewThreads()
     if (n <= 0)
         n = std::max(1, QThread::idealThreadCount() - 1);
     m_engine->setDecodeThreads(n);
+    m_engine->setConvergeFields(m_settings->value(QStringLiteral("preview_converge_fields")).toInt());
 }
 
 void MainWindow::updateRenderer()
