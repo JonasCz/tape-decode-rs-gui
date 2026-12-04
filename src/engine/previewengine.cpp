@@ -610,6 +610,15 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
         FramePtr done = openFrame;
         openFrame.reset();
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (!firstFrameSeen && m_jobGen == jobGen) {
+            // No signal before the first frame: hand over to the helpers only
+            // a few fields after the first frame actually found.
+            const quint64 b = done->begin + quint64(kMainFields * spf);
+            if (b > m_segBoundary) {
+                m_segBoundary = b;
+                m_segNext = std::max(m_segNext, b);
+            }
+        }
         if (m_threads > 1 && m_jobGen == jobGen && done->begin >= m_segBoundary) {
             reachedBoundary = true; // segment helpers decode from here on
             return;
