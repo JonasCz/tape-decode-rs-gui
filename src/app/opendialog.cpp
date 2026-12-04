@@ -15,6 +15,55 @@
 #include <QPushButton>
 #include <QSettings>
 
+#include <sndfile.h>
+
+namespace {
+QString durationText(double seconds)
+{
+    const qint64 t = qint64(seconds + 0.5);
+    return QStringLiteral("%1:%2:%3").arg(t / 3600).arg((t / 60) % 60, 2, 10, QLatin1Char('0')).arg(t % 60, 2, 10, QLatin1Char('0'));
+}
+
+int bytesPerSample(td::InputFormat f)
+{
+    switch (f) {
+    case td::InputFormat::U8:
+    case td::InputFormat::S8: return 1;
+    case td::InputFormat::S16LE:
+    case td::InputFormat::U16LE: return 2;
+    case td::InputFormat::F32LE: return 4;
+    case td::InputFormat::Flac: return 0;
+    }
+    return 0;
+}
+
+// "1.9 GB · 0:00:50 at u8, 40 MHz"; empty when the file does not exist.
+// FLAC: the length comes from the header (MISRC's header rate and sample count
+// are both divided by 1000, so the ratio is the real duration).
+QString fileSummary(const QString &path, td::InputFormat fmt, double rfHz)
+{
+    const QFileInfo fi(path);
+    if (path.isEmpty() || !fi.isFile())
+        return QString();
+    const QString size = QLocale().formattedDataSize(fi.size(), 1, QLocale::DataSizeSIFormat);
+    if (fmt == td::InputFormat::Flac) {
+        SF_INFO info{};
+        SNDFILE *f = sf_open(path.toLocal8Bit().constData(), SFM_READ, &info);
+        if (!f)
+            return QObject::tr("%1 · not readable as FLAC").arg(size);
+        sf_close(f);
+        if (info.samplerate <= 0 || info.frames <= 0)
+            return size;
+        return QObject::tr("%1 · %2 (from the FLAC header)").arg(size, durationText(double(info.frames) / info.samplerate));
+    }
+    const int bps = bytesPerSample(fmt);
+    if (bps <= 0 || rfHz <= 0)
+        return size;
+    return QObject::tr("%1 · %2 at %3, %4 MHz").arg(size, durationText(double(fi.size()) / bps / rfHz), td::formatName(fmt))
+        .arg(rfHz / 1e6, 0, 'g', 6);
+}
+} // namespace
+
 OpenDialog::OpenDialog(QWidget *parent) : QDialog(parent)
 {
     setWindowTitle(tr("Open RF capture"));
@@ -63,7 +112,12 @@ OpenDialog::OpenDialog(QWidget *parent) : QDialog(parent)
 
     m_hint = new QLabel;
     m_hint->setWordWrap(true);
-    m_hint->setStyleSheet(QStringLiteral("color: gray"));
+    m_hint->setForegroundRole(QPalette::PlaceholderText);
+    m_info = new QLabel;
+    m_info->setWordWrap(true);
+    m_info->setToolTip(tr("File size and the length it gives with the chosen format and rate. A wrong rate or format shows up "
+                          "as an odd duration."));
+    form->addRow(m_info);
     form->addRow(m_hint);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Open | QDialogButtonBox::Cancel);
@@ -77,6 +131,10 @@ OpenDialog::OpenDialog(QWidget *parent) : QDialog(parent)
     connect(browseAudio, &QPushButton::clicked, this, &OpenDialog::browseSidecar);
     connect(browseHiFi, &QPushButton::clicked, this, &OpenDialog::browseHiFi);
     connect(m_path, &QLineEdit::editingFinished, this, &OpenDialog::guess);
+    connect(m_path, &QLineEdit::textChanged, this, &OpenDialog::updateInfo);
+    connect(m_hifi, &QLineEdit::textChanged, this, &OpenDialog::updateInfo);
+    connect(m_format, qOverload<int>(&QComboBox::currentIndexChanged), this, &OpenDialog::updateInfo);
+    connect(m_rate, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &OpenDialog::updateInfo);
 
     QSettings s;
     setProfile(s.value(QStringLiteral("profile/last"), s.value(QStringLiteral("open/profile"), QStringLiteral("PAL_VHS"))).toString());
@@ -85,6 +143,8 @@ OpenDialog::OpenDialog(QWidget *parent) : QDialog(parent)
     if (fmt >= 0)
         m_format->setCurrentIndex(fmt);
     m_rate->setValue(s.value(QStringLiteral("open/rateMHz"), 40.0).toDouble());
+    setHint();
+    updateInfo();
     connect(this, &QDialog::accepted, this, [this] {
         QSettings st;
         st.setValue(QStringLiteral("open/format"), m_format->currentData().toInt());
@@ -148,16 +208,54 @@ void OpenDialog::browseHiFi()
         m_hifi->setText(f);
 }
 
+void OpenDialog::setHint(bool guessed, bool rateStated)
+{
+    const QString fmt = td::formatName(format());
+    const QString rate = tr("%1 MHz").arg(m_rate->value(), 0, 'g', 6);
+    if (!guessed)
+        m_hint->setText(path().isEmpty() ? tr("Using the last values: %1 · %2. Check them against the file.").arg(fmt, rate)
+                                          : tr("Nothing guessed from the file name; using the last values: %1 · %2. Check them.").arg(fmt, rate));
+    else if (rateStated)
+        m_hint->setText(tr("Guessed from the name: %1 · %2 — check them.").arg(fmt, rate));
+    else
+        m_hint->setText(tr("Guessed from the name: %1 (no rate in the name, %2 kept) — check them.").arg(fmt, rate));
+}
+
+void OpenDialog::updateInfo()
+{
+    const QString main = fileSummary(path(), format(), rfHz());
+    m_info->setText(main.isEmpty() ? QString() : tr("File: %1").arg(main));
+    m_info->setVisible(!main.isEmpty());
+    // The HiFi RF capture has its own format and rate: from its name (FLAC: its header).
+    QString hifi;
+    if (!m_hifi->text().isEmpty() && QFileInfo(m_hifi->text()).isFile()) {
+        td::InputFormat hf = td::InputFormat::Flac;
+        double hz = 0;
+        if (!td::guessStatedFormat(m_hifi->text(), &hf, &hz))
+            hifi = tr("HiFi RF: format not recognised from its name");
+        else if (hf != td::InputFormat::Flac && hz <= 0)
+            hifi = tr("HiFi RF: %1, rate not in its name").arg(td::formatName(hf));
+        else
+            hifi = tr("HiFi RF: %1").arg(fileSummary(m_hifi->text(), hf, hz));
+    }
+    if (!hifi.isEmpty())
+        m_info->setText(m_info->text().isEmpty() ? hifi : m_info->text() + QLatin1Char('\n') + hifi);
+    m_info->setVisible(!m_info->text().isEmpty());
+}
+
 void OpenDialog::guess()
 {
     td::InputFormat fmt = format();
     double hz = rfHz();
     if (td::guessFormat(path(), &fmt, &hz)) {
+        td::InputFormat f2 = fmt;
+        double stated = 0;
+        td::guessStatedFormat(path(), &f2, &stated);
         m_format->setCurrentIndex(m_format->findData(int(fmt)));
         m_rate->setValue(hz / 1e6);
-        m_hint->setText(tr("Format and rate guessed from the file name; check them."));
+        setHint(true, stated > 0);
     } else {
-        m_hint->setText(tr("Could not guess the format from the file name."));
+        setHint(false);
     }
     // Suggest a same-clock sidecar next to MISRC captures.
     if (m_sidecar->text().isEmpty()) {

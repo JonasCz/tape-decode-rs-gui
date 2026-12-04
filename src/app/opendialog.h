@@ -32,6 +32,8 @@ private:
     void browseSidecar();
     void browseHiFi();
     void guess();
+    void setHint(bool guessed = false, bool rateStated = false);
+    void updateInfo();
     QLineEdit *m_path;
     QComboBox *m_format;
     QDoubleSpinBox *m_rate;
@@ -39,4 +41,5 @@ private:
     QLineEdit *m_sidecar;
     QLineEdit *m_hifi;
     QLabel *m_hint;
+    QLabel *m_info;
 };

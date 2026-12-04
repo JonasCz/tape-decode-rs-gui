@@ -20,7 +20,8 @@ layout is remembered.
 | RF file | The capture. The file chooser filters `*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin *.lds *.ldf`; any file can be typed in. |
 | Input format | `u8`, `s8`, `s16le`, `u16le`, `f32le`, `flac`. |
 | RF sample rate | In MHz (1 to 200; default 40). |
-| Tape profile | A tape-decode profile (default `PAL_VHS`, or the last one used). The box is editable: type a path to use a custom profile file. |
+| File size and length | Under the fields: the file size and the duration it gives with the chosen format and rate (size / sample width / rate; for FLAC, from the header). Updates as the format or rate changes, so a wrong rate or format shows up at once as an odd length. The same is shown for a HiFi RF file. |
+| Tape profile | A tape-decode profile (default `PAL_VHS`, or the last one used), the same type-to-filter list as in the Settings dock, user profiles included. The box is editable: type a path to use a custom profile file. |
 | Sidecar audio | Optional same-clock audio file (WAV, FLAC, W64, AIFF, RF64). |
 | HiFi RF | Optional same-clock HiFi RF capture, decoded to audio on the fly ([HiFi RF tracks](#hifi-rf-tracks)). |
 
@@ -28,8 +29,9 @@ layout is remembered.
 a FLAC file of RF samples. Raw files carry no header, so the format and rate must be right; the length of the
 timeline is the file size divided by the sample width.
 
-**Name guessing.** When the file name is entered, the dialog guesses the format and rate and says so under the
-fields. The extension (`.flac`, `.u8`, `.s8`, `.s16`, `.u16`, `.f32`, or a token such as `s16le` or `cxadc`)
+**Name guessing.** When the file name is entered, the dialog guesses the format and rate and says what it guessed
+under the fields (for example *Guessed from the name: u8 · 40 MHz*; with no guess it says the last-used
+values are in effect). The extension (`.flac`, `.u8`, `.s8`, `.s16`, `.u16`, `.f32`, or a token such as `s16le` or `cxadc`)
 gives the format; a number with a unit in the name (`40msps`, `28.636msps`, `40mhz`, `20_msps`) gives the rate.
 A name like `video_rf_12-bit_40msps.flac` is read as FLAC at 40 MHz; `capture.flac` as FLAC at 40 MHz;
 `slice.s16` as `s16le` with the rate left as it was. Always check the values. If a MISRC-style
@@ -54,6 +56,16 @@ profile defaults.
 ## The settings panel
 
 Settings are listed by group. A setting that differs from its default has an italic label.
+Below the filter field a badge counts the changed settings (*7 changed* / *No changes*). The *Changed* button
+next to the filter shows only the changed settings; it combines with the filter text and is remembered. With no
+capture open, the help box under the list says the settings apply to the next capture opened.
+
+The **⋯** button next to the filter (and the right-click menu of a setting's label, which also has the reset
+entries) copies the changed settings to the clipboard: *Copy changed settings* as text, one `Group / Label: value`
+per line, and *Copy as command line* as a `tape-decode decode` command with the profile, input format and rate
+and the changed decoder options spelled as the CLI flags (`--sharpness 20 --no-comb ...`). Placeholders such
+as `<input>` stand for what the GUI does not know; settings with no CLI equivalent (preview, chroma
+decoder, export, audio) trail as `#` comment lines.
 Fields with an *auto* or empty value use the profile's value (for example `Notch`, `High boost`,
 `Fallback vsync`, `Field order action`, `First/last active frame line`, `Export black level`,
 `Audio profile`).
@@ -98,9 +110,10 @@ Some settings disable or hide others, with the reason shown as a tooltip:
 
 ### Presets
 
-*Settings > Save preset* writes a `.tdpreset` file (the profile plus all changed settings) to a presets folder in
-the application data directory (you can choose another place). *Load preset* resets all settings, applies the
-file and switches to its profile. *Reset to profile defaults* clears every changed setting.
+*Settings > Export settings to file…* writes a `.tdpreset` file (the profile plus all changed settings) to a presets
+folder in the application data directory (you can choose another place). *Import settings from file…* resets all
+settings, applies the file and switches to its profile. *Save as user profile…* keeps the current settings as a
+profile in the tape profile list. *Reset to profile defaults* clears every changed setting.
 
 ## The preview
 

@@ -1,6 +1,8 @@
 #include "settings/settingspanel.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -19,6 +21,7 @@
 #include <QEvent>
 #include <QSet>
 #include <QJsonArray>
+#include <QRegularExpression>
 
 #include <cmath>
 
@@ -54,8 +57,25 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
     m_filter->setClearButtonEnabled(true);
     auto *fl = new QHBoxLayout;
     fl->setContentsMargins(6, 4, 6, 4);
-    fl->addWidget(m_filter);
+    fl->addWidget(m_filter, 1);
+    m_changedOnly = new QToolButton;
+    m_changedOnly->setText(tr("Changed"));
+    m_changedOnly->setCheckable(true);
+    m_changedOnly->setChecked(QSettings().value(QStringLiteral("settingsPanel/changedOnly"), false).toBool());
+    m_changedOnly->setToolTip(tr("Show only the settings that differ from their defaults (combines with the filter text)"));
+    fl->addWidget(m_changedOnly);
+    auto *more = new QToolButton;
+    more->setText(QStringLiteral("⋯"));
+    more->setToolTip(tr("Copy the changed settings as text or as a tape-decode command line"));
+    more->setPopupMode(QToolButton::InstantPopup);
+    more->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
+    more->setMenu(makeCopyMenu(more));
+    fl->addWidget(more);
     outer->addLayout(fl);
+    m_badge = new QLabel;
+    m_badge->setForegroundRole(QPalette::PlaceholderText);
+    m_badge->setContentsMargins(8, 0, 6, 2);
+    outer->addWidget(m_badge);
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
@@ -89,6 +109,22 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
     outer->addLayout(hl);
     showHelp(QString());
     connect(m_filter, &QLineEdit::textChanged, this, &SettingsPanel::applyFilter);
+    connect(m_changedOnly, &QToolButton::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("settingsPanel/changedOnly"), on);
+        applyFilter(m_filter->text());
+    });
+    // Unlike refreshValue(), this also runs for edits made in the panel itself.
+    connect(m_model, &SettingsModel::valueChanged, this, [this](const QString &key) {
+        auto it = m_rows.find(key);
+        if (it != m_rows.end()) {
+            QFont f = it->label->font();
+            f.setItalic(!m_model->isDefault(key));
+            it->label->setFont(f);
+        }
+        updateChanged();
+        if (m_changedOnly->isChecked())
+            applyFilter(m_filter->text());
+    });
     connect(m_model, &SettingsModel::valueChanged, this, [this](const QString &key) {
         if (!m_updating)
             refreshValue(key);
@@ -174,8 +210,9 @@ void SettingsPanel::rebuild()
         m_groupBoxes.insert(group, box);
         m_groupParts.insert(group, {header, body});
     }
-    m_noMatch = new QLabel(tr("No settings match."));
-    m_noMatch->setStyleSheet(QStringLiteral("color: gray; padding: 8px"));
+    m_noMatch = new QLabel;
+    m_noMatch->setForegroundRole(QPalette::PlaceholderText);
+    m_noMatch->setMargin(8);
     m_noMatch->hide();
     m_groupsLayout->addWidget(m_noMatch);
     m_groupsLayout->addStretch(1);
@@ -188,6 +225,7 @@ void SettingsPanel::rebuild()
     for (const Row &r : std::as_const(m_rows))
         r.label->setMinimumWidth(labelW);
     refreshState();
+    updateChanged();
 }
 
 QWidget *SettingsPanel::makeEditor(const SettingDef &d)
@@ -417,6 +455,8 @@ void SettingsPanel::applyFilter(const QString &text)
     // Match label, key and group title first; the help text only when nothing else matches.
     auto matches = [&](const QString &key, const Row &row, bool useHelp) {
         const SettingDef *d = m_model->def(key);
+        if (m_changedOnly->isChecked() && m_model->isDefault(key))
+            return false;
         if (text.isEmpty())
             return true;
         if (d->label.contains(text, Qt::CaseInsensitive) || d->key.contains(text, Qt::CaseInsensitive)
@@ -428,6 +468,7 @@ void SettingsPanel::applyFilter(const QString &text)
     for (auto it = m_rows.begin(); it != m_rows.end(); ++it)
         any |= m_model->isVisible(it.key()) && matches(it.key(), *it, false);
     const bool useHelp = !any;
+    const bool narrowed = !text.isEmpty() || m_changedOnly->isChecked();
     QSet<QString> groupsWithMatches;
     int shown = 0;
     for (auto it = m_rows.begin(); it != m_rows.end(); ++it) {
@@ -441,7 +482,7 @@ void SettingsPanel::applyFilter(const QString &text)
     }
     for (auto it = m_groupParts.begin(); it != m_groupParts.end(); ++it) {
         QWidget *box = m_groupBoxes.value(it.key());
-        if (text.isEmpty()) {
+        if (!narrowed) {
             // Back to the user's expanded/collapsed state.
             box->setVisible(true);
             it->body->setVisible(it->header->isChecked());
@@ -453,7 +494,162 @@ void SettingsPanel::applyFilter(const QString &text)
             it->header->setArrowType(has ? Qt::DownArrow : Qt::RightArrow);
         }
     }
-    m_noMatch->setVisible(!text.isEmpty() && shown == 0);
+    m_noMatch->setText(m_changedOnly->isChecked() && text.isEmpty() ? tr("No settings differ from their defaults.")
+                                                                     : tr("No settings match."));
+    m_noMatch->setVisible(narrowed && shown == 0);
+}
+
+QList<const SettingDef *> SettingsPanel::changedDefs() const
+{
+    QList<const SettingDef *> out;
+    for (const SettingDef &d : m_model->defs())
+        if (!d.hidden && !m_model->isDefault(d.key))
+            out << &d;
+    return out;
+}
+
+int SettingsPanel::changedCount() const
+{
+    return int(changedDefs().size());
+}
+
+void SettingsPanel::updateChanged()
+{
+    const int n = changedCount();
+    m_badge->setText(n == 0 ? tr("No changes") : tr("%n changed", nullptr, n));
+    // Normal text colour when there is something to look at.
+    m_badge->setForegroundRole(n == 0 ? QPalette::PlaceholderText : QPalette::WindowText);
+}
+
+QString SettingsPanel::changedSettingsText() const
+{
+    QStringList lines;
+    for (const SettingDef *d : changedDefs()) {
+        QString label = d->label;
+        if (!d->unit.isEmpty())
+            label += QStringLiteral(" (%1)").arg(d->unit);
+        QJsonValue v = m_model->value(d->key);
+        QString text = formatValue(v);
+        if (d->type == QLatin1String("enum")) {
+            const int i = d->choices.indexOf(v.toVariant().toString());
+            if (i >= 0 && d->choiceLabels.value(i) != d->choices[i] && !d->choiceLabels.value(i).isEmpty())
+                text = d->choiceLabels[i];
+        }
+        lines << QStringLiteral("%1 / %2: %3").arg(SettingsModel::groupLabel(d->group), label, text);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+void SettingsPanel::setCommandContext(const QString &profile, const QString &inputFormat, double rfMHz, const QString &inputPath)
+{
+    m_cmdProfile = profile;
+    m_cmdFormat = inputFormat;
+    m_cmdRateMHz = rfMHz;
+    m_cmdInput = inputPath;
+}
+
+QString SettingsPanel::commandLineText() const
+{
+    auto quote = [](const QString &s) {
+        static const QRegularExpression safe(QStringLiteral("^[A-Za-z0-9_./:=,+@%-]+$"));
+        if (safe.match(s).hasMatch())
+            return s;
+        QString q = s;
+        q.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+        return QLatin1Char('\'') + q + QLatin1Char('\'');
+    };
+    QStringList args{QStringLiteral("tape-decode decode")};
+    // Profile: a built-in name, or a file path. User profiles live in presets,
+    // which the CLI does not read.
+    QStringList comments;
+    if (m_cmdProfile.isEmpty())
+        args << QStringLiteral("--profile <profile>");
+    else if (m_cmdProfile.startsWith(QLatin1String("user:"))) {
+        args << QStringLiteral("--profile <base profile>");
+        comments << tr("Tape profile: user profile “%1”, a base profile with changed settings; pass its base profile").arg(m_cmdProfile.mid(5));
+    } else if (m_cmdProfile.contains(QLatin1Char('/')) || m_cmdProfile.contains(QLatin1Char('\\')))
+        args << QStringLiteral("--profile-file ") + quote(m_cmdProfile);
+    else
+        args << QStringLiteral("--profile ") + quote(m_cmdProfile);
+    const SettingDef *fmtDef = m_model->def(QStringLiteral("input_format"));
+    const SettingDef *freqDef = m_model->def(QStringLiteral("frequency"));
+    QString fmt = m_cmdFormat;
+    if (fmt.isEmpty() && fmtDef && !m_model->isDefault(fmtDef->key))
+        fmt = m_model->value(fmtDef->key).toString();
+    args << QStringLiteral("--input-format ") + (fmt.isEmpty() ? QStringLiteral("<format>") : fmt);
+    double mhz = m_cmdRateMHz;
+    if (mhz <= 0 && freqDef && !m_model->isDefault(freqDef->key))
+        mhz = m_model->value(freqDef->key).toDouble();
+    args << QStringLiteral("--frequency ") + (mhz > 0 ? QString::number(mhz, 'g', 10) : QStringLiteral("<MHz>"));
+    for (const SettingDef &d : m_model->defs()) {
+        if (m_model->isDefault(d.key) || d.key == QLatin1String("input_format") || d.key == QLatin1String("frequency"))
+            continue;
+        const QJsonValue v = m_model->value(d.key);
+        if (d.consumer == QLatin1String("source"))
+            continue;
+        if (d.consumer != QLatin1String("decoder")) {
+            if (!d.hidden)
+                comments << tr("%1 / %2 = %3: GUI setting, no tape-decode option")
+                                .arg(SettingsModel::groupLabel(d.group), d.label, formatValue(v));
+            continue;
+        }
+        if (d.key == QLatin1String("skip_chroma")) {
+            comments << tr("Luma only (skip chroma): tape-decode skips chroma when --chroma-out is left out");
+            continue;
+        }
+        QString flag = QStringLiteral("--") + QString(d.key).replace(QLatin1Char('_'), QLatin1Char('-'));
+        if (v.isNull() || v.isUndefined())
+            continue; // "auto" is the CLI default
+        if (v.isBool()) {
+            if (d.nullable)
+                args << flag + (v.toBool() ? QStringLiteral("=true") : QStringLiteral("=false")); // require_equals
+            else if (v.toBool())
+                args << flag;
+            else
+                comments << tr("%1 / %2 = off: no way to switch this off on the command line").arg(SettingsModel::groupLabel(d.group), d.label);
+            continue;
+        }
+        const QString val = v.isDouble() ? QString::number(v.toDouble(), 'g', 10) : v.toVariant().toString();
+        args << (val.startsWith(QLatin1Char('-')) ? flag + QLatin1Char('=') + val : flag + QLatin1Char(' ') + quote(val));
+    }
+    args << QStringLiteral("--luma-out <luma.tbc> --chroma-out <chroma.tbc> --metadata-out <metadata.db>");
+    args << (m_cmdInput.isEmpty() ? QStringLiteral("<input>") : quote(m_cmdInput));
+    QString out = args.join(QStringLiteral(" \\\n  "));
+    for (const QString &c : comments)
+        out += QStringLiteral("\n# ") + c;
+    return out;
+}
+
+QMenu *SettingsPanel::makeCopyMenu(QWidget *parent) const
+{
+    auto *menu = new QMenu(parent);
+    auto *self = const_cast<SettingsPanel *>(this);
+    QAction *text = menu->addAction(tr("Copy changed settings"), self,
+                                    [self] { QApplication::clipboard()->setText(self->changedSettingsText()); });
+    QAction *cmd = menu->addAction(tr("Copy as command line"), self,
+                                   [self] { QApplication::clipboard()->setText(self->commandLineText()); });
+    connect(menu, &QMenu::aboutToShow, menu, [self, text, cmd] {
+        const bool any = self->changedCount() > 0;
+        text->setEnabled(any);
+        cmd->setEnabled(any);
+    });
+    return menu;
+}
+
+void SettingsPanel::setHasCapture(bool open)
+{
+    if (m_hasCapture == open)
+        return;
+    m_hasCapture = open;
+    if (m_helpKey.isEmpty())
+        showHelp(QString());
+}
+
+void SettingsPanel::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && m_help)
+        showHelp(m_helpKey);
 }
 
 void SettingsPanel::showResetMenu(const QString &key, const QPoint &globalPos)
@@ -475,6 +671,12 @@ void SettingsPanel::showResetMenu(const QString &key, const QPoint &globalPos)
             if (it->group == group)
                 m_model->reset(it.key());
     });
+    menu.addSeparator();
+    const bool any = changedCount() > 0;
+    menu.addAction(tr("Copy changed settings"), this, [this] { QApplication::clipboard()->setText(changedSettingsText()); })
+        ->setEnabled(any);
+    menu.addAction(tr("Copy as command line"), this, [this] { QApplication::clipboard()->setText(commandLineText()); })
+        ->setEnabled(any);
     menu.exec(globalPos);
 }
 
@@ -534,13 +736,16 @@ void SettingsPanel::showHelp(const QString &key)
 {
     m_helpKey = key;
     const SettingDef *d = key.isEmpty() ? nullptr : m_model->def(key);
+    const QString dim = m_help->palette().color(QPalette::PlaceholderText).name();
     if (!d) {
-        m_help->setText(tr("<span style='color: gray'>Point at a setting to see what it does. "
-                           "<i>Italic</i> labels are changed from the default.</span>"));
+        QString t = tr("Point at a setting to see what it does. <i>Italic</i> labels are changed from the default.");
+        if (!m_hasCapture)
+            t += QStringLiteral("<br>") + tr("No capture is open: settings apply to the next capture you open.");
+        m_help->setText(QStringLiteral("<span style='color: %1'>%2</span>").arg(dim, t));
         return;
     }
-    QString text = QStringLiteral("<b>%1</b> <span style='color: gray'>%2</span><br>%3")
-                       .arg(d->label.toHtmlEscaped(), d->key, d->help.toHtmlEscaped());
+    QString text = QStringLiteral("<b>%1</b> <span style='color: %4'>%2</span><br>%3")
+                       .arg(d->label.toHtmlEscaped(), d->key, d->help.toHtmlEscaped(), dim);
     if (!m_model->isDefault(key)) {
         const QJsonValue def = d->def.isNull() ? QJsonValue(tr("auto")) : d->def;
         text += QStringLiteral("<br><i>%1</i>").arg(tr("Changed; default: %1 (right-click the label to reset)").arg(formatValue(def).toHtmlEscaped()));

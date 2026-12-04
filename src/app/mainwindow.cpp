@@ -910,6 +910,11 @@ void MainWindow::updateSourceState()
         w->setEnabled(open);
     m_timelineHint->setVisible(open);
     m_wave->setHasVideo(open);
+    if (m_settingsPanel) {
+        m_settingsPanel->setHasCapture(open);
+        m_settingsPanel->setCommandContext(m_open.profile, open ? td::formatName(m_open.format) : QString(), open ? m_open.rfHz / 1e6 : 0,
+                                           open ? m_open.path : QString());
+    }
 }
 
 void MainWindow::seekFrames(int frames)
