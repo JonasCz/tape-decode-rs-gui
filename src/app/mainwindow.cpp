@@ -19,6 +19,9 @@
 #include <QVBoxLayout>
 
 #include "app/opendialog.h"
+#include "app/audiotracksdialog.h"
+#include <QStandardPaths>
+#include <QDir>
 #include "app/project.h"
 #include "export/exportdialog.h"
 #include "audio/audioengine.h"
@@ -223,6 +226,13 @@ void MainWindow::buildMenus()
         if (!f.isEmpty() && !addAudioTrack(f, &err))
             QMessageBox::warning(this, tr("Add audio track"), err);
     });
+    file->addAction(tr("Audio &tracks…"), this, [this] {
+        AudioTracksDialog d(m_audio, this);
+        d.exec();
+        if (m_audio->monitorTrack() >= 0)
+            m_offsetMs->setValue(m_audio->tracks()[m_audio->monitorTrack()].offsetSeconds * 1000);
+        m_wave->update();
+    });
     file->addSeparator();
     file->addAction(tr("&Quit"), QKeySequence::Quit, qApp, &QApplication::closeAllWindows);
 
@@ -328,6 +338,11 @@ void MainWindow::buildMenus()
     m_transport->addSeparator();
     m_transport->addWidget(m_frameLabel);
 
+    QMenu *settingsMenu = menuBar()->addMenu(tr("&Settings"));
+    settingsMenu->addAction(tr("&Save preset…"), this, &MainWindow::savePreset);
+    settingsMenu->addAction(tr("&Load preset…"), this, &MainWindow::loadPreset);
+    settingsMenu->addAction(tr("&Reset to profile defaults"), m_settings, &SettingsModel::resetAll);
+
     QMenu *playback = menuBar()->addMenu(tr("&Playback"));
     playback->addActions({m_playAction, preview});
     playback->addSeparator();
@@ -393,6 +408,19 @@ void MainWindow::buildMenus()
     view->addAction(m_settingsDock->toggleViewAction());
     view->addAction(m_scopesDock->toggleViewAction());
     view->addAction(m_timelineDock->toggleViewAction());
+
+    QMenu *help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("&About Tape Decode GUI"), this, [this] {
+        QMessageBox::about(this, tr("About Tape Decode GUI"),
+            tr("<h3>Tape Decode GUI %1</h3>"
+               "<p>Preview, align and export analog tape RF captures.</p>"
+               "<p>Built on <a href='https://github.com/namazso/tape-decode-rs'>tape-decode-rs</a> (tdgui-core %2) and "
+               "<a href='https://github.com/harrypm/tbc-tools'>tbc-tools</a>; export through ffmpeg.</p>"
+               "<p>License: GPL-3.0-or-later. Source: "
+               "<a href='https://github.com/JonasCz/tape-decode-rs-gui'>github.com/JonasCz/tape-decode-rs-gui</a></p>")
+                .arg(QStringLiteral(TDGUI_VERSION), td::coreVersion()));
+    });
+    help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
 }
 
 void MainWindow::openDialog()
@@ -744,4 +772,43 @@ void MainWindow::showExport()
         d->setContext(ctx);
     d->show();
     d->raise();
+}
+
+void MainWindow::savePreset()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/presets");
+    QDir().mkpath(dir);
+    const QString f = QFileDialog::getSaveFileName(this, tr("Save preset"), dir, tr("Presets (*.tdpreset)"));
+    if (f.isEmpty())
+        return;
+    QJsonObject o{{"tdpreset", 1}, {"profile", m_open.profile}, {"settings", m_settings->allValues()}};
+    QFile out(f.endsWith(QLatin1String(".tdpreset")) ? f : f + QStringLiteral(".tdpreset"));
+    if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(o).toJson()) < 0)
+        QMessageBox::warning(this, tr("Save preset"), out.errorString());
+}
+
+void MainWindow::loadPreset()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/presets");
+    const QString f = QFileDialog::getOpenFileName(this, tr("Load preset"), dir, tr("Presets (*.tdpreset)"));
+    if (f.isEmpty())
+        return;
+    QFile in(f);
+    if (!in.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("Load preset"), in.errorString());
+        return;
+    }
+    const QJsonObject o = QJsonDocument::fromJson(in.readAll()).object();
+    if (o.value("tdpreset").toInt() != 1) {
+        QMessageBox::warning(this, tr("Load preset"), tr("Not a preset file."));
+        return;
+    }
+    m_settings->resetAll();
+    m_settings->setValues(o.value("settings").toObject());
+    const QString profile = o.value("profile").toString();
+    if (!profile.isEmpty() && profile != m_open.profile && m_engine->source()) {
+        m_open.profile = profile;
+        m_profileCombo->setCurrentText(profile);
+        rebuildSpec();
+    }
 }

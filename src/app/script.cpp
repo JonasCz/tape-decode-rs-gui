@@ -61,6 +61,7 @@ void addOptions(QCommandLineParser &p)
         {"play-seconds", "Press Play for N seconds of wall-clock time.", "n"},
         {"export", "Export the in/out range (or everything) to this file and report.", "path"},
         {"set", "Set GUI/export settings from a JSON object (e.g. {\"export_profile\":\"h264\"}).", "json"},
+        {"show-export", "Open the export window and save its screenshot to this file.", "png"},
         {"wait", "Wait this long (ms) before screenshots.", "ms"},
         {"screenshot", "Save a screenshot of the main window.", "png"},
         {"frame-png", "Save the displayed frame image.", "png"},
@@ -245,6 +246,12 @@ int run(MainWindow *w, const QCommandLineParser &p)
     const int waitMs = p.isSet("wait") ? p.value("wait").toInt() : 300;
     waitUntil([] { return false; }, waitMs);
 
+    if (p.isSet("show-export")) {
+        w->showExport();
+        waitUntil([] { return false; }, 500);
+        if (!w->exportDialog()->grab().save(p.value("show-export")))
+            return fail(QStringLiteral("cannot save %1").arg(p.value("show-export")));
+    }
     if (p.isSet("frame-png")) {
         if (!w->view()->composedImage().save(p.value("frame-png")))
             return fail(QStringLiteral("cannot save %1").arg(p.value("frame-png")));

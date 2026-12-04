@@ -52,6 +52,7 @@ public:
     bool saveProject(const QString &path, QString *error = nullptr);
     Project currentProject() const;
     ExportDialog *exportDialog();
+    void showExport();
     QString projectPath() const { return m_projectPath; }
     PreviewEngine *engine() const { return m_engine; }
     AudioEngine *audio() const { return m_audio; }
@@ -80,7 +81,8 @@ private:
     void updateScopes();
     void rebuildSpec();
     void updateRenderer();
-    void showExport();
+    void savePreset();
+    void loadPreset();
     void scheduleAutoSave();
     void applyProjectState(const Project &p);
     void onSettingChanged(const QString &key, const QString &consumer);

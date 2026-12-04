@@ -4,6 +4,7 @@ pkg_check_modules(SAMPLERATE REQUIRED IMPORTED_TARGET samplerate)
 
 # Everything except main(): shared by the application and the tests.
 qt_add_library(tdgui-app STATIC
+    app/audiotracksdialog.cpp app/audiotracksdialog.h
     app/mainwindow.cpp app/mainwindow.h
     app/opendialog.cpp app/opendialog.h
     app/project.cpp app/project.h
@@ -32,7 +33,7 @@ qt_add_library(tdgui-app STATIC
 )
 target_include_directories(tdgui-app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(tdgui-app PUBLIC
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Multimedia Qt6::Concurrent
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Multimedia Qt6::Concurrent Qt6::Svg
     PkgConfig::SNDFILE PkgConfig::SAMPLERATE
     tdgui-stages
     tdgui_core)
@@ -43,6 +44,7 @@ qt_add_resources(tdgui-app "resources"
         ${CMAKE_SOURCE_DIR}/resources/decoder-options.json
         ${CMAKE_SOURCE_DIR}/resources/export-profiles.json
         ${CMAKE_SOURCE_DIR}/resources/settings-schema.json
+        ${CMAKE_SOURCE_DIR}/resources/icons/tape-decode-gui.svg
 )
 target_compile_definitions(tdgui-app PUBLIC TDGUI_VERSION="${PROJECT_VERSION}")
 

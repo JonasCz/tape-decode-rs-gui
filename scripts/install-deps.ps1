@@ -35,7 +35,7 @@ $ErrorActionPreference = 'Stop'
 $bash = Join-Path $Msys2 'usr\bin\bash.exe'
 if (-not (Test-Path $bash)) { throw "MSYS2 not found in $Msys2 (install it from https://www.msys2.org, or pass -Msys2 <root>)" }
 
-$libs = @('qt6-base', 'qt6-multimedia', 'qt6-tools', 'fftw', 'libsndfile', 'libsamplerate', 'x264', 'x265', 'imagemagick')
+$libs = @('qt6-base', 'qt6-multimedia', 'qt6-svg', 'qt6-tools', 'fftw', 'libsndfile', 'libsamplerate', 'x264', 'x265', 'imagemagick')
 if ($Arch -eq 'arm64') {
     $prefix = 'mingw-w64-clang-aarch64'
     $envPkgs = @('clang', 'cmake', 'ninja', 'pkgconf')

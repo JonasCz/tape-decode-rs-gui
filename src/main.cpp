@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QIcon>
 #include <QCommandLineParser>
 #include <QTimer>
 
@@ -12,6 +13,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
     QApplication::setApplicationDisplayName(QStringLiteral("Tape Decode GUI"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tape-decode-gui.svg")));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Decode, preview and export analog tape RF captures."));

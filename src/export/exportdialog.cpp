@@ -166,6 +166,8 @@ void ExportDialog::refresh()
     QStringList cmd;
     QString err;
     if (prepare(m_ctx, m_ctx.range, m_output->text(), trackEnabled(), &s, &cmd, &err)) {
+        if (s.outputPath != m_output->text())
+            m_output->setText(s.outputPath); // the profile decides the container extension
         m_command->setPlainText(cmd.join(QLatin1Char(' ')));
         m_profileLabel->setText(m_ctx.settings->value("export_profile").toString());
         m_start->setEnabled(!m_running);

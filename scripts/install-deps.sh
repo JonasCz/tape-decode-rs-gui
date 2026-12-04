@@ -44,14 +44,14 @@ case "$(uname -s)" in
         command -v apt-get >/dev/null 2>&1 || die "no apt-get: install the equivalents of the Debian packages listed in this script"
         # package:check (a command, or "pc:<module>" for a pkg-config module); a tool that is
         # already on PATH from elsewhere (e.g. a newer cmake) is left alone.
-        # Build: compiler, cmake, ninja, pkg-config, git, Qt 6 (Core Gui Widgets Multimedia
+        # Build: compiler, cmake, ninja, pkg-config, git, Qt 6 (Core Gui Widgets Multimedia Svg
         # Concurrent Sql), FFTW, libsndfile, libsamplerate. ffmpeg (build-ffmpeg.sh): nasm,
         # curl, xz, make and the static x264/x265 for the GPL build. Package: dpkg-dev
         # (dpkg-shlibdeps), binutils, rsvg-convert for the PNG icons.
         pkgs=(build-essential:cc build-essential:make cmake:cmake ninja-build:ninja pkg-config:pkg-config
               git:git curl:curl xz-utils:xz nasm:nasm dpkg-dev:dpkg-shlibdeps binutils:objdump
               librsvg2-bin:rsvg-convert
-              qt6-base-dev:pc:Qt6Widgets qt6-multimedia-dev:pc:Qt6Multimedia qt6-base-dev-tools:qmake6
+              qt6-base-dev:pc:Qt6Widgets qt6-multimedia-dev:pc:Qt6Multimedia qt6-svg-dev:pc:Qt6Svg qt6-base-dev-tools:qmake6
               libgl1-mesa-dev:pc:gl libvulkan-dev:pc:vulkan
               libqt6sql6-sqlite:dpkg:libqt6sql6-sqlite
               libfftw3-dev:pc:fftw3 libfftw3-dev:pc:fftw3f libsndfile1-dev:pc:sndfile libsamplerate0-dev:pc:samplerate
