@@ -63,7 +63,8 @@ pub fn guess_format(path: &Path) -> (Option<InputFormat>, Option<f64>) {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     let from_token = |token: &str| match token {
-        "flac" => Some(InputFormat::Flac),
+        // `.ldf`: ld-decode / tbc-tools ld-lds-converter FLAC (40000 Hz header = 40 MHz).
+        "flac" | "ldf" => Some(InputFormat::Flac),
         "u8" | "r8" | "cxadc" => Some(InputFormat::U8),
         "s8" => Some(InputFormat::S8),
         "s16" | "s16le" | "r16" | "i16" => Some(InputFormat::S16Le),
@@ -218,5 +219,8 @@ mod tests {
         assert_eq!(g("capture_video_16-bit.s16"), (Some(InputFormat::S16Le), Some(40e6)));
         assert_eq!(g("capture_hifi_8-bit_10msps.u8"), (Some(InputFormat::U8), Some(10e6)));
         assert_eq!(g("capture_hifi_rf_16-bit_8.000msps.flac"), (Some(InputFormat::Flac), Some(8e6)));
+        assert_eq!(g("tape.ldf"), (Some(InputFormat::Flac), Some(40e6)));
+        // Packed 10-bit .lds has no reader: no format guessed.
+        assert_eq!(g("tape.lds"), (None, None));
     }
 }

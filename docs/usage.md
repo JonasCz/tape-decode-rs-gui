@@ -26,8 +26,13 @@ layout is remembered.
 | HiFi RF | Optional same-clock HiFi RF capture, decoded to audio on the fly ([HiFi RF tracks](#hifi-rf-tracks)). |
 
 **Formats.** `u8`/`s8` are 8-bit samples, `s16le`/`u16le` 16-bit little-endian, `f32le` 32-bit float. `flac` is
-a FLAC file of RF samples. Raw files carry no header, so the format and rate must be right; the length of the
-timeline is the file size divided by the sample width.
+a FLAC file of RF samples ([FLAC captures](#flac-captures)); `.ldf` files (ld-decode, tbc-tools
+`ld-lds-converter`) are FLAC with a 40000 Hz header and open as such. Raw files carry no header, so the format and
+rate must be right; the length of the timeline is the file size divided by the sample width. Packed 10-bit `.lds`
+captures have no reader: convert them first (`ld-lds-converter -i in.lds -o out.ldf`, or `--format s16`). The
+sidecar is read with libsndfile and needs a header (WAV, FLAC, W64, AIFF, RF64); headerless PCM audio is not
+supported. The RF format and the sidecar/HiFi files combine freely: any RF input with a WAV sidecar and/or raw or
+FLAC HiFi RF.
 
 **Name guessing.** When the file name is entered, the dialog guesses the format and rate and says what it guessed
 under the fields (for example *Guessed from the name: u8 · 40 MHz*; with no guess it says the last-used
@@ -71,6 +76,15 @@ to 17.898 MHz*); MISRC-GUI tags together with an undivided header total (the tbc
 `*-rf.flac` have this mix); an `RF_TOTAL_SAMPLES` that is not the stream's count; a header total that is
 neither the count nor the count / 1000; a file that does not end with a complete frame (truncated, or still
 being recorded); more than one channel.
+
+**Dropped samples.** MISRC-GUI does not pad lost data with zeros: a missed HDMI frame (frame-counter gap) or a
+frame dropped for ring-buffer backpressure is simply not written, so the file closes up at the gap. It counts
+the loss and logs it in its capture log (*Recording incomplete*, *Missed at least one frame*, *Direct record
+data loss*), not in the file. Such a capture opens like any other (its counts stay consistent) and the decoder
+resyncs across the splice like across a tape dropout. On MISRC hardware the RF and the audio travel in the same
+HDMI frame, so a missed frame removes both and a sidecar from the same capture stays aligned; a ring-buffer
+drop removes RF or audio alone and shifts the sidecar by the lost amount from that point. The positions of lost
+data are not in the file, so the app cannot restore them.
 
 Opening a capture resets the settings context from the profile, loads the sidecar and, if an auto-saved project
 for this capture exists with the same profile, restores it ([Projects](#projects)).
@@ -551,7 +565,7 @@ window stays open afterwards. A missing frame or timeout prints `script: ...` on
 |---|---|
 | `--open <path>` | Open an RF capture (starts scripted mode) |
 | `--format <fmt>` | `u8`, `s8`, `s16le`, `u16le`, `f32le`, `flac`; default guessed from the name |
-| `--rate <mhz>` | RF sample rate in MHz; default guessed, else 40 |
+| `--rate <mhz>` | RF sample rate in MHz; default: the rate a FLAC states ([FLAC captures](#flac-captures)), else guessed from the name, else 40 |
 | `--profile <name>` | Tape profile (default `PAL_VHS`) |
 | `--options <json>` | Decoder options as a JSON object, using the setting keys of the panel |
 | `--set <json>` | Any GUI/export setting as JSON, applied before opening, e.g. `{"export_profile":"h264"}` |

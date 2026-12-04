@@ -50,13 +50,13 @@ void addOptions(QCommandLineParser &p)
     p.addOptions({
         {"open", "Open an RF capture.", "path"},
         {"format", "Input format (u8, s8, s16le, u16le, f32le, flac). Default: guessed.", "fmt"},
-        {"rate", "RF sample rate in MHz. Default: guessed or 40.", "mhz"},
+        {"rate", "RF sample rate in MHz. Default: the rate a FLAC states, else guessed from the name, else 40.", "mhz"},
         {"profile", "Tape profile. Default: PAL_VHS.", "name"},
         {"options", "Decoder options as a JSON object.", "json"},
         {"sidecar", "Sidecar audio file.", "path"},
         {"hifi", "HiFi RF capture as an audio track (repeatable).", "path"},
         {"hifi-format", "HiFi RF format (u8, s8, s16le, u16le, f32le, flac). Default: guessed.", "fmt"},
-        {"hifi-rate", "HiFi RF sample rate in Hz (e.g. 5e6). Default: from the file name.", "hz"},
+        {"hifi-rate", "HiFi RF sample rate in Hz (e.g. 5e6). Default: the rate a FLAC states, else from the file name.", "hz"},
         {"hifi-options", "HiFi decoder options as a JSON object (e.g. {\"expander\":false}).", "json"},
         {"seek", "Seek to an RF sample.", "sample"},
         {"seek-time", "Seek to an RF time in seconds.", "seconds"},
@@ -117,8 +117,14 @@ int run(MainWindow *w, const QCommandLineParser &p)
     }
     if (p.isSet("format") && !td::formatFromName(p.value("format"), &req.format))
         return fail(QStringLiteral("unknown format %1").arg(p.value("format")));
-    if (p.isSet("rate"))
+    if (p.isSet("rate")) {
         req.rfHz = p.value("rate").toDouble() * 1e6;
+    } else if (req.format == td::InputFormat::Flac && !p.isSet("selftest")) {
+        // A FLAC states its own RF rate (MISRC-GUI tag or kHz header), as in the Open dialog.
+        td::FlacInfo info;
+        if (td::probeFlac(req.path, 0, &info, nullptr) != td::FlacCheck::Unreadable && info.statedRfHz > 0)
+            req.rfHz = info.statedRfHz;
+    }
     if (p.isSet("profile"))
         req.profile = p.value("profile");
     if (p.isSet("options"))
@@ -133,7 +139,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
         if (p.isSet("hifi-rate"))
             h.params.rfHz = p.value("hifi-rate").toDouble();
         if (!(h.params.rfHz > 0))
-            return fail(QStringLiteral("%1: the name states no sample rate; give --hifi-rate").arg(path));
+            return fail(QStringLiteral("%1: neither the name nor the file states a sample rate; give --hifi-rate").arg(path));
         if (p.isSet("hifi-options")) {
             QJsonParseError pe;
             const QJsonDocument d = QJsonDocument::fromJson(p.value("hifi-options").toUtf8(), &pe);

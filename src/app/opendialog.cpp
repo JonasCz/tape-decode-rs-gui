@@ -59,7 +59,8 @@ QString fileSummary(const QString &path, td::InputFormat fmt, double rfHz)
             break;
         }
         const double hz = rfHz > 0 ? rfHz : info.statedRfHz;
-        const QString kind = info.misrc ? (info.misrcTags ? QObject::tr("MISRC-GUI FLAC") : QObject::tr("MISRC-GUI FLAC, untagged"))
+        // Untagged kHz-rate FLAC: an unfinalized MISRC-GUI capture or an ld-decode .ldf.
+        const QString kind = info.misrc ? (info.misrcTags ? QObject::tr("MISRC-GUI FLAC") : QObject::tr("FLAC, rate stored / 1000"))
                                         : QObject::tr("FLAC");
         return QObject::tr("%1 · %2 (%3, %4-bit, %5 MHz)")
             .arg(size, durationText(double(info.lenSamples) / hz), kind)
