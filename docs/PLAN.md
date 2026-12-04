@@ -25,11 +25,11 @@ The result is GPL-3.0-or-later.
 | # | Requirement | Notes |
 |---|---|---|
 | R1 | Cross-platform Qt 6 (Windows, macOS, Linux; x86-64 + arm64) | Same toolkit as tbc-analyse |
-| R2 | Open every RF input tape-decode accepts: `u8`, `s8`, `s16le`, `u16le`, `f32le`, `flac` | Plus MISRC FLAC quirks (§3.1) |
+| R2 | Open every RF input tape-decode accepts: `u8`, `s8`, `s16le`, `u16le`, `f32le`, `flac` | Plus the MISRC FLAC header convention (§2.3) |
 | R3 | Sidecar audio (same clock as RF) played in sync, aligned on the fly | AutoAudioAlign semantics, live |
 | R4 | Left panel: all tape-decode settings + all export settings that matter, with linked settings | e.g. luma-only ↔ luma-only |
 | R5 | Centre: video preview with display modes (luma only, chroma, split fields, …) | |
-| R6 | Right: video waveform monitor (start); audio waveform later | Plus line scope / vectorscope |
+| R6 | Right: video waveform monitor (first), line scope, vectorscope | Simple audio waveform too (R14) |
 | R7 | Bottom: timeline over the **RF file** with seek and in/out points | Seeking must be fast |
 | R8 | Export the in/out region to video, in-process, streaming, with dropout correction | Dropout corrector pluggable |
 | R9 | Playback may be slower than real time; audio mutes when behind; "preview N seconds" | Adaptive pre-roll |
@@ -729,7 +729,7 @@ Divergences (§9) are logged in `docs/UPSTREAM.md` as they are made.
 | tbc-tools internals change (chroma/dropout APIs) | Breakage on bump | Pin a submodule rev. Adapt rather than patch; a few copied files with `// LOCAL:` markers; `upstream-diff.sh`; `docs/UPSTREAM.md`. |
 | tape-decode `DecodeRequest`/profile changes | Breakage on bump | Compiler catches field changes. Schema update. Golden tests. Copied CLI code diffed by `upstream-diff.sh`. |
 | MISRC FLAC scaled header | Seek/length broken if taken literally | Scale by the RF/header rate ratio (§2.3). Tests. |
-| Rust nightly SIMD vs stable; x86-64-v3 baseline; macOS untested upstream | Perf/portability | Build stable by default with a nightly-optimised CI flavour. Runtime CPU-feature dispatch is not available upstream, so ship v3 and v1/arm64 builds. Add macOS CI early (M0). |
+| Rust nightly SIMD vs stable; x86-64-v3 baseline; macOS untested upstream | Perf/portability | Build stable by default with a nightly-optimised CI flavour. Runtime CPU-feature dispatch is not available upstream, so x86_64 installers target x86-64-v3 (as decided); arm64 builds are separate. Add macOS CI early (M0). |
 | QtMultimedia availability/quality on all platforms | Audio playback | Fall back to miniaudio (single header, permissive licence). |
 | ffmpeg runtime dependency | Export needs ffmpeg | Bundled in every installer, with a system ffmpeg used if configured or found on PATH. A configurable path. |
 | 3D chroma look-ahead and dropout windows in streaming | Latency/memory | `FieldBuffer` sized from the stages' declared windows. |
