@@ -4,6 +4,7 @@
 //! - [`source`], [`options`], [`spec`]: inputs and decoder configuration.
 //! - [`session`] (preview) and [`export`] (deterministic decode) produce
 //!   [`field::Field`]s.
+//! - [`hifi`]: HiFi RF captures decoded on the fly (tdgui-hifi).
 //! - [`ffi`]: the C ABI (cbindgen → include/tdgui_core.h).
 pub mod upstream;
 
@@ -13,6 +14,7 @@ pub(crate) use upstream::{cli, decode, fields_match, flac, metadata, profiles, r
 pub mod export;
 pub mod ffi;
 pub mod field;
+pub mod hifi;
 pub mod options;
 pub mod session;
 pub mod source;

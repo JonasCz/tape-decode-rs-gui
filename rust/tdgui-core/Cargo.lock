@@ -566,7 +566,17 @@ dependencies = [
  "symphonia-bundle-flac",
  "symphonia-core",
  "tape-decode",
+ "tdgui-hifi",
  "tracing",
+]
+
+[[package]]
+name = "tdgui-hifi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

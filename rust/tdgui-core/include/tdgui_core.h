@@ -55,6 +55,11 @@ typedef struct td_export td_export;
 typedef struct td_field td_field;
 
 /**
+ * A HiFi RF capture decoded on the fly (see `td_hifi_open`).
+ */
+typedef struct td_hifi td_hifi;
+
+/**
  * A preview decode session (one serial decoder).
  */
 typedef struct td_session td_session;
@@ -469,6 +474,93 @@ uint64_t td_export_position(const struct td_export *exp);
  * input chunk (well under a second). NULL is ignored.
  */
 void td_export_free(struct td_export *exp);
+
+/**
+ * All HiFi decoder options with their defaults, as a JSON object (free with
+ * `td_string_free`). Keys: `standard` ("pal"/"ntsc"), `tape_format`
+ * ("vhs"/"8mm"), `audio_mode` (null = format default, "s", "ms", "d", "dms",
+ * "l", "r", "sum"), `audio_rate` (Hz), `gain` (linear), `deemphasis`,
+ * `expander`, `head_switch_interpolation` (bools), `doc` ("full"/"mute"/"off"),
+ * `left_carrier_hz`, `right_carrier_hz`, `left_deviation_hz`,
+ * `right_deviation_hz` (0 = standard), and the advanced expander/de-emphasis
+ * values (`expander_gain` dB, `expander_ratio`, `expander_env_detection`
+ * "peak"/"rms", `expander_attack_tau`, `expander_hold_tau`,
+ * `expander_release_tau`, `expander_weighting_low_tau`,
+ * `expander_weighting_high_tau`, `deemphasis_low_tau`, `deemphasis_high_tau`,
+ * `nr_deemphasis_low_tau`, `nr_deemphasis_high_tau`; seconds; null = format
+ * default). Unknown keys are an error in `td_hifi_open`.
+ */
+char *td_hifi_defaults_json(void);
+
+/**
+ * Open a HiFi RF capture (same formats and MISRC FLAC handling as
+ * `td_source_open`; `rf_hz` is the HiFi capture's rate, e.g. 5e6) for
+ * decoding with `options_json` (NULL or "" = defaults; see
+ * `td_hifi_defaults_json`). Output frame n is RF time n / sample rate, so a
+ * capture on the same clock as the video RF needs no offset. Free with
+ * `td_hifi_free`.
+ */
+struct td_hifi *td_hifi_open(const char *path,
+                             enum td_input_format fmt,
+                             double rf_hz,
+                             const char *options_json,
+                             char **err_out);
+
+/**
+ * Output sample rate in Hz (the `audio_rate` option).
+ */
+double td_hifi_sample_rate(const struct td_hifi *hifi);
+
+/**
+ * Output channels (always 2, interleaved).
+ */
+uint32_t td_hifi_channels(const struct td_hifi *hifi);
+
+/**
+ * Output frames covering the capture.
+ */
+int64_t td_hifi_frames(const struct td_hifi *hifi);
+
+/**
+ * Read `count` interleaved stereo frames starting at `frame` into `out`
+ * (2 × count floats), decoding as needed: blocks until done. Frames before 0
+ * or past the end are silence. Thread-safe; any number of threads may read
+ * concurrently. Decoded audio depends only on the position, never on what was
+ * read before. Returns false only on invalid arguments.
+ */
+bool td_hifi_read(const struct td_hifi *hifi, int64_t frame, int32_t count, float *out);
+
+/**
+ * Like `td_hifi_read`, but never decodes: returns true and the audio when
+ * every needed block is already decoded; otherwise fills `out` with silence,
+ * schedules the decode in the background and returns false.
+ */
+bool td_hifi_try_read(const struct td_hifi *hifi, int64_t frame, int32_t count, float *out);
+
+/**
+ * True when `count` frames at `frame` can be read without decoding.
+ */
+bool td_hifi_is_ready(const struct td_hifi *hifi, int64_t frame, int64_t count);
+
+/**
+ * Start decoding `count` frames at `frame` in the background (returns at
+ * once). The newest request is served first. Reads also read ahead by
+ * themselves; call this after a seek to warm the cache.
+ */
+void td_hifi_prefetch(const struct td_hifi *hifi, int64_t frame, int64_t count);
+
+/**
+ * Information as JSON (free with `td_string_free`): `options` (as given),
+ * `audio_rate`, `frames`, `block_frames`, `carriers_hz` [L, R],
+ * `deviations_hz` [L, R], `audio_mode`, `last_error` (null if none: an RF
+ * read error makes the affected block silent).
+ */
+char *td_hifi_info_json(const struct td_hifi *hifi);
+
+/**
+ * Release a HiFi decoder (waits for its background decoding to stop).
+ */
+void td_hifi_free(struct td_hifi *hifi);
 
 #ifdef __cplusplus
 }  // extern "C"

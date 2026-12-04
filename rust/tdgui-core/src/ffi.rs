@@ -102,6 +102,9 @@ pub struct td_field(Field);
 /// A cancellation flag shared between threads.
 pub struct td_cancel(Arc<AtomicBool>);
 
+/// A HiFi RF capture decoded on the fly (see `td_hifi_open`).
+pub struct td_hifi(tdgui_hifi::HifiStream);
+
 /// TBC output parameters of a spec: the `videoParameters` the CLI writes plus
 /// facts the GUI needs. Levels are 16-bit output codes.
 #[repr(C)]
@@ -887,5 +890,169 @@ pub unsafe extern "C" fn td_export_position(exp: *const td_export) -> u64 {
 pub unsafe extern "C" fn td_export_free(exp: *mut td_export) {
     if !exp.is_null() {
         guard_quiet((), || drop(Box::from_raw(exp)));
+    }
+}
+
+// --- HiFi audio (plan §4.9) -----------------------------------------------------
+
+/// All HiFi decoder options with their defaults, as a JSON object (free with
+/// `td_string_free`). Keys: `standard` ("pal"/"ntsc"), `tape_format`
+/// ("vhs"/"8mm"), `audio_mode` (null = format default, "s", "ms", "d", "dms",
+/// "l", "r", "sum"), `audio_rate` (Hz), `gain` (linear), `deemphasis`,
+/// `expander`, `head_switch_interpolation` (bools), `doc` ("full"/"mute"/"off"),
+/// `left_carrier_hz`, `right_carrier_hz`, `left_deviation_hz`,
+/// `right_deviation_hz` (0 = standard), and the advanced expander/de-emphasis
+/// values (`expander_gain` dB, `expander_ratio`, `expander_env_detection`
+/// "peak"/"rms", `expander_attack_tau`, `expander_hold_tau`,
+/// `expander_release_tau`, `expander_weighting_low_tau`,
+/// `expander_weighting_high_tau`, `deemphasis_low_tau`, `deemphasis_high_tau`,
+/// `nr_deemphasis_low_tau`, `nr_deemphasis_high_tau`; seconds; null = format
+/// default). Unknown keys are an error in `td_hifi_open`.
+#[no_mangle]
+pub extern "C" fn td_hifi_defaults_json() -> *mut c_char {
+    guard_quiet(std::ptr::null_mut(), || {
+        string_out(tdgui_hifi::HifiOptions::default().to_json())
+    })
+}
+
+/// Open a HiFi RF capture (same formats and MISRC FLAC handling as
+/// `td_source_open`; `rf_hz` is the HiFi capture's rate, e.g. 5e6) for
+/// decoding with `options_json` (NULL or "" = defaults; see
+/// `td_hifi_defaults_json`). Output frame n is RF time n / sample rate, so a
+/// capture on the same clock as the video RF needs no offset. Free with
+/// `td_hifi_free`.
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_open(
+    path: *const c_char,
+    fmt: td_input_format,
+    rf_hz: f64,
+    options_json: *const c_char,
+    err_out: *mut *mut c_char,
+) -> *mut td_hifi {
+    guard(err_out, std::ptr::null_mut(), || {
+        let path = str_arg(path, "path")?;
+        let options = if options_json.is_null() {
+            tdgui_hifi::HifiOptions::default()
+        } else {
+            tdgui_hifi::HifiOptions::from_json(str_arg(options_json, "options_json")?)
+                .context("invalid HiFi options")?
+        };
+        let source = SourceDesc::open(Path::new(path), fmt.into(), rf_hz)?;
+        let stream = crate::hifi::open_hifi(source, &options)?;
+        Ok(Box::into_raw(Box::new(td_hifi(stream))))
+    })
+}
+
+/// Output sample rate in Hz (the `audio_rate` option).
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_sample_rate(hifi: *const td_hifi) -> f64 {
+    guard_quiet(0.0, || hifi.as_ref().map_or(0.0, |h| h.0.sample_rate()))
+}
+
+/// Output channels (always 2, interleaved).
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_channels(hifi: *const td_hifi) -> u32 {
+    guard_quiet(0, || hifi.as_ref().map_or(0, |h| h.0.channels() as u32))
+}
+
+/// Output frames covering the capture.
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_frames(hifi: *const td_hifi) -> i64 {
+    guard_quiet(0, || hifi.as_ref().map_or(0, |h| h.0.frames()))
+}
+
+/// Read `count` interleaved stereo frames starting at `frame` into `out`
+/// (2 × count floats), decoding as needed: blocks until done. Frames before 0
+/// or past the end are silence. Thread-safe; any number of threads may read
+/// concurrently. Decoded audio depends only on the position, never on what was
+/// read before. Returns false only on invalid arguments.
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_read(
+    hifi: *const td_hifi,
+    frame: i64,
+    count: i32,
+    out: *mut f32,
+) -> bool {
+    guard_quiet(false, || {
+        let (Some(h), false, true) = (hifi.as_ref(), out.is_null(), count >= 0) else {
+            return false;
+        };
+        let out = std::slice::from_raw_parts_mut(out, count as usize * 2);
+        h.0.read(frame, out);
+        true
+    })
+}
+
+/// Like `td_hifi_read`, but never decodes: returns true and the audio when
+/// every needed block is already decoded; otherwise fills `out` with silence,
+/// schedules the decode in the background and returns false.
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_try_read(
+    hifi: *const td_hifi,
+    frame: i64,
+    count: i32,
+    out: *mut f32,
+) -> bool {
+    guard_quiet(false, || {
+        let (Some(h), false, true) = (hifi.as_ref(), out.is_null(), count >= 0) else {
+            return false;
+        };
+        let out = std::slice::from_raw_parts_mut(out, count as usize * 2);
+        h.0.try_read(frame, out)
+    })
+}
+
+/// True when `count` frames at `frame` can be read without decoding.
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_is_ready(hifi: *const td_hifi, frame: i64, count: i64) -> bool {
+    guard_quiet(false, || {
+        hifi.as_ref()
+            .is_some_and(|h| h.0.is_ready(frame, count.max(0) as usize))
+    })
+}
+
+/// Start decoding `count` frames at `frame` in the background (returns at
+/// once). The newest request is served first. Reads also read ahead by
+/// themselves; call this after a seek to warm the cache.
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_prefetch(hifi: *const td_hifi, frame: i64, count: i64) {
+    guard_quiet((), || {
+        if let Some(h) = hifi.as_ref() {
+            h.0.prefetch(frame, count.max(0) as usize);
+        }
+    })
+}
+
+/// Information as JSON (free with `td_string_free`): `options` (as given),
+/// `audio_rate`, `frames`, `block_frames`, `carriers_hz` [L, R],
+/// `deviations_hz` [L, R], `audio_mode`, `last_error` (null if none: an RF
+/// read error makes the affected block silent).
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_info_json(hifi: *const td_hifi) -> *mut c_char {
+    guard_quiet(std::ptr::null_mut(), || {
+        let Some(h) = hifi.as_ref() else {
+            return std::ptr::null_mut();
+        };
+        let s = &h.0;
+        let r = s.resolved();
+        let info = serde_json::json!({
+            "options": s.options(),
+            "audio_rate": r.audio_rate,
+            "frames": s.frames(),
+            "block_frames": s.block_frames(),
+            "carriers_hz": [r.afe.left_carrier, r.afe.right_carrier],
+            "deviations_hz": [r.afe.left_deviation, r.afe.right_deviation],
+            "audio_mode": r.audio_mode,
+            "last_error": s.last_error(),
+        });
+        string_out(info.to_string())
+    })
+}
+
+/// Release a HiFi decoder (waits for its background decoding to stop).
+#[no_mangle]
+pub unsafe extern "C" fn td_hifi_free(hifi: *mut td_hifi) {
+    if !hifi.is_null() {
+        guard_quiet((), || drop(Box::from_raw(hifi)));
     }
 }
