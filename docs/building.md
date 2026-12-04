@@ -104,8 +104,9 @@ The Rust core is built with the GNU-ABI toolchain of the MSYS2 environment (`sta
 
 ## ffmpeg
 
-The app runs ffmpeg as a subprocess. It looks for it in this order: the path set in the app's settings,
-`<app dir>/ffmpeg[.exe]`, `<app dir>/../Resources/bin/ffmpeg` (macOS bundle), then `PATH`. The installers
+The app runs ffmpeg as a subprocess. It looks for it in this order: the *ffmpeg executable* setting
+(Export group), the `TDGUI_FFMPEG` environment variable, `<app dir>/ffmpeg[.exe]`,
+`<app dir>/../Resources/bin/ffmpeg` (macOS bundle), `<app dir>/../lib/tape-decode-gui/ffmpeg`, then `PATH`. The installers
 put it in the first of those places that applies to the platform (Linux: `/usr/lib/tape-decode-gui/ffmpeg`,
 next to the real executable; macOS: `Contents/MacOS/ffmpeg`; Windows: next to the `.exe`).
 
@@ -128,7 +129,9 @@ xvfb-run -a -s '-screen 0 1920x1080x24' build/linux-x86_64/cmake/src/tape-decode
 xvfb-run -a timeout 5 tape-decode-gui; test $? -eq 124      # starts and keeps running
 ```
 
-`--selftest` (plan section 11) opens a sample slice, seeks, renders and writes a screenshot, so a change to the
-GUI can be verified without a display. In CI the same commands run in `ci.yml`. For a screenshot of the
+`--selftest` (plan section 11) opens `$TDGUI_SAMPLE_DIR/slice_10s_3s.s16`, seeks, steps and checks the
+rendered picture (exit code 77 = skipped when the sample is missing); add `--screenshot out.png` for a
+screenshot, so a change to the GUI can be verified without a display. ctest runs it as `gui_selftest` with
+`QT_QPA_PLATFORM=offscreen`. In CI the same commands run in `ci.yml`. For a screenshot of the
 virtual screen, `xvfb-run -a sh -c 'app & sleep 3; import -window root shot.png'` (ImageMagick) works too.
 On Windows, `build.ps1` runs ctest with `QT_QPA_PLATFORM=offscreen`; on macOS the runner's desktop session is used.

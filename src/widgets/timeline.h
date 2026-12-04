@@ -34,6 +34,8 @@ public:
     QVector<quint64> markers() const { return m_markers; }
     void setMarkers(const QVector<quint64> &markers);
     void addMarker(quint64 sample);
+    // Remove the marker nearest to `sample` (within 1 % of the view); false if none.
+    bool removeMarkerNear(quint64 sample);
 
     void setShowQuality(bool show);
     void zoomToFit();

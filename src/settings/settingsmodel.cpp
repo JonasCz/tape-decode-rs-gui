@@ -193,6 +193,7 @@ void SettingsModel::applyLinks()
         disableGroup(QStringLiteral("chroma_decoder"), why);
         if (!m_colour)
             disable(QStringLiteral("skip_chroma"), why);
+        disable(QStringLiteral("export_luma_only"), why + tr(" — the export is luma only"));
     }
     // System-specific options.
     for (const QString &k : {QStringLiteral("ntscj"), QStringLiteral("ntsc_phase_comp")})

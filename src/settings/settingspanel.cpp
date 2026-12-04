@@ -253,7 +253,7 @@ void SettingsPanel::refreshValue(const QString &key)
                 ds->setValue(v.toDouble());
         }
     }
-    // Bold label when changed from the default.
+    // Italic label when changed from the default.
     QFont f = it->label->font();
     f.setItalic(!m_model->isDefault(key));
     it->label->setFont(f);

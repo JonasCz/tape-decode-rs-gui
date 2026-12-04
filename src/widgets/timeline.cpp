@@ -134,6 +134,25 @@ void Timeline::addMarker(quint64 sample)
     emit markersChanged();
 }
 
+bool Timeline::removeMarkerNear(quint64 sample)
+{
+    int best = -1;
+    quint64 bestDist = std::max<quint64>(1, (m_viewEnd - m_viewBegin) / 100);
+    for (int i = 0; i < m_markers.size(); ++i) {
+        const quint64 d = m_markers[i] > sample ? m_markers[i] - sample : sample - m_markers[i];
+        if (d <= bestDist) {
+            bestDist = d;
+            best = i;
+        }
+    }
+    if (best < 0)
+        return false;
+    m_markers.remove(best);
+    update();
+    emit markersChanged();
+    return true;
+}
+
 void Timeline::setShowQuality(bool show)
 {
     m_showQuality = show;
@@ -318,6 +337,10 @@ void Timeline::mousePressEvent(QMouseEvent *event)
         m_drag = Drag::Pan;
         m_panStartX = int(x);
         m_panStartBegin = m_viewBegin;
+        return;
+    }
+    if (event->button() == Qt::RightButton) {
+        removeMarkerNear(sampleForX(x));
         return;
     }
     if (event->button() != Qt::LeftButton)

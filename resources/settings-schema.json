@@ -495,6 +495,15 @@
   "max": 64
  },
  {
+  "key": "export_ffmpeg_path",
+  "label": "ffmpeg executable",
+  "group": "export",
+  "type": "string",
+  "default": "",
+  "consumer": "export",
+  "help": "Path to ffmpeg. Empty = TDGUI_FFMPEG, the bundled ffmpeg next to the application (macOS: ../Resources/bin), then PATH."
+ },
+ {
   "key": "audio_rate",
   "label": "Output rate",
   "group": "audio",

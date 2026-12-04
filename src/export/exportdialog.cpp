@@ -198,7 +198,7 @@ bool ExportDialog::prepare(const Context &ctx, const ExportRange &range, const Q
     s->audioRate = st.value("audio_rate").toInt();
     s->audioBits = st.value("audio_bits").toString().toInt();
     s->writeTbcSideOutputs = st.flag("export_side_tbc");
-    s->ffmpeg = findFfmpeg(QString());
+    s->ffmpeg = findFfmpeg(st.value("export_ffmpeg_path").toString());
     if (s->ffmpeg.isEmpty()) {
         if (error)
             *error = tr("ffmpeg not found (bundled, next to the application, or on PATH)");

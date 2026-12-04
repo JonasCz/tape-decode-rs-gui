@@ -19,6 +19,11 @@ QString findFfmpeg(const QString &configured)
 {
     if (!configured.isEmpty() && QFileInfo(configured).isExecutable())
         return configured;
+    if (!configured.isEmpty()) {
+        const QString inPath = QStandardPaths::findExecutable(configured); // a bare name such as "ffmpeg7"
+        if (!inPath.isEmpty())
+            return inPath;
+    }
     const QString env = qEnvironmentVariable("TDGUI_FFMPEG");
     if (!env.isEmpty() && QFileInfo(env).isExecutable())
         return env;

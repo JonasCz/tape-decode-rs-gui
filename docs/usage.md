@@ -1,0 +1,412 @@
+# User guide
+
+Tape Decode GUI opens an analog-tape RF capture, previews it decoded, plays sidecar audio in sync and exports
+an in/out range to video. For installing and building see the [README](../README.md),
+[building.md](building.md) and [ci.md](ci.md).
+
+![Main window](images/main-window.jpg)
+
+The window has the picture in the centre, the **Settings** dock on the left, the **Scopes** dock on the right
+(waveform, line scope, vectorscope) and the **Timeline** dock at the bottom (audio waveform strip above the
+timeline). The transport toolbar sits at the top. Docks can be moved, floated or hidden (View menu); the
+layout is remembered.
+
+## Opening a capture
+
+*File > Open RF capture* (`Ctrl+O`), or give the file on the command line (`tape-decode-gui capture.flac`).
+
+| Field | Meaning |
+|---|---|
+| RF file | The capture. The file chooser filters `*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin *.lds *.ldf`; any file can be typed in. |
+| Input format | `u8`, `s8`, `s16le`, `u16le`, `f32le`, `flac`. |
+| RF sample rate | In MHz (1 to 200; default 40). |
+| Tape profile | A tape-decode profile (default `PAL_VHS`, or the last one used). The box is editable: type a path to use a custom profile file. |
+| Sidecar audio | Optional same-clock audio file (WAV, FLAC, W64, AIFF, RF64). |
+
+**Formats.** `u8`/`s8` are 8-bit samples, `s16le`/`u16le` 16-bit little-endian, `f32le` 32-bit float. `flac` is
+a FLAC file of RF samples. Raw files carry no header, so the format and rate must be right; the length of the
+timeline is the file size divided by the sample width.
+
+**Name guessing.** When the file name is entered, the dialog guesses the format and rate and says so under the
+fields. The extension (`.flac`, `.u8`, `.s8`, `.s16`, `.u16`, `.f32`, or a token such as `s16le` or `cxadc`)
+gives the format; a number with a unit in the name (`40msps`, `28.636msps`, `40mhz`, `20_msps`) gives the rate.
+A name like `video_rf_12-bit_40msps.flac` is read as FLAC at 40 MHz; `capture.flac` as FLAC at 40 MHz;
+`slice.s16` as `s16le` with the rate left as it was. Always check the values. If a MISRC-style
+`*baseband*.wav` or `*audio*.wav` (not `headswitch`) sits next to the capture and no sidecar is set, it is
+suggested as the sidecar.
+
+**MISRC FLAC.** MISRC stores RF-rate FLAC with the header's sample rate and total sample count both divided
+by 1000. The app scales the header total by RF rate / header rate to get the real length, so the timeline and
+seeking cover the whole capture. Ordinary FLAC files (header rate equal to the RF rate) are not affected.
+Files are assumed to be correct: nothing else is checked.
+
+Opening a capture resets the settings context from the profile, loads the sidecar and, if an auto-saved project
+for this capture exists with the same profile, restores it ([Projects](#projects)).
+
+## Tape profiles
+
+The profile combo at the top of the Settings dock selects the tape format (system, speed, deck type). Choosing
+one rebuilds the decoder and re-seeks. The profile sets the video system (PAL, NTSC, PAL-M, SECAM, ...), which
+decides which chroma decoders and system-specific options apply. *Reset* returns every setting to the
+profile defaults.
+
+## The settings panel
+
+Settings are listed by group. A setting that differs from its default has an italic label.
+Fields with an *auto* or empty value use the profile's value (for example `Notch`, `High boost`,
+`Fallback vsync`, `Field order action`, `First/last active frame line`, `Export black level`,
+`Audio profile`).
+
+| Group | Contents |
+|---|---|
+| RF / demod | RF notch and Q, high boost, sharpness, chroma trap, nonlinear and sub-deemphasis, FM audio notch, differential demod off |
+| Sync / TBC | NTSC-J, level adjust, IRE 0 adjust, burst/right hsync off, fallback vsync, relaxed line 0, field order confidence and action, saved levels, skip hsync refine, wow smoothing and interpolation |
+| Chroma (decode) | Y comb, chroma AFC, track phase and detection, colour killer, phase correction off, SECAM servo and LO trim, CTI mix and width, comb off |
+| Dropout detection | Detection off, thresholds (fractional, absolute), hysteresis |
+| Decode output | Luma only (skip chroma) |
+| Preview quality | Luma only in preview, 2D chroma decoder in preview, frames decoded ahead (default 50), preview decode threads (0 = automatic). Never applied to export. |
+| Chroma decoder (preview + export) | Decoder (`auto`, `pal2d`, `transform2d`, `transform3d`, `ntsc1d`, `ntsc2d`, `ntsc3d`, `ntsc3dnoadapt`, `mono`, `secam`, `secam-predemod`), luma decoder (for separate Y/C), chroma gain and phase, luma and chroma NR, transform threshold, simple PAL, NTSC phase compensation, adaptive threshold, SECAM first line red |
+| Framing | Pad, full frame, first/last active frame line, reverse field order |
+| Dropout correction | Corrector (`none` or `tbc`), inter-field mode (`none`, `luma`, `chroma`, `combined`), overcorrect (`auto`, `off`, `on`), show correction in preview |
+| Export | Profile, hardware encoder, luma only, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, checksum, side outputs, decode/chroma/ffmpeg threads |
+| Audio | Output rate, bit depth, audio profile |
+
+The `auto` chroma decoder follows tbc-video-export's choice for the system. The input format and rate are set
+when opening and are not shown in the panel.
+
+### Link rules
+
+Some settings disable or hide others, with the reason shown as a tooltip:
+
+| When | Effect |
+|---|---|
+| Decode is luma only (*Luma only (skip chroma)*), or the profile has no colour | The *Chroma (decode)* and *Chroma decoder* groups are disabled. Export is luma-only (mono decoder, gray pixel format). *Skip chroma* itself is disabled for monochrome profiles. |
+| Profile system is not NTSC / PAL-M | *NTSC-J* and *NTSC phase comp* are hidden. |
+| Profile system is not SECAM | The `secam_*` options are hidden. |
+| Dropout detection is off | Detection thresholds and the whole *Dropout correction* group are disabled (nothing to correct). |
+| *Raw 4fsc luma* export | *Dropout correction* and *Chroma decoder* groups are disabled; both stages are bypassed. |
+
+### What re-runs when a setting changes
+
+| Setting kind | Effect |
+|---|---|
+| RF/demod, Sync/TBC, Chroma (decode), Dropout detection, Decode output (decoder options) | The decoder is rebuilt (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the status bar shows the options applied; an invalid combination is reported there and the old decoder stays. |
+| Chroma decoder, Framing, Dropout correction, *Preview quality* luma-only / 2D | Only the chroma stage re-runs on the cached fields: near-instant. |
+| Frames decoded ahead, preview threads | Applied immediately to the read-ahead and worker count. |
+| Export and Audio groups | Used when the export is started. |
+
+### Presets
+
+*Settings > Save preset* writes a `.tdpreset` file (the profile plus all changed settings) to a presets folder in
+the application data directory (you can choose another place). *Load preset* resets all settings, applies the
+file and switches to its profile. *Reset to profile defaults* clears every changed setting.
+
+## The preview
+
+Choose what is shown in the **View** menu:
+
+| Menu | Options |
+|---|---|
+| Picture | Frame (woven), Split fields, First field, Second field, Stretched field |
+| Source | Decoded (luma + chroma), Composite / luma only, Chroma only (disabled when the decode has no separate chroma TBC) |
+| Range | Active area, Full 4fsc frame (including blanking and VBI) |
+
+Toggles: *Aspect-ratio correction* (on), *Dropout overlay* (on; RF-detected dropouts), *Active-area guides*
+(off), *Quality graph on timeline* (on).
+
+**Zoom.** `Ctrl+0` or *Zoom to fit*; *Zoom 1:1*; `Ctrl` + mouse wheel zooms the picture (10% to 800%).
+
+**Line selection.** In the *Frame (woven)* picture, click (or click and drag) on the picture to pick a frame
+line. The *Line scope* tab opens and shows that line.
+
+### Scopes
+
+| Tab | Shows |
+|---|---|
+| Waveform | Waveform monitor of the active lines of the frame. Signal: Luma (Y TBC), Composite (Y+C) or RGB parade; *Full line* option. IRE graticule. |
+| Line scope | One line: the Y, C and Y+C traces (checkboxes), with the IRE value under the cursor. Set by clicking the picture. |
+| Vectorscope | UV vectorscope of the decoded picture, gain x1, x2, x5, with colour targets. |
+
+![Vectorscope](images/vectorscope.jpg)
+
+Only the visible scope tab is updated.
+
+### Status and time display
+
+The transport bar shows the RF time of the current frame (`hh:mm:ss.mmm`) and its RF sample number, the frame
+number (relative to the in point when one is set, otherwise approximate), the sync confidence and the bPSNR of
+the first field. The status bar shows the capture, format, rate, profile and field size, and the read-ahead
+state (frames buffered, decode frames per second).
+
+## Timeline
+
+The timeline spans the whole RF file in samples and shows a time ruler, the playhead, in/out handles, markers
+and the coverage strip.
+
+| Action | Result |
+|---|---|
+| Click or drag in the timeline | Seek (scrubbing is coalesced: the latest position wins) |
+| Mouse wheel | Zoom in/out around the pointer |
+| `Shift` + wheel | Pan |
+| Middle-drag, or `Shift` + left-drag | Pan |
+| Drag the in/out handle (ruler area) | Move the in or out point |
+| Hover | Time and sample number tooltip |
+| *View > Timeline: zoom to fit* | Show the whole file |
+
+Click the audio waveform strip to seek to that position.
+
+**In/out points** are RF samples. Set them with `I` and `O` (at the start and end of the displayed frame) or by
+dragging the handles; `Alt+X` clears both. At export the in point snaps to the first first-field at or after
+it, and the export stops at the last complete frame before the out point. Without an in point the export starts
+at the beginning, without an out point it runs to the end.
+
+**Markers** (`M`) are drawn on the timeline and become chapters in the export (when *Write timeline markers as
+chapters* is on). `Shift+M` removes the marker nearest to the playhead, and a right-click on the timeline
+removes the marker nearest to the click. Markers are kept in the project.
+
+### Coverage strip
+
+| Colour | Meaning |
+|---|---|
+| Green | Fields decoded here |
+| Orange | Decoded, but faulty (decode faults reported, or sync confidence below 25) |
+| Red, hatched | No valid fields found (no signal) |
+| Grey | Not decoded yet |
+
+The strip fills in as parts of the file are decoded by seeking and playing; it is not a full-file scan. The
+index is saved in the project, so coverage is back when a capture is reopened. Below the strip the blue graph
+is the bPSNR of the decoded fields (switch it off in *View*).
+
+## Seeking, stepping and the read-ahead
+
+A seek starts a decoder a few fields (3) before the target so it can lock on, discards earlier fields and
+shows the first frame at or after the target. Further frames are decoded ahead (default 50, *Frames decoded
+ahead*), by the main decoder first and then by helper sessions on staggered segments ahead of the position
+(*Preview threads*). Stepping forward uses the cache; stepping back uses cached frames, or seeks one field
+before.
+
+## Playback
+
+| Button / key | Action |
+|---|---|
+| Play / stop (`Space`) | Starts playback in the mode chosen in the mode box |
+| Preview (`P`) | Buffers, then plays the given number of seconds (1 to 30, default 5) and stops |
+
+Decoding may be slower than real time (roughly 0.4x for PAL VHS on four cores, faster on a desktop), so Play
+has three modes:
+
+| Mode | Behaviour |
+|---|---|
+| Slow motion | Video advances at the frame rate while frames are ready. When the next frame is not decoded, the clock waits for it; audio is muted while behind and resumes in sync. |
+| Drop frames | Real-time clock; audio follows the clock; video shows the newest decoded frame and skips the rest. If it falls more than a second behind, decoding jumps to the clock. |
+| Buffer then play | Buffers about 4 s of frames (from the measured decode speed), plays, and re-buffers when it runs dry. |
+
+**Preview N seconds** estimates the decode speed *r* (frames/s) against the frame rate *R*, buffers
+`N x R x (1 - r/R)` frames (plus a margin), then plays N seconds in real time with audio, so it does not
+underrun. The status text shows `starting in ~x s (buffered/needed)`. Preview always uses this buffering
+behaviour regardless of the mode box. The status text shows `behind - audio muted` while playback is behind.
+Starting an export stops playback and pauses preview decoding.
+
+`Home` goes to the in point (or the start), `End` to the out point (or the end of the file).
+
+## Sidecar audio
+
+A sidecar is an audio file recorded on the **same clock** as the RF capture (for example MISRC's baseband
+audio). Alignment needs no correlation: audio sample 0 is RF sample 0. Every decoded field records where it
+starts in the RF (`fileLoc`), so field n covers the audio span
+`[fileLoc_n, fileLoc_n+1) x audio_rate / RF_rate`. Each span is resampled (libsamplerate) to exactly one field's
+worth of output samples, so audio and video stay locked, and the audio of fields that tape-decode dropped is
+skipped.
+
+- Add a file at open time, with *File > Add audio track...*, or in *File > Audio tracks...* (table with
+  enable, file, format, title, language and offset in ms; add and remove).
+- **A/V offset** (toolbar, -2000 to +2000 ms) nudges the monitored track: positive means the audio starts later
+  in the sidecar file. It is stored per track.
+- **Multiple tracks**: all enabled tracks are exported as separate audio streams with their title and
+  language. Playback uses the first enabled track.
+- The **audio waveform** above the timeline shows the aligned audio of the monitored track around the playhead
+  (4 s window, one lane per channel) with in/out markers and peak meters (playback peaks while playing).
+- Audio mutes while video is behind and while paused; the output device is the system default.
+
+## No-signal handling
+
+If the decoder produces no field for about 8 fields' worth of samples (no sync at the start of a capture,
+blank tape, a dropout of seconds), the picture area shows *No valid fields found at hh:mm:ss.mmm in file -
+searching...* and then, once fields resume, *No valid fields found from X until Y*. The range is stored in the
+index and drawn red and hatched on the timeline. The preview does not hang: you can seek elsewhere at any time.
+
+![No signal](images/no-signal.jpg)
+
+## Export
+
+Open *File > Export* (`Ctrl+E`). The dialog is not modal; the main window stays usable but preview decoding
+pauses while an export runs.
+
+![Export dialog](images/export-dialog.jpg)
+
+| Part | Meaning |
+|---|---|
+| Output file | Target path. The container extension follows the profile and is corrected automatically. |
+| Range | The in/out range (or the whole capture), with duration and approximate frame count. |
+| Profile | The export profile in use. |
+| Audio track | The tracks to include (check boxes), with title, language and offset. |
+| ffmpeg command | The exact ffmpeg command line that will run. An error here (for example ffmpeg not found) disables Export. |
+| Queue | Ranges and outputs waiting to be exported. |
+| Progress and log | Progress bar with frames, fps and time left; ffmpeg output. |
+
+**Profiles** come from tbc-video-export: `ffv1` (default), `prores_hq`, `prores_4444xq`, `v210`, `v410`,
+`j2k`, `d10`, `h264`, `h264_lossless`, `h264_web`, `h265`, `h265_lossless`, `h265_web`, `av1` and `av1_web`.
+Each defines codec, pixel format, container and audio profile. *Hardware encoder* (`vaapi`, `nvenc`,
+`quicksync`, `amf`, `videotoolbox`) picks the hardware variant where the profile has one.
+
+**Export settings** (Settings panel, group *Export*):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Profile | `ffv1` | Export profile |
+| Hardware encoder | none | Hardware variant of the profile |
+| Luma only | off | Gray output with the mono decoder |
+| Raw 4fsc luma | off | Full 4fsc frame, 16-bit gray; bypasses chroma decoding and dropout correction |
+| Field order | `tff` | `tff`, `bff` or `progressive` flag in the stream |
+| Anamorphic | off | Mark as 16:9 instead of 4:3 |
+| Black level | `auto` | `auto`, `16`, `0` |
+| Extra filters | empty | Appended to the ffmpeg `-vf` chain |
+| Metadata | empty | Container metadata, `key=value;key=value` |
+| Chapters | on | Timeline markers inside the range become chapters |
+| Checksum | off | Writes `<output>.sha256` |
+| Side outputs | off | Also keeps the TBC(s) and metadata of the exported range for other tools |
+| Decode threads / MT distance | 4 / 30 | tape-decode multithreaded workers (0 = serial) and the field spacing between worker starts |
+| Chroma threads | 4 | Parallel chroma decoder instances |
+| ffmpeg threads | 0 | ffmpeg `-threads` (0 = default) |
+
+Group *Audio*: output rate (48000), bit depth of the PCM piped to ffmpeg (16, 24, 32) and audio profile
+(`auto` = the export profile's, or `flac`, `pcm_16`, `pcm_24`, `aac`).
+
+The chroma decoder, framing and dropout correction settings apply to the export as well. The *Preview quality*
+shortcuts never do.
+
+**Pipeline.** The export runs in-process: RF reader, multithreaded tape-decode (the same deterministic
+stitching as the tape-decode command line), dropout correction, chroma decoding, then yuv4mpeg to ffmpeg. The
+audio of each exported field is generated from that field's position and piped to ffmpeg, so the audio covers
+exactly the exported frames: same start, same length as the video.
+
+**Queue.** *Add to queue* stores the current range and output; *Export* runs every queued item in order (adding
+the current one if the queue is empty). Items show `queued`, `running`, `done (frames, seconds)`, `failed`,
+`cancelled` or `skipped` (you declined to overwrite an existing file). *Cancel export* stops the current item
+and cancels the rest. Closing the dialog while an export runs asks first.
+
+**ffmpeg lookup.** The app runs ffmpeg as a subprocess. The first of these that exists is used:
+
+1. the *ffmpeg executable* setting (Export group; a full path or a name on `PATH`),
+1. the path in the `TDGUI_FFMPEG` environment variable,
+2. `ffmpeg` (`ffmpeg.exe` on Windows) next to the application,
+3. `../Resources/bin/ffmpeg` relative to the executable (macOS bundle),
+4. `../lib/tape-decode-gui/ffmpeg` relative to the executable (Linux package layout),
+5. `ffmpeg` on `PATH`.
+
+The installers bundle ffmpeg in one of the locations next to the application.
+
+## Projects
+
+A `.tdproj` file (JSON) records the capture path, format and rate, profile, all changed settings, audio tracks
+with offsets, in/out points, markers, the playhead position and a summary of the field index (so coverage
+returns at once). Paths inside the project folder are stored relative.
+
+- The project is **auto-saved** next to the capture as `<capture name>.tdproj` two seconds after a change
+  (settings, in/out, markers, audio tracks), every 15 s for the field index, and on exit. If the capture's
+  folder is not writable it goes to the application data directory under `projects/`.
+- Opening a capture restores its auto-saved project if the profile is the same.
+- *File > Open project...* opens any `.tdproj`; *Save project as...* (`Ctrl+Shift+S`) writes one elsewhere and
+  makes it the auto-save target.
+
+## Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `Ctrl+O` | Open RF capture |
+| `Ctrl+Shift+S` | Save project as |
+| `Ctrl+E` | Export |
+| `Ctrl+Q` | Quit |
+| `Space` | Play / stop |
+| `P` | Preview N seconds |
+| `Left` / `Right` | Previous / next frame |
+| `Shift+Left` / `Shift+Right` | Back / forward 1 second |
+| `Home` / `End` | Go to in point or start / out point or end |
+| `I` / `O` | Set in / out point |
+| `Alt+X` | Clear in/out |
+| `M` | Add marker |
+| `Shift+M` | Remove the marker nearest to the playhead |
+| `Ctrl+0` | Zoom picture to fit |
+| `Ctrl` + wheel (picture) | Zoom picture |
+| Wheel (timeline) | Zoom timeline |
+| `Shift` + wheel, middle-drag (timeline) | Pan timeline |
+
+## Scripted and headless mode
+
+Giving `--open` or `--selftest` runs the GUI in scripted mode: it opens the capture, performs the steps below
+in this order, prints results to stdout and, with `--quit` (or `--selftest`), exits. Without `--quit` the
+window stays open afterwards. A missing frame or timeout prints `script: ...` on stderr and exits with 2
+(export failure: 3).
+
+| Option | Meaning |
+|---|---|
+| `--open <path>` | Open an RF capture (starts scripted mode) |
+| `--format <fmt>` | `u8`, `s8`, `s16le`, `u16le`, `f32le`, `flac`; default guessed from the name |
+| `--rate <mhz>` | RF sample rate in MHz; default guessed, else 40 |
+| `--profile <name>` | Tape profile (default `PAL_VHS`) |
+| `--options <json>` | Decoder options as a JSON object, using the setting keys of the panel |
+| `--set <json>` | Any GUI/export setting as JSON, applied before opening, e.g. `{"export_profile":"h264"}` |
+| `--sidecar <path>` | Sidecar audio file |
+| `--picture <mode>` | `frame`, `split`, `first`, `second`, `stretched` |
+| `--source <mode>` | `decoded`, `luma`, `chroma` |
+| `--range <mode>` | `active`, `full` |
+| `--in <sample>`, `--out <sample>` | In / out point in RF samples |
+| `--seek <sample>`, `--seek-time <seconds>` | Seek and report the frame and time taken |
+| `--step <n>` | Step n frames after seeking (negative: back) |
+| `--preview-seconds <n>` | Run "Preview N seconds"; reports start delay and frames shown |
+| `--play-mode <mode>`, `--play-seconds <n>` | Press Play in `slow`, `drop` or `buffer` mode for n seconds of wall-clock time |
+| `--export <path>` | Export the in/out range (or everything) with the current settings; prints progress and a summary |
+| `--scope <n>` | Show scope tab 0 (waveform), 1 (line scope) or 2 (vectorscope) |
+| `--wait <ms>` | Wait before screenshots (default 300) |
+| `--show-export <png>` | Open the export dialog and save its screenshot |
+| `--frame-png <png>` | Save the displayed picture |
+| `--screenshot <png>` | Save a screenshot of the main window |
+| `--quit` | Exit after the steps |
+| `--selftest` | Open `$TDGUI_SAMPLE_DIR/slice_10s_3s.s16` (s16le, 40 MHz), seek to 1.5 s, step 3 frames and check the picture is not flat. Exit 0 on success, 77 if the sample is missing. |
+| `-h`, `--help`, `-v`, `--version` | Help and version |
+
+Examples (on a machine without a display, prefix with `xvfb-run -a -s '-screen 0 1920x1080x24'`, or set
+`QT_QPA_PLATFORM=offscreen`):
+
+```sh
+# Open, seek to 12.5 s, save the window and the picture
+xvfb-run -a tape-decode-gui --open capture.flac --seek-time 12.5 \
+    --screenshot window.png --frame-png frame.png --quit
+
+# Luma-only split-field view of a raw capture, vectorscope tab
+tape-decode-gui --open tape_28msps.u8 --profile NTSC_VHS --picture split --source luma --scope 2 --screenshot s.png --quit
+
+# Export 10 s starting at 30 s (40 MHz capture) to H.264 with sidecar audio
+xvfb-run -a tape-decode-gui --open capture.flac --sidecar baseband.wav \
+    --in 1200000000 --out 1600000000 --set '{"export_profile":"h264"}' --export out.mkv --quit
+
+# How long does it take to buffer for a 10 s preview?
+xvfb-run -a tape-decode-gui --open capture.flac --seek-time 60 --preview-seconds 10 --quit
+
+# Decoder options, and the self-test
+tape-decode-gui --open capture.flac --options '{"sharpness":20,"no_comb":true}' --quit
+TDGUI_SAMPLE_DIR=/data/samples xvfb-run -a tape-decode-gui --selftest
+```
+
+`--options` and `--set` use the setting keys from the panel (`resources/decoder-options.json`,
+`resources/settings-schema.json`); unknown keys are ignored.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| "Cannot open ... " | Format and rate must match the file; try the guessed values. |
+| Export shows "ffmpeg not found" | Install ffmpeg on `PATH` or set `TDGUI_FFMPEG`. |
+| Picture is noise or "No valid fields" everywhere | Wrong profile or sample rate; try another profile or `--rate`. |
+| Preview stutters | Choose *Slow motion* or *Buffer then play*, use *Preview N seconds*, lower the decoder cost (Preview quality: luma only, 2D chroma), raise *Preview threads*. |
+| Audio is early or late | Adjust *A/V offset*; check that the sidecar was recorded on the same clock. |

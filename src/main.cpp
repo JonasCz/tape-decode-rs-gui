@@ -8,6 +8,24 @@
 
 int main(int argc, char *argv[])
 {
+    // --help / --version must work without a display: answer them before
+    // creating the GUI application.
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray a(argv[i]);
+        if (a == "--help" || a == "-h" || a == "--version" || a == "-v" || a == "--help-all") {
+            QCoreApplication core(argc, argv);
+            QCoreApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
+            QCoreApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
+            QCommandLineParser parser;
+            parser.setApplicationDescription(QStringLiteral("Decode, preview and export analog tape RF captures."));
+            parser.addHelpOption();
+            parser.addVersionOption();
+            script::addOptions(parser);
+            parser.addPositionalArgument(QStringLiteral("file"), QStringLiteral("RF capture or .tdproj to open."), QStringLiteral("[file]"));
+            parser.process(core); // prints and exits
+            return 0;
+        }
+    }
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));

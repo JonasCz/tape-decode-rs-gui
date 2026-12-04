@@ -300,6 +300,10 @@ void MainWindow::buildMenus()
     QAction *clearIo = new QAction(tr("Clear in/out"), this);
     clearIo->setShortcut(Qt::ALT | Qt::Key_X);
     connect(clearIo, &QAction::triggered, m_timeline, &Timeline::clearInOut);
+    QAction *removeMarker = new QAction(tr("Remove nearest marker"), this);
+    removeMarker->setShortcut(Qt::SHIFT | Qt::Key_M);
+    connect(removeMarker, &QAction::triggered, this, [this] { m_timeline->removeMarkerNear(m_timeline->playhead()); });
+    addAction(removeMarker);
     QAction *marker = new QAction(tr("Add marker"), this);
     marker->setShortcut(Qt::Key_M);
     connect(marker, &QAction::triggered, this, [this] { m_timeline->addMarker(m_frame ? m_frame->begin : m_timeline->playhead()); });
@@ -365,7 +369,7 @@ void MainWindow::buildMenus()
         m_playState->setText(behind ? tr("behind — audio muted") : tr("playing"));
     });
     playback->addSeparator();
-    playback->addActions({setIn, setOut, clearIo, marker});
+    playback->addActions({setIn, setOut, clearIo, marker, removeMarker});
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
     auto group = [this, view](const QString &title, const QStringList &names, int current, auto apply) {
@@ -382,7 +386,7 @@ void MainWindow::buildMenus()
     };
     group(tr("Picture"), {tr("Frame (woven)"), tr("Split fields"), tr("First field"), tr("Second field"), tr("Stretched field")}, 0,
           [this](int i) { m_view->setPicture(VideoView::Picture(i)); });
-    group(tr("Source"), {tr("Decoded (luma + chroma)"), tr("Composite / luma only"), tr("Chroma only")}, 0, [this](int i) {
+    m_sourceGroup = group(tr("Source"), {tr("Decoded (luma + chroma)"), tr("Composite / luma only"), tr("Chroma only")}, 0, [this](int i) {
         RenderSettings s = m_engine->renderSettings();
         s.source = RenderSettings::Source(i);
         m_engine->setRenderSettings(s);
@@ -472,6 +476,7 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
     m_timeline->setLength(source->lengthSamples(), request.rfHz);
     const VideoParams p = spec->videoParams();
     m_settings->setContext(p.colorSystem, p.colorSystem.toUpper() != QLatin1String("MONOCHROME"));
+    updateSourceModes(p);
     m_infoLabel->setText(tr("%1 · %2 · %3 MHz · %4 · %5×%6")
                              .arg(QFileInfo(request.path).fileName(), td::formatName(request.format))
                              .arg(request.rfHz / 1e6, 0, 'g', 6)
@@ -494,7 +499,10 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
     if (QFileInfo::exists(m_projectPath) && Project::load(m_projectPath, &saved, nullptr)
         && QFileInfo(saved.rfPath) == QFileInfo(request.path) && saved.profile == request.profile) {
         applyProjectState(saved);
+        statusBar()->showMessage(tr("Restored the auto-saved project %1").arg(m_projectPath), 8000);
     } else {
+        if (QFileInfo::exists(m_projectPath) && saved.profile != request.profile)
+            statusBar()->showMessage(tr("Auto-saved project %1 uses profile %2; not restored").arg(m_projectPath, saved.profile), 15000);
         seekTo(0);
     }
     return true;
@@ -677,7 +685,6 @@ void MainWindow::updateTimeLabel()
     m_frameLabel->setText(frameText);
 }
 
-void MainWindow::applyViewSettings() {}
 
 void MainWindow::updateScopes()
 {
@@ -723,6 +730,7 @@ void MainWindow::rebuildSpec()
     m_open.optionsJson = options;
     const VideoParams p = spec->videoParams();
     m_settings->setContext(p.colorSystem, p.colorSystem.toUpper() != QLatin1String("MONOCHROME"));
+    updateSourceModes(p);
     m_playback->stop();
     m_engine->setSpec(spec);
     updateRenderer();
@@ -823,4 +831,20 @@ void MainWindow::loadPreset()
         m_profileCombo->setCurrentText(profile);
         rebuildSpec();
     }
+}
+
+void MainWindow::updateSourceModes(const VideoParams &p)
+{
+    // Link rule (plan §4.7): without a chroma TBC the "Chroma only" view has
+    // nothing to show. Composite formats carry colour in the luma plane.
+    if (!m_sourceGroup)
+        return;
+    const QList<QAction *> acts = m_sourceGroup->actions();
+    if (acts.size() < 3)
+        return;
+    const bool chroma = p.hasChroma;
+    acts[2]->setEnabled(chroma);
+    acts[2]->setToolTip(chroma ? QString() : tr("This decode has no separate chroma (luma only or composite)"));
+    if (!chroma && acts[2]->isChecked())
+        acts[0]->trigger();
 }

@@ -139,8 +139,9 @@ MIN_GLIBC="$(printf '%s\n%s\n' "${GLIBC}" "${SHL_GLIBC:-0}" | sort -V | tail -n1
 # keep the other entries; replace/add the libc6 one
 DEPENDS="$(sed -E 's/(^|, )libc6 \([^)]*\)//; s/^, //' <<<"${SHLIBS}")"
 DEPENDS="libc6 (>= ${MIN_GLIBC}), ${DEPENDS}"
-# Loaded at run time, not linked: the SQLite driver of Qt Sql and the platform plugins
-DEPENDS="${DEPENDS}, libqt6sql6-sqlite, qt6-qpa-plugins"
+# Loaded at run time, not linked: the SQLite driver of Qt Sql, the platform plugins and the
+# SVG icon engine (window icon); the QtMultimedia backends ship in libqt6multimedia6.
+DEPENDS="${DEPENDS}, libqt6sql6-sqlite, qt6-qpa-plugins, libqt6svg6"
 echo "Depends: ${DEPENDS}"
 
 # --- copyright (DEP-5), changelog --------------------------------------------------

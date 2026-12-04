@@ -76,11 +76,11 @@ private:
     void onFrame(const FramePtr &frame, const QImage &image);
     void onNoSignal(quint64 from, quint64 to, bool searching);
     void updateTimeLabel();
-    void applyViewSettings();
     void requestSeek(quint64 sample);
     void updateScopes();
     void rebuildSpec();
     void updateRenderer();
+    void updateSourceModes(const VideoParams &p);
     void applyPreviewThreads();
     void savePreset();
     void loadPreset();
@@ -102,6 +102,7 @@ private:
     QComboBox *m_profileCombo = nullptr;
     QTimer m_respecTimer;
     QTimer m_autoSaveTimer;
+    QActionGroup *m_sourceGroup = nullptr;
     ExportDialog *m_exportDialog = nullptr;
     QString m_projectPath;
     bool m_restoring = false;
