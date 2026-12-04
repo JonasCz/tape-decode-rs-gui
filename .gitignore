@@ -1,0 +1,14 @@
+/build/
+/build-*/
+/target/
+rust/target/
+*.user
+*.flac
+*.wav
+*.s16
+*.u8
+*.tbc
+*.tbc.json
+/sample/
+/scratch/
+.DS_Store
