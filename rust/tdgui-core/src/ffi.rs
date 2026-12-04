@@ -1025,7 +1025,8 @@ pub unsafe extern "C" fn td_hifi_prefetch(hifi: *const td_hifi, frame: i64, coun
 
 /// Information as JSON (free with `td_string_free`): `options` (as given),
 /// `audio_rate`, `frames`, `block_frames`, `carriers_hz` [L, R],
-/// `deviations_hz` [L, R], `audio_mode`, `last_error` (null if none: an RF
+/// `deviations_hz` [L, R], `audio_mode`, `bias_hz` [L, R] (carrier offset
+/// measured on the most recently decoded block), `last_error` (null if none: an RF
 /// read error makes the affected block silent).
 #[no_mangle]
 pub unsafe extern "C" fn td_hifi_info_json(hifi: *const td_hifi) -> *mut c_char {
@@ -1043,6 +1044,7 @@ pub unsafe extern "C" fn td_hifi_info_json(hifi: *const td_hifi) -> *mut c_char 
             "carriers_hz": [r.afe.left_carrier, r.afe.right_carrier],
             "deviations_hz": [r.afe.left_deviation, r.afe.right_deviation],
             "audio_mode": r.audio_mode,
+            "bias_hz": s.bias_hz(),
             "last_error": s.last_error(),
         });
         string_out(info.to_string())

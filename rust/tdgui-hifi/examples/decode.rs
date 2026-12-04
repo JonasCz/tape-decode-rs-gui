@@ -34,8 +34,9 @@ fn main() -> anyhow::Result<()> {
     write_wav_f32(Path::new(&a[3]), sr as u32, 2, &out)?;
     let (fr, fb, fd) = s.front_end().rates();
     eprintln!(
-        "setup {setup:.3} s; decoded {secs:.2} s in {dt:.2} s ({:.1}x real time); rates rf {fr} / b {fb} / demod {fd}; error {:?}",
+        "setup {setup:.3} s; decoded {secs:.2} s in {dt:.2} s ({:.1}x real time); rates rf {fr} / b {fb} / demod {fd}; bias {:?} Hz; error {:?}",
         secs / dt,
+        s.bias_hz(),
         s.last_error()
     );
     Ok(())

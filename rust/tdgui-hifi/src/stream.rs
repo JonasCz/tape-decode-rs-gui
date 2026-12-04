@@ -93,6 +93,8 @@ struct State {
     prefetch: VecDeque<i64>,
     shutdown: bool,
     last_error: Option<String>,
+    /// Carrier bias of the most recently decoded block (Hz).
+    bias_hz: [f64; 2],
 }
 
 struct Shared {
@@ -143,6 +145,7 @@ impl HifiStream {
                 prefetch: VecDeque::new(),
                 shutdown: false,
                 last_error: None,
+                bias_hz: [0.0; 2],
             }),
             cond: Condvar::new(),
             work: Condvar::new(),
@@ -178,6 +181,13 @@ impl HifiStream {
     pub fn front_end(&self) -> &FrontEnd {
         &self.shared.front_end
     }
+    /// Carrier bias (offset of the mean carrier frequency from the nominal
+    /// one, Hz) of the most recently decoded block, per channel; upstream
+    /// logs it as "Bias L/R".
+    pub fn bias_hz(&self) -> [f64; 2] {
+        self.shared.state.lock().unwrap().bias_hz
+    }
+
     pub fn last_error(&self) -> Option<String> {
         self.shared.state.lock().unwrap().last_error.clone()
     }
@@ -358,7 +368,10 @@ impl Shared {
             let r = reader.read_at(start, &mut rf);
             self.give_reader(reader);
             r?;
-            Ok(self.front_end.decode(b, self.block_frames, &rf))
+            let fb = self.front_end.decode(b, self.block_frames, &rf);
+            let dev = [self.resolved.afe.left_deviation, self.resolved.afe.right_deviation];
+            self.state.lock().unwrap().bias_hz = [0, 1].map(|i| f64::from(fb.dc[i]) * dev[i]);
+            Ok(fb)
         })();
         result.unwrap_or_else(|e| {
             self.state.lock().unwrap().last_error = Some(format!("{e:#}"));
