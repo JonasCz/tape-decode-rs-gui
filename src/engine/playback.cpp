@@ -17,8 +17,11 @@ int PlaybackController::preRollFrames(double seconds, double R, double r)
 {
     if (R <= 0)
         return 0;
-    const double frac = r > 0 ? std::max(0.0, 1.0 - r / R) : 1.0;
-    return std::max(3, int(std::ceil(seconds * R * frac)));
+    // N·R·(1 − r/R) with a 20 % margin on r: the estimate is a moving average
+    // and rendering competes with decoding for the same worker.
+    const double rr = r * 0.8;
+    const double frac = rr > 0 ? std::max(0.0, 1.0 - rr / R) : 1.0;
+    return std::max(3, int(std::ceil(seconds * R * frac)) + 2);
 }
 
 void PlaybackController::setState(State s)

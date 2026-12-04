@@ -143,7 +143,66 @@ quint64 PreviewEngine::wantedSample() const
 int PreviewEngine::framesBufferedAhead() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return aheadLocked();
+    return readyAheadLocked();
+}
+
+int PreviewEngine::readyAheadLocked() const
+{
+    int n = 0;
+    FramePtr f = m_current;
+    while (n < 10000) {
+        f = nextContiguousLocked(f);
+        if (!f)
+            break;
+        auto it = m_cache.find(f->begin);
+        if (it == m_cache.end() || it->second.renderVersion != m_settings.version || it->second.image.isNull())
+            break;
+        ++n;
+    }
+    return n;
+}
+
+bool PreviewEngine::renderAheadLocked(std::unique_lock<std::mutex> &lock, int maxCount)
+{
+    if (!m_current)
+        return false;
+    const int lookAhead = m_renderer ? m_renderer->lookAheadFrames() : 0;
+    int rendered = 0, index = 0;
+    FramePtr f = m_current;
+    while (rendered < maxCount && index < m_readAhead) {
+        f = nextContiguousLocked(f);
+        if (!f)
+            break;
+        ++index;
+        auto it = m_cache.find(f->begin);
+        if (it == m_cache.end())
+            break;
+        if (it->second.renderVersion == m_settings.version && !it->second.image.isNull())
+            continue;
+        // A 3D decoder needs its look-ahead frames decoded first (unless at the end).
+        FramePtr probe = f;
+        bool haveAhead = true;
+        for (int i = 0; i < lookAhead && haveAhead; ++i) {
+            probe = nextContiguousLocked(probe);
+            haveAhead = probe != nullptr;
+        }
+        if (!haveAhead && m_runActive)
+            break;
+        const quint64 serial = m_wantSerial;
+        renderLocked(lock, f);
+        ++rendered;
+        if (serial != m_wantSerial || m_jobPending)
+            break; // the user moved: serve that first
+        if (!m_current)
+            break;
+        f = m_current;
+        index = 0; // re-walk from the (possibly new) current frame
+    }
+    if (rendered > 0) {
+        const int ahead = readyAheadLocked();
+        QMetaObject::invokeMethod(this, [this, ahead] { emit bufferChanged(ahead); }, Qt::QueuedConnection);
+    }
+    return rendered > 0;
 }
 
 // --- cache helpers (m_mutex held) ------------------------------------------
@@ -207,6 +266,10 @@ int PreviewEngine::aheadLocked() const
 
 void PreviewEngine::insertFrameLocked(const FramePtr &frame)
 {
+    static const bool debug = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
+    if (debug)
+        qDebug("frame run %llu #%d [%llu, %llu) first=%d second=%d", frame->runId, frame->indexInRun, frame->begin,
+               frame->end, frame->first ? int(frame->first->isFirstField) : -1, frame->second ? int(frame->second->isFirstField) : -1);
     Entry &e = m_cache[frame->begin];
     e.frame = frame;
     e.image = QImage();
@@ -425,6 +488,8 @@ void PreviewEngine::workerLoop()
         }
         if (serviceWant(lock))
             continue;
+        if (renderAheadLocked(lock, 1))
+            continue;
         m_cv.wait(lock);
     }
 }
@@ -502,9 +567,12 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
             if (m_stop || m_jobGen != jobGen)
                 break;
             serviceWant(lock);
+            renderAheadLocked(lock, 1);
             // Read-ahead limit: wait while enough is buffered after the current frame.
             while (!m_stop && m_jobGen == jobGen && m_current && m_deliveredSerial == m_wantSerial
                    && aheadLocked() >= m_readAhead) {
+                if (serviceWant(lock) || renderAheadLocked(lock, 1))
+                    continue;
                 m_busy = false;
                 QMetaObject::invokeMethod(this, [this] { emit busyChanged(false); }, Qt::QueuedConnection);
                 m_cv.wait(lock);
@@ -593,7 +661,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
             clock.restart();
             framesSinceClock = 0;
             std::lock_guard<std::mutex> lock(m_mutex);
-            const int ahead = aheadLocked();
+            const int ahead = readyAheadLocked();
             QMetaObject::invokeMethod(this, [this, ahead] { emit bufferChanged(ahead); }, Qt::QueuedConnection);
         }
         if (chunk.eof) {

@@ -86,7 +86,10 @@ private:
     FramePtr findFrameLocked(quint64 sample, bool allowAfter) const;
     FramePtr nextContiguousLocked(const FramePtr &frame) const;
     FramePtr prevContiguousLocked(const FramePtr &frame) const;
-    int aheadLocked() const;
+    int aheadLocked() const;          // decoded contiguous frames after current
+    int readyAheadLocked() const;     // ... of which rendered with the current settings
+    // Render up to maxCount not-yet-rendered frames ahead of the current one.
+    bool renderAheadLocked(std::unique_lock<std::mutex> &lock, int maxCount);
     QImage renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame);
     void insertFrameLocked(const FramePtr &frame);
     void evictLocked();

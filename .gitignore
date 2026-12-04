@@ -12,3 +12,4 @@ target/
 /sample/
 /scratch/
 .DS_Store
+/build-lead/

@@ -11,6 +11,7 @@
 
 #include "app/mainwindow.h"
 #include "engine/previewengine.h"
+#include "engine/playback.h"
 #include "widgets/timeline.h"
 #include "widgets/videoview.h"
 
@@ -50,6 +51,9 @@ void addOptions(QCommandLineParser &p)
         {"scope", "Show scope tab by index.", "n"},
         {"in", "Set the in point (RF sample).", "sample"},
         {"out", "Set the out point (RF sample).", "sample"},
+        {"preview-seconds", "Run 'Preview N seconds' and report timings.", "n"},
+        {"play-mode", "slow | drop | buffer (for --play-seconds)", "mode"},
+        {"play-seconds", "Press Play for N seconds of wall-clock time.", "n"},
         {"wait", "Wait this long (ms) before screenshots.", "ms"},
         {"screenshot", "Save a screenshot of the main window.", "png"},
         {"frame-png", "Save the displayed frame image.", "png"},
@@ -104,7 +108,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
     PreviewEngine *e = w->engine();
     if (!waitUntil([&] { return e->currentFrame() != nullptr; }, 60000))
         return fail(QStringLiteral("no frame after open"));
-    out << "opened: first frame at sample " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n";
+    out << "opened: first frame at sample " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n" << Qt::flush;
 
     if (p.isSet("picture")) {
         const QStringList modes{"frame", "split", "first", "second", "stretched"};
@@ -143,7 +147,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
         if (!waitUntil([&] { return e->waitForFrame(0); }, 60000))
             return fail(QStringLiteral("seek to %1 timed out").arg(target));
         FramePtr f = e->currentFrame();
-        out << "seek " << target << ": frame [" << f->begin << ", " << f->end << ") after " << timer.elapsed() << " ms\n";
+        out << "seek " << target << ": frame [" << f->begin << ", " << f->end << ") after " << timer.elapsed() << " ms\n" << Qt::flush;
         if (p.isSet("selftest") && !(f->begin <= target + quint64(2 * e->videoParams().rfSamplesPerField) && f->end > target - std::min<quint64>(target, 1)))
             return fail(QStringLiteral("seek landed on the wrong frame"));
     }
@@ -157,7 +161,45 @@ int run(MainWindow *w, const QCommandLineParser &p)
             e->stepBack();
         if (!waitUntil([&] { return e->waitForFrame(0) && e->currentFrame()->begin != before; }, 60000))
             return fail(QStringLiteral("step %1 timed out").arg(i));
-        out << "step: frame at " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n";
+        out << "step: frame at " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n" << Qt::flush;
+    }
+    if (p.isSet("preview-seconds") || p.isSet("play-seconds")) {
+        PlaybackController *pc = w->playback();
+        int shown = 0;
+        auto conn = QObject::connect(e, &PreviewEngine::frameChanged, [&shown] { ++shown; });
+        QElapsedTimer t;
+        t.start();
+        qint64 startedAt = -1;
+        auto conn2 = QObject::connect(pc, &PlaybackController::stateChanged, [&](PlaybackController::State st) {
+            if (st == PlaybackController::State::Playing && startedAt < 0)
+                startedAt = t.elapsed();
+        });
+        auto conn3 = QObject::connect(pc, &PlaybackController::bufferingProgress, [&](double left, int b, int need) {
+            static qint64 last = -1000;
+            if (t.elapsed() - last > 1000) {
+                last = t.elapsed();
+                out << "buffering: " << b << "/" << need << " ~" << left << " s\n" << Qt::flush;
+                out.flush();
+            }
+        });
+        if (p.isSet("preview-seconds")) {
+            const double n = p.value("preview-seconds").toDouble();
+            pc->previewSeconds(n);
+            waitUntil([&] { return pc->state() == PlaybackController::State::Stopped; }, int(n * 1000) + 300000);
+        } else {
+            const QString m = p.value("play-mode");
+            pc->setMode(m == QLatin1String("drop") ? PlaybackController::Mode::DropFrames
+                        : m == QLatin1String("buffer") ? PlaybackController::Mode::BufferThenPlay
+                                                       : PlaybackController::Mode::SlowMotion);
+            pc->play();
+            waitUntil([] { return false; }, int(p.value("play-seconds").toDouble() * 1000));
+            pc->stop();
+        }
+        QObject::disconnect(conn);
+        QObject::disconnect(conn2);
+        QObject::disconnect(conn3);
+        out << "playback: started after " << startedAt << " ms, " << shown << " frames shown in "
+            << (t.elapsed() - std::max<qint64>(0, startedAt)) << " ms (decode " << e->framesPerSecond() << " fps)\n";
     }
     if (p.isSet("scope"))
         w->scopeTabs()->setCurrentIndex(p.value("scope").toInt());
@@ -187,7 +229,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
                 ++n;
             }
         const double mean = sum / n, var = sum2 / n - mean * mean;
-        out << "selftest: image " << img.width() << "x" << img.height() << " mean " << mean << " var " << var << "\n";
+        out << "selftest: image " << img.width() << "x" << img.height() << " mean " << mean << " var " << var << "\n" << Qt::flush;
         if (var < 50)
             return fail(QStringLiteral("rendered image looks flat"));
         out << "selftest: OK\n";
