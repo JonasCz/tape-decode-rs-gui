@@ -22,6 +22,7 @@
 #include "app/audiotracksdialog.h"
 #include <QStandardPaths>
 #include <QDir>
+#include <QThread>
 #include "app/project.h"
 #include "export/exportdialog.h"
 #include "audio/audioengine.h"
@@ -50,6 +51,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_playback = new PlaybackController(m_engine, m_audio, this);
     buildUi();
     buildMenus();
+    applyPreviewThreads();
 
     m_seekTimer.setSingleShot(true);
     m_seekTimer.setInterval(40);
@@ -702,6 +704,8 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         updateRenderer(); // only the chroma stage re-runs on cached fields
     else if (key == QLatin1String("preview_cache_frames"))
         m_engine->setReadAheadFrames(m_settings->value(key).toInt());
+    else if (key == QLatin1String("preview_threads"))
+        applyPreviewThreads();
 }
 
 void MainWindow::rebuildSpec()
@@ -723,6 +727,14 @@ void MainWindow::rebuildSpec()
     m_engine->setSpec(spec);
     updateRenderer();
     statusBar()->showMessage(tr("Decoder settings applied: %1").arg(QString::fromUtf8(options)), 5000);
+}
+
+void MainWindow::applyPreviewThreads()
+{
+    int n = m_settings->value(QStringLiteral("preview_threads")).toInt();
+    if (n <= 0)
+        n = std::max(1, QThread::idealThreadCount() - 1);
+    m_engine->setDecodeThreads(n);
 }
 
 void MainWindow::updateRenderer()

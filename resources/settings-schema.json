@@ -29,6 +29,17 @@
   "help": "How many frames the preview decodes ahead of the current frame."
  },
  {
+  "key": "preview_threads",
+  "label": "Decode threads",
+  "group": "preview",
+  "type": "int",
+  "default": 0,
+  "min": 0,
+  "max": 64,
+  "consumer": "preview",
+  "help": "Sessions decoding the preview in parallel (staggered segments ahead of the playhead). 0 = number of CPU cores minus one."
+ },
+ {
   "key": "chroma_decoder",
   "label": "Chroma decoder",
   "group": "chroma_decoder",

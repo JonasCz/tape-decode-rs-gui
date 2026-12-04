@@ -53,7 +53,8 @@ private:
     double m_fps = 25;
     double m_previewSeconds = 0; // 0 = open-ended
     int m_needed = 0;
-    qint64 m_framesShown = 0;
+    qint64 m_framesShown = 0;  // since the clock (re)started
+    qint64 m_previewShown = 0; // in this preview
     qint64 m_startFrameTimeMs = 0;
     bool m_behind = false;
     bool m_audioOn = false;

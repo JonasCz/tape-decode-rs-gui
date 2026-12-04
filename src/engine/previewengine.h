@@ -7,7 +7,10 @@
 #include <QObject>
 
 #include <atomic>
+#include <QElapsedTimer>
+
 #include <condition_variable>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -48,6 +51,11 @@ public:
     QImage currentImage() const;
     quint64 wantedSample() const;
 
+    // Decode threads for the preview: 1 = one serial session; N > 1 adds N-1
+    // helper sessions that decode staggered segments ahead of the playhead
+    // (as the CLI's multithreaded mode, without exact stitching; plan §4.2).
+    void setDecodeThreads(int threads);
+    int decodeThreads() const { return m_threads; }
     int readAheadFrames() const { return m_readAhead; }
     void setReadAheadFrames(int frames);
     // Frames decoded and rendered contiguously after the current one.
@@ -82,6 +90,11 @@ private:
     };
 
     void workerLoop();
+    void helperLoop();
+    void decodeSegment(quint64 segStart, quint64 segEnd, quint64 segGen);
+    void startHelpers();
+    void stopHelpers();
+    bool helperWorkLocked() const;
     void runDecode(quint64 target, quint64 jobGen);
     // Called by the worker (lock held on entry/exit, released while rendering).
     bool serviceWant(std::unique_lock<std::mutex> &lock);
@@ -127,7 +140,19 @@ private:
     FramePtr m_current;
     QImage m_currentImage;
 
+    // Segment helpers
+    int m_threads = 1;
+    std::vector<std::thread> m_helpers;
+    bool m_helpersStop = false;
+    quint64 m_segGen = 0;        // bumped per seek job: older segments are dropped
+    quint64 m_segBoundary = 0;   // the main run stops at frames starting here
+    quint64 m_segNext = 0;       // next segment to hand out
+    quint64 m_segRunId = 1ull << 62;
+    int m_segActive = 0;
+
     std::map<quint64, Entry> m_cache;
+    std::deque<qint64> m_insertTimes; // ms timestamps of recent frame insertions (throughput)
+    QElapsedTimer m_clock;
     RenderSettings m_settings;
     int m_readAhead = 50;
     int m_maxCache = 160;

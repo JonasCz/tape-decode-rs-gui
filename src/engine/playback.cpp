@@ -90,6 +90,7 @@ void PlaybackController::startPlaying()
 {
     m_clock.restart();
     m_framesShown = 0;
+    m_previewShown = 0;
     // Audio plays in every mode while video keeps up; it mutes while behind.
     m_audioOn = m_audio && m_audio->start();
     if (m_audio)
@@ -124,7 +125,7 @@ void PlaybackController::tick()
     const double elapsedMs = m_clock.elapsed();
     const qint64 dueFrames = qint64(elapsedMs / 1000.0 * m_fps);
 
-    if (m_previewSeconds > 0 && m_framesShown >= qint64(m_previewSeconds * m_fps)) {
+    if (m_previewSeconds > 0 && m_previewShown >= qint64(m_previewSeconds * m_fps)) {
         stop();
         return;
     }
@@ -140,6 +141,7 @@ void PlaybackController::tick()
         auto cur = m_engine->currentFrame();
         while (cur && cur->end <= rfNow && m_engine->advanceIfReady())
             cur = m_engine->currentFrame();
+        m_previewShown += dueFrames - m_framesShown;
         m_framesShown = dueFrames;
         const bool behind = cur && rfNow > cur->end + quint64(m_engine->videoParams().rfSampleRate);
         if (behind != m_behind) {
@@ -157,6 +159,7 @@ void PlaybackController::tick()
         return; // not yet time for the next frame
     if (m_engine->advanceIfReady()) {
         ++m_framesShown;
+        ++m_previewShown;
         if (m_behind && m_engine->framesBufferedAhead() >= 3) {
             // Caught up: resume in sync from here.
             m_behind = false;

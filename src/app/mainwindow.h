@@ -81,6 +81,7 @@ private:
     void updateScopes();
     void rebuildSpec();
     void updateRenderer();
+    void applyPreviewThreads();
     void savePreset();
     void loadPreset();
     void scheduleAutoSave();

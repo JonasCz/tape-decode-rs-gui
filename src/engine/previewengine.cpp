@@ -12,6 +12,10 @@ namespace {
 constexpr double kWarmupFields = 3.0;
 // Fields' worth of RF without output before reporting "no valid fields".
 constexpr double kNoSignalFields = 8.0;
+// Fields the main run decodes after a seek before segment helpers take over,
+// and the length of one helper segment.
+constexpr double kMainFields = 12.0;
+constexpr double kSegmentFields = 40.0;
 } // namespace
 
 PreviewEngine::PreviewEngine(QObject *parent) : QObject(parent)
@@ -25,8 +29,42 @@ PreviewEngine::~PreviewEngine()
     stopWorker();
 }
 
+void PreviewEngine::stopHelpers()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_helpersStop = true;
+        ++m_segGen;
+    }
+    m_cv.notify_all();
+    for (auto &t : m_helpers)
+        if (t.joinable())
+            t.join();
+    m_helpers.clear();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_helpersStop = false;
+}
+
+void PreviewEngine::startHelpers()
+{
+    for (int i = 1; i < m_threads; ++i)
+        m_helpers.emplace_back([this] { helperLoop(); });
+}
+
+void PreviewEngine::setDecodeThreads(int threads)
+{
+    threads = std::clamp(threads, 1, 64);
+    if (threads == m_threads)
+        return;
+    stopHelpers();
+    m_threads = threads;
+    if (m_source && m_spec)
+        startHelpers();
+}
+
 void PreviewEngine::stopWorker()
 {
+    stopHelpers();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stop = true;
@@ -42,6 +80,7 @@ void PreviewEngine::stopWorker()
 void PreviewEngine::startWorker()
 {
     m_thread = std::thread([this] { workerLoop(); });
+    startHelpers();
 }
 
 void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
@@ -279,6 +318,17 @@ void PreviewEngine::insertFrameLocked(const FramePtr &frame)
     if (debug)
         qDebug("frame run %llu #%d [%llu, %llu) first=%d second=%d", frame->runId, frame->indexInRun, frame->begin,
                frame->end, frame->first ? int(frame->first->isFirstField) : -1, frame->second ? int(frame->second->isFirstField) : -1);
+    // Throughput over the last 3 s, all decoders together (main run + helpers).
+    if (!m_clock.isValid())
+        m_clock.start();
+    const qint64 now = m_clock.elapsed();
+    m_insertTimes.push_back(now);
+    while (!m_insertTimes.empty() && m_insertTimes.front() < now - 3000)
+        m_insertTimes.pop_front();
+    if (m_insertTimes.size() >= 4) {
+        const double span = std::max<qint64>(500, now - m_insertTimes.front());
+        m_fps = (m_insertTimes.size() - 1) * 1000.0 / span;
+    }
     Entry &e = m_cache[frame->begin];
     e.frame = frame;
     e.image = QImage();
@@ -347,6 +397,7 @@ void PreviewEngine::deliverLocked(const FramePtr &frame, const QImage &image)
     m_current = frame;
     m_currentImage = image;
     m_deliveredSerial = m_wantSerial;
+    m_cv.notify_all(); // helpers decode relative to the current frame
     QMetaObject::invokeMethod(
         this, [this, frame, image] { emit frameChanged(frame, image); }, Qt::QueuedConnection);
 }
@@ -356,6 +407,10 @@ void PreviewEngine::startJobLocked(quint64 target)
     ++m_jobGen;
     m_jobTarget = target;
     m_jobPending = true;
+    ++m_segGen;
+    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+    m_segBoundary = target + quint64(kMainFields * spf);
+    m_segNext = m_segBoundary;
     if (m_cancel)
         m_cancel->trigger();
 }
@@ -538,6 +593,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
     std::shared_ptr<Frame> openFrame; // complete fields, waiting for `end`
     int frameIndex = 0;
     bool firstFrameSeen = false;
+    bool reachedBoundary = false;
     quint64 lastProgress = start;  // RF position of the last field (for no-signal)
     bool reportedNoSignal = false;
     quint64 noSignalFrom = 0;
@@ -554,6 +610,10 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
         FramePtr done = openFrame;
         openFrame.reset();
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_threads > 1 && m_jobGen == jobGen && done->begin >= m_segBoundary) {
+            reachedBoundary = true; // segment helpers decode from here on
+            return;
+        }
         insertFrameLocked(done);
         if (!firstFrameSeen) {
             firstFrameSeen = true;
@@ -664,15 +724,14 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
             } // a second field at the very start of a run is dropped
         }
         if (framesSinceClock > 0 && clock.elapsed() > 250) {
-            const double fps = framesSinceClock * 1000.0 / clock.elapsed();
-            const double old = m_fps.load();
-            m_fps = old > 0 ? old * 0.7 + fps * 0.3 : fps;
             clock.restart();
             framesSinceClock = 0;
             std::lock_guard<std::mutex> lock(m_mutex);
             const int ahead = readyAheadLocked();
             QMetaObject::invokeMethod(this, [this, ahead] { emit bufferChanged(ahead); }, Qt::QueuedConnection);
         }
+        if (reachedBoundary)
+            break;
         if (chunk.eof) {
             eof = true;
             if (pendingFirst) {
@@ -710,4 +769,146 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
     }
     m_busy = false;
     QMetaObject::invokeMethod(this, [this] { emit busyChanged(false); }, Qt::QueuedConnection);
+}
+
+// --- segment helpers ----------------------------------------------------------
+
+bool PreviewEngine::helperWorkLocked() const
+{
+    if (m_stop || m_helpersStop || m_paused || !m_source || !m_spec || !m_current)
+        return false;
+    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+    const quint64 len = m_source->lengthSamples();
+    if (len && m_segNext >= len)
+        return false;
+    // Keep segments within the read-ahead window after the current frame.
+    const quint64 horizon = m_current->end + quint64(double(m_readAhead) * 2.0 * spf);
+    return m_segNext < horizon && aheadLocked() < m_readAhead;
+}
+
+void PreviewEngine::helperLoop()
+{
+    std::unique_lock<std::mutex> lock(m_mutex);
+    for (;;) {
+        m_cv.wait(lock, [this] { return m_helpersStop || m_stop || helperWorkLocked(); });
+        if (m_helpersStop || m_stop)
+            return;
+        const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+        const quint64 segStart = m_segNext;
+        const quint64 segEnd = segStart + quint64(kSegmentFields * spf);
+        m_segNext = segEnd;
+        const quint64 gen = m_segGen;
+        ++m_segActive;
+        lock.unlock();
+        decodeSegment(segStart, segEnd, gen);
+        lock.lock();
+        --m_segActive;
+        m_cv.notify_all();
+    }
+}
+
+void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segGen)
+{
+    td::SourcePtr source;
+    td::SpecPtr spec;
+    quint64 runId;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        source = m_source;
+        spec = m_spec;
+        runId = ++m_segRunId;
+    }
+    if (!source || !spec)
+        return;
+    const double spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
+    const quint64 start = segStart > quint64(kWarmupFields * spf) ? segStart - quint64(kWarmupFields * spf) : 0;
+    QString error;
+    std::unique_ptr<td::Session> session = td::Session::open(source, spec, start, &error);
+    if (!session)
+        return;
+    td::Cancel cancel;
+    FieldPtr pendingFirst;
+    std::shared_ptr<Frame> openFrame;
+    int index = 0;
+    bool done = false;
+    auto finalize = [&](quint64 end) {
+        if (!openFrame)
+            return;
+        openFrame->end = std::max(end, openFrame->begin + 1);
+        openFrame->runId = runId;
+        openFrame->indexInRun = index++;
+        FramePtr f = openFrame;
+        openFrame.reset();
+        if (f->begin < segStart)
+            return; // warm-up
+        if (f->begin >= segEnd) {
+            done = true; // belongs to the next segment
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (segGen == m_segGen)
+                insertFrameLocked(f);
+        }
+        m_cv.notify_all(); // the worker renders it, waiting players re-check
+    };
+    auto makeFrame = [](const FieldPtr &a, const FieldPtr &b) {
+        auto f = std::make_shared<Frame>();
+        f->first = a;
+        f->second = b;
+        f->begin = a->fileLoc;
+        return f;
+    };
+    bool seenFirst = false;
+    while (!done) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (segGen != m_segGen || m_stop || m_helpersStop)
+                return;
+        }
+        td::DecodeChunk chunk = session->next(4, quint64(kNoSignalFields * spf), &cancel);
+        if (chunk.error)
+            return;
+        for (const FieldPtr &field : chunk.fields) {
+            FieldSummary s;
+            s.fileLoc = field->fileLoc;
+            s.isFirstField = field->isFirstField;
+            s.syncConf = field->syncConf;
+            s.decodeFaults = field->decodeFaults;
+            s.dropoutCount = field->dropouts.size();
+            s.bPsnr = float(field->bPsnr);
+            m_index.addField(s);
+            if (pendingFirst) {
+                if (!field->isFirstField) {
+                    finalize(pendingFirst->fileLoc);
+                    openFrame = makeFrame(pendingFirst, field);
+                    pendingFirst.reset();
+                    continue;
+                }
+                finalize(pendingFirst->fileLoc);
+                openFrame = makeFrame(pendingFirst, nullptr);
+                pendingFirst.reset();
+            }
+            if (field->isFirstField) {
+                finalize(field->fileLoc);
+                pendingFirst = field;
+                seenFirst = true;
+            } else if (seenFirst) {
+                finalize(field->fileLoc);
+                openFrame = makeFrame(field, nullptr);
+            }
+        }
+        if (chunk.eof) {
+            if (pendingFirst) {
+                finalize(pendingFirst->fileLoc);
+                openFrame = makeFrame(pendingFirst, nullptr);
+            }
+            if (openFrame)
+                finalize((openFrame->second ? openFrame->second->fileLoc : openFrame->first->fileLoc) + quint64(spf));
+            break;
+        }
+        if (chunk.fields.isEmpty() && chunk.position >= segEnd)
+            break; // no signal through the rest of the segment
+    }
+    m_cv.notify_all();
 }

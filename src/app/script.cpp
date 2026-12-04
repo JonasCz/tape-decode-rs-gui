@@ -108,6 +108,8 @@ int run(MainWindow *w, const QCommandLineParser &p)
         req.optionsJson = p.value("options").toUtf8();
     req.sidecar = p.value("sidecar");
 
+    if (p.isSet("set"))
+        w->settings()->setValues(QJsonDocument::fromJson(p.value("set").toUtf8()).object());
     QElapsedTimer timer;
     timer.start();
     QString error;
@@ -209,8 +211,6 @@ int run(MainWindow *w, const QCommandLineParser &p)
         out << "playback: started after " << startedAt << " ms, " << shown << " frames shown in "
             << (t.elapsed() - std::max<qint64>(0, startedAt)) << " ms (decode " << e->framesPerSecond() << " fps)\n";
     }
-    if (p.isSet("set"))
-        w->settings()->setValues(QJsonDocument::fromJson(p.value("set").toUtf8()).object());
     if (p.isSet("export")) {
         ExportDialog::Context ctx;
         ctx.source = e->source();
