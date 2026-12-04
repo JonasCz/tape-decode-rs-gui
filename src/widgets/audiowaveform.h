@@ -13,6 +13,8 @@ public:
     explicit AudioWaveform(AudioEngine *audio, QWidget *parent = nullptr);
     void setPosition(quint64 rfSample, quint64 frameBegin, quint64 frameEnd);
     void setWindowSeconds(double s) { m_window = s; update(); }
+    // Whether a capture is open (the empty text and click differ without one).
+    void setHasVideo(bool on) { m_hasVideo = on; update(); }
     void setInOut(bool hasIn, quint64 in, bool hasOut, quint64 out);
     QSize sizeHint() const override { return {600, 80}; }
 
@@ -30,6 +32,7 @@ private:
     quint64 m_pos = 0, m_frameBegin = 0, m_frameEnd = 0;
     bool m_hasIn = false, m_hasOut = false;
     quint64 m_in = 0, m_out = 0;
+    bool m_hasVideo = false;
     double m_window = 4.0; // seconds shown
     QVector<float> m_frameLevels;
     // Repaints while an on-demand source (HiFi) is still decoding the window:

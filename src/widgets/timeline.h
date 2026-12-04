@@ -6,6 +6,7 @@
 #include <QWidget>
 
 class FieldIndex;
+class QAction;
 
 class Timeline : public QWidget
 {
@@ -30,6 +31,11 @@ public:
     void setInPoint(quint64 sample);
     void setOutPoint(quint64 sample);
     void clearInOut();
+    void clearIn();
+    void clearOut();
+    void zoomToInOut();
+    // Appended to the right-click menu (nullptr = separator), e.g. go to in/out, export.
+    void setExtraContextActions(const QList<QAction *> &actions) { m_extraActions = actions; }
 
     QVector<quint64> markers() const { return m_markers; }
     void setMarkers(const QVector<quint64> &markers);
@@ -89,4 +95,5 @@ private:
     Drag m_drag = Drag::None;
     int m_panStartX = 0;
     quint64 m_panStartBegin = 0;
+    QList<QAction *> m_extraActions;
 };

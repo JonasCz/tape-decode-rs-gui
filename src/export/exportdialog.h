@@ -1,7 +1,10 @@
-// Export window (plan §4.8, §6 M6/M7): output file, range summary, audio
-// tracks, ffmpeg command preview, a batch queue, progress and cancel. All
-// export options themselves live in the settings panel (groups "Export" and
-// "Audio"), so presets and project files carry them.
+// Export window, "Queue export…" (plan §4.8, §6 M6/M7): output file, range
+// summary, the key export options, audio tracks, an in-window export queue,
+// progress and cancel; the ffmpeg command and log under "Details". The options
+// shown here are bound live to the SettingsModel keys (export_profile,
+// export_hwaccel, audio_profile, export_luma_only, export_chapters), so presets
+// and project files carry them; the rest are in the settings panel ("More
+// export settings…"). The one-shot "Export…" is quickexport::run().
 #pragma once
 
 #include <QDialog>
@@ -18,12 +21,15 @@
 #include "export/exportplan.h"
 
 class SettingsModel;
+class QCheckBox;
+class QComboBox;
 class QLineEdit;
 class QLabel;
 class QProgressBar;
 class QPlainTextEdit;
 class QPushButton;
 class QTableWidget;
+class QToolButton;
 class QTreeWidget;
 class ExportJob;
 
@@ -39,12 +45,16 @@ public:
     void setContext(const Context &ctx);
     bool isRunning() const { return m_running; }
     QString outputPath() const;
-    void setOutputPath(const QString &path);
+    // confirmed: the user already agreed to overwrite this exact path (e.g. in
+    // a save-file chooser), so the export does not ask again.
+    void setOutputPath(const QString &path, bool confirmed = false);
 
 signals:
     void runningChanged(bool running);
     // "Add to job queue": the main window turns it into a .tdjobs entry.
     void enqueueRequested(ExportRange range, QString outputPath);
+    // "More export settings…": reveal the Export group of the settings panel.
+    void moreSettingsRequested();
 
 protected:
     void closeEvent(QCloseEvent *e) override;
@@ -55,6 +65,7 @@ private:
         ExportRange range;
         QString output;
         QString state; // queued / running / done / failed / cancelled
+        bool confirmed = false; // overwrite already confirmed for `output`
     };
     void refresh();
     void browse();
@@ -64,14 +75,26 @@ private:
     void cancel();
     void finished(const ExportResult &r);
     void updateQueueTable();
+    void setRunning(bool running);
+    void bindSettings(SettingsModel *settings);
+    void syncOptions();
+    bool outputConfirmed(const QString &path) const;
     QVector<bool> trackEnabled() const;
 
     Context m_ctx;
     QLineEdit *m_output;
     QLabel *m_rangeLabel;
-    QLabel *m_profileLabel;
+    QComboBox *m_profile;
+    QComboBox *m_hwaccel;
+    QComboBox *m_audioProfile;
+    QCheckBox *m_lumaOnly;
+    QCheckBox *m_chapters;
     QTreeWidget *m_tracks;
+    QLabel *m_noTracks;
+    QToolButton *m_detailsToggle;
+    QWidget *m_details;
     QPlainTextEdit *m_command;
+    QLabel *m_queueLabel;
     QTableWidget *m_queueTable;
     QProgressBar *m_progress;
     QLabel *m_status;
@@ -79,6 +102,10 @@ private:
     QPushButton *m_start;
     QPushButton *m_cancel;
     QPushButton *m_queueAdd;
+    QPushButton *m_addToQueue;
+    SettingsModel *m_boundSettings = nullptr;
+    QVector<QMetaObject::Connection> m_settingsConnections;
+    QString m_confirmedPath; // absolute path the user agreed to overwrite
     QVector<QueueItem> m_queue;
     int m_current = -1;
     bool m_running = false;

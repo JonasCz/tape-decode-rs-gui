@@ -42,7 +42,8 @@ void AudioWaveform::setInOut(bool hasIn, quint64 in, bool hasOut, quint64 out)
 void AudioWaveform::mousePressEvent(QMouseEvent *e)
 {
     if (m_audio->monitorTrack() < 0) {
-        emit addTrackRequested(e->globalPosition().toPoint());
+        if (m_hasVideo)
+            emit addTrackRequested(e->globalPosition().toPoint());
         return;
     }
     const double rf = rfRate();
@@ -65,8 +66,12 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     if (track < 0) {
         p.setPen(Qt::gray);
         p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
-                   tr("No audio track — click to add a sidecar audio file or a HiFi RF capture, or drop one here"));
-        setCursor(Qt::PointingHandCursor);
+                   m_hasVideo ? tr("No audio track — click to add a sidecar audio file or a HiFi RF capture, or drop one here")
+                              : tr("Audio tracks appear here once an RF capture is open"));
+        if (m_hasVideo)
+            setCursor(Qt::PointingHandCursor);
+        else
+            unsetCursor();
         return;
     }
     unsetCursor();

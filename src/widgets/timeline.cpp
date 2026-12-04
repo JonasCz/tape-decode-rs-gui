@@ -122,6 +122,32 @@ void Timeline::clearInOut()
     emit inOutChanged();
 }
 
+void Timeline::clearIn()
+{
+    m_hasIn = false;
+    update();
+    emit inOutChanged();
+}
+
+void Timeline::clearOut()
+{
+    m_hasOut = false;
+    update();
+    emit inOutChanged();
+}
+
+void Timeline::zoomToInOut()
+{
+    if (!m_hasIn && !m_hasOut)
+        return zoomToFit();
+    const quint64 b = m_hasIn ? m_in : 0, e = m_hasOut ? m_out : m_length;
+    const quint64 margin = (e - b) / 20;
+    m_viewBegin = b > margin ? b - margin : 0;
+    m_viewEnd = e + margin;
+    clampView();
+    update();
+}
+
 void Timeline::setMarkers(const QVector<quint64> &markers)
 {
     m_markers = markers;
@@ -198,12 +224,18 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
         emit seekRequested(at);
     });
     menu.addSeparator();
-    menu.addAction(tr("Set in point here"), this, [this, at] { emit setInRequested(at); });
-    menu.addAction(tr("Set out point here"), this, [this, at] { emit setOutRequested(at); });
-    QAction *clear = menu.addAction(tr("Clear in/out"), this, &Timeline::clearInOut);
+    // The keys of the matching commands for the current frame, for reference.
+    auto key = [](QAction *a, const QKeySequence &k) {
+        a->setShortcut(k);
+        a->setShortcutVisibleInContextMenu(true);
+        return a;
+    };
+    key(menu.addAction(tr("Set in point here"), this, [this, at] { emit setInRequested(at); }), Qt::Key_I);
+    key(menu.addAction(tr("Set out point here"), this, [this, at] { emit setOutRequested(at); }), Qt::Key_O);
+    QAction *clear = key(menu.addAction(tr("Clear in/out"), this, &Timeline::clearInOut), Qt::ALT | Qt::Key_X);
     clear->setEnabled(m_hasIn || m_hasOut);
     menu.addSeparator();
-    menu.addAction(tr("Add marker here"), this, [this, at] { emit addMarkerRequested(at); });
+    key(menu.addAction(tr("Add marker here"), this, [this, at] { emit addMarkerRequested(at); }), Qt::Key_M);
     // A marker within a few pixels of the click.
     const quint64 near = quint64(std::max(1.0, 6.0 * double(m_viewEnd - m_viewBegin) / std::max(1, width())));
     int hit = -1;
@@ -225,7 +257,18 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
     });
     removeAll->setEnabled(!m_markers.isEmpty());
     menu.addSeparator();
-    menu.addAction(tr("Zoom to fit"), this, &Timeline::zoomToFit);
+    key(menu.addAction(tr("Zoom to fit"), this, &Timeline::zoomToFit), Qt::SHIFT | Qt::Key_Z);
+    QAction *zoomIo = key(menu.addAction(tr("Zoom to in/out"), this, &Timeline::zoomToInOut), Qt::SHIFT | Qt::ALT | Qt::Key_Z);
+    zoomIo->setEnabled(m_hasIn || m_hasOut);
+    if (!m_extraActions.isEmpty()) {
+        menu.addSeparator();
+        for (QAction *a : std::as_const(m_extraActions)) {
+            if (a)
+                menu.addAction(a);
+            else
+                menu.addSeparator();
+        }
+    }
     menu.exec(event->globalPos());
 }
 

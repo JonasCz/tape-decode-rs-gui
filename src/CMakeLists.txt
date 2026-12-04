@@ -22,6 +22,7 @@ qt_add_library(tdgui-app STATIC
     export/exportdialog.cpp export/exportdialog.h
     export/exportjob.cpp export/exportjob.h
     export/exportplan.cpp export/exportplan.h
+    export/quickexport.cpp export/quickexport.h
     export/ffmpegargs.cpp export/ffmpegargs.h
     export/ffmpegsink.cpp export/ffmpegsink.h
     engine/playback.cpp engine/playback.h

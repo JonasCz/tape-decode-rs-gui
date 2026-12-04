@@ -1,6 +1,7 @@
 [
   {
     "key": "input_format",
+    "label": "Sample format",
     "cli_flag": "--input-format",
     "type": "enum",
     "default": "u8",
@@ -13,7 +14,7 @@
       "flac"
     ],
     "nullable": false,
-    "help": "Input format.",
+    "help": "Sample format of the RF capture file.",
     "group": "input",
     "consumer": "source",
     "choice_help": {
@@ -27,6 +28,7 @@
   },
   {
     "key": "frequency",
+    "label": "Sample rate",
     "cli_flag": "--frequency",
     "type": "float",
     "default": null,
@@ -34,12 +36,13 @@
     "max": 1000.0,
     "nullable": true,
     "unit": "MHz",
-    "help": "Input RF sample rate in MHz; Hz, kHz, MHz, M, and k suffixes are accepted. (Here: a number in MHz; null = 40.)",
+    "help": "Sample rate of the RF capture; auto = 40 MHz. (The CLI also accepts Hz, kHz and MHz suffixes.)",
     "group": "input",
     "consumer": "source"
   },
   {
     "key": "chroma_trap",
+    "label": "Chroma trap",
     "cli_flag": "--chroma-trap",
     "type": "bool",
     "default": false,
@@ -50,6 +53,7 @@
   },
   {
     "key": "sharpness",
+    "label": "Sharpness",
     "cli_flag": "--sharpness",
     "type": "int",
     "default": 0,
@@ -62,18 +66,20 @@
   },
   {
     "key": "notch",
+    "label": "RF notch",
     "cli_flag": "--notch",
     "type": "float",
     "default": null,
     "min": 0.0,
     "nullable": true,
     "unit": "MHz",
-    "help": "Apply an RF notch filter at the given frequency in MHz.",
+    "help": "Apply an RF notch filter at this frequency; off unless set.",
     "group": "rf_demod",
     "consumer": "decoder"
   },
   {
     "key": "notch_q",
+    "label": "Notch Q",
     "cli_flag": "--notch-q",
     "type": "float",
     "default": 10.0,
@@ -84,16 +90,18 @@
   },
   {
     "key": "high_boost",
+    "label": "RF high boost",
     "cli_flag": "--high-boost",
     "type": "float",
     "default": null,
     "nullable": true,
-    "help": "Override the profile's RF high-boost multiplier.",
+    "help": "RF high-boost multiplier; auto = the tape profile's value.",
     "group": "rf_demod",
     "consumer": "decoder"
   },
   {
     "key": "disable_diff_demod",
+    "label": "No differential demod",
     "cli_flag": "--disable-diff-demod",
     "type": "bool",
     "default": false,
@@ -104,18 +112,20 @@
   },
   {
     "key": "fm_audio_notch",
+    "label": "FM audio notch Q",
     "cli_flag": "--fm-audio-notch",
     "type": "float",
     "default": null,
     "min": 0.0,
     "nullable": true,
-    "help": "Notch the FM audio carriers out of the RF with this Q factor; by default the profile's setting, 0 for no notch.",
+    "help": "Notch the FM audio carriers out of the RF with this Q factor; 0 = no notch, auto = the tape profile's setting.",
     "group": "rf_demod",
     "consumer": "decoder",
     "profile_default": true
   },
   {
     "key": "nldeemp",
+    "label": "Non-linear de-emphasis",
     "cli_flag": "--nldeemp",
     "type": "bool",
     "default": false,
@@ -126,6 +136,7 @@
   },
   {
     "key": "subdeemp",
+    "label": "Sub de-emphasis",
     "cli_flag": "--subdeemp",
     "type": "bool",
     "default": false,
@@ -136,6 +147,7 @@
   },
   {
     "key": "ntscj",
+    "label": "NTSC-J black level",
     "cli_flag": "--ntscj",
     "type": "bool",
     "default": false,
@@ -146,6 +158,7 @@
   },
   {
     "key": "level_adjust",
+    "label": "Level margin",
     "cli_flag": "--level-adjust",
     "type": "float",
     "default": 0.1,
@@ -156,6 +169,7 @@
   },
   {
     "key": "ire0_adjust",
+    "label": "0 IRE level from",
     "cli_flag": "--ire0-adjust",
     "type": "enum",
     "default": null,
@@ -165,7 +179,7 @@
     ],
     "multiple": true,
     "nullable": true,
-    "help": "Adjust the video levels from each field's sync and blanking: backporch, hsync, or both separated by a comma.",
+    "help": "Adjust the video levels from each field's sync and blanking: back porch, hsync, or both.",
     "group": "sync_tbc",
     "consumer": "decoder",
     "choice_help": {
@@ -175,6 +189,7 @@
   },
   {
     "key": "disable_burst_hsync",
+    "label": "No burst hsync fix",
     "cli_flag": "--disable-burst-hsync",
     "type": "bool",
     "default": false,
@@ -186,6 +201,7 @@
   },
   {
     "key": "disable_right_hsync",
+    "label": "No right-edge hsync fix",
     "cli_flag": "--disable-right-hsync",
     "type": "bool",
     "default": false,
@@ -196,17 +212,19 @@
   },
   {
     "key": "fallback_vsync",
+    "label": "Fallback vsync",
     "cli_flag": "--fallback-vsync",
     "type": "bool",
     "default": null,
     "nullable": true,
-    "help": "Override fallback vsync recovery; omitting the value enables it. (null = the profile's setting.)",
+    "help": "Fallback vsync recovery; auto = the tape profile's setting.",
     "group": "sync_tbc",
     "consumer": "decoder",
     "profile_default": true
   },
   {
     "key": "relaxed_line0",
+    "label": "Relaxed line 0 checks",
     "cli_flag": "--relaxed-line0",
     "type": "bool",
     "default": false,
@@ -217,6 +235,7 @@
   },
   {
     "key": "field_order_confidence",
+    "label": "Field order confidence",
     "cli_flag": "--field-order-confidence",
     "type": "int",
     "default": 100,
@@ -230,6 +249,7 @@
   },
   {
     "key": "field_order_action",
+    "label": "Field order repair",
     "cli_flag": "--field-order-action",
     "type": "enum",
     "default": null,
@@ -240,13 +260,14 @@
       "none"
     ],
     "nullable": true,
-    "help": "Action to take when consecutive fields have the same detected order. (null = the profile's setting.)",
+    "help": "Action to take when consecutive fields have the same detected order; auto = the tape profile's setting.",
     "group": "sync_tbc",
     "consumer": "decoder",
     "profile_default": true
   },
   {
     "key": "use_saved_levels",
+    "label": "Reuse saved levels",
     "cli_flag": "--use-saved-levels",
     "type": "bool",
     "default": false,
@@ -257,6 +278,7 @@
   },
   {
     "key": "skip_hsync_refine",
+    "label": "Skip hsync refinement",
     "cli_flag": "--skip-hsync-refine",
     "type": "bool",
     "default": false,
@@ -267,18 +289,20 @@
   },
   {
     "key": "wow_level_adjust_smoothing",
+    "label": "Wow level smoothing",
     "cli_flag": "--wow-level-adjust-smoothing",
     "type": "float",
     "default": null,
     "min": 0.0,
     "nullable": true,
     "unit": "lines",
-    "help": "Smoothing window, in lines, for the wow level adjustment, by default half the frame's lines; 0 disables the smoothing.",
+    "help": "Smoothing window for the wow level adjustment; 0 disables the smoothing, auto = half the frame's lines.",
     "group": "sync_tbc",
     "consumer": "decoder"
   },
   {
     "key": "wow_interpolation_method",
+    "label": "Wow interpolation",
     "cli_flag": "--wow-interpolation-method",
     "type": "enum",
     "default": "linear",
@@ -294,29 +318,32 @@
   },
   {
     "key": "y_comb",
+    "label": "Luma comb clamp",
     "cli_flag": "--y-comb",
     "type": "float",
     "default": 0.0,
     "min": 0.0,
     "nullable": false,
     "unit": "IRE",
-    "help": "Luma Y comb filter clamp in IRE; 0 leaves the comb off.",
+    "help": "Luma Y comb filter clamp; 0 leaves the comb off.",
     "group": "chroma_decode",
     "consumer": "decoder"
   },
   {
     "key": "cafc",
+    "label": "Chroma AFC",
     "cli_flag": "--cafc",
     "type": "bool",
     "default": null,
     "nullable": true,
-    "help": "Override chroma automatic frequency control; omitting the value enables it. (null = the profile's setting.)",
+    "help": "Chroma automatic frequency control; auto = the tape profile's setting.",
     "group": "chroma_decode",
     "consumer": "decoder",
     "profile_default": true
   },
   {
     "key": "track_phase",
+    "label": "Chroma track phase",
     "cli_flag": "--track-phase",
     "type": "int",
     "default": null,
@@ -329,6 +356,7 @@
   },
   {
     "key": "detect_chroma_track_phase",
+    "label": "Detect track phase",
     "cli_flag": "--detect-chroma-track-phase",
     "type": "bool",
     "default": false,
@@ -339,6 +367,7 @@
   },
   {
     "key": "enable_color_killer",
+    "label": "Colour killer",
     "cli_flag": "--enable-color-killer",
     "type": "bool",
     "default": false,
@@ -349,6 +378,7 @@
   },
   {
     "key": "disable_phase_correction",
+    "label": "No chroma phase fix",
     "cli_flag": "--disable-phase-correction",
     "type": "bool",
     "default": false,
@@ -359,29 +389,32 @@
   },
   {
     "key": "secam_servo_passes",
+    "label": "SECAM carrier servo",
     "cli_flag": "--secam-servo-passes",
     "type": "int",
     "default": 1,
     "min": 0,
     "max": 2,
     "nullable": false,
-    "help": "SECAM carrier servo mode (ME-SECAM only): 0 never measures the rest carrier pair to fine-tune the chroma up-conversion, 1 measures and adapts during the decode, 2 runs a short calibration decode first and applies its converged LO trim from the first field.",
+    "help": "SECAM carrier servo (ME-SECAM only): 0 = never fine-tune the chroma up-conversion from the rest carrier pair, 1 = measure and adapt during the decode, 2 = run a short calibration decode first and apply its LO trim from the first field.",
     "group": "chroma_decode",
     "consumer": "decoder"
   },
   {
     "key": "secam_lo_trim",
+    "label": "SECAM LO trim",
     "cli_flag": "--secam-lo-trim",
     "type": "float",
     "default": null,
     "nullable": true,
     "unit": "Hz",
-    "help": "Seed the SECAM chroma conversion LO trim in Hz (e.g. a converged servo value from a previous run) so it applies from the first field; with --secam-servo-passes 0 it is a fixed trim (ME-SECAM only).",
+    "help": "Seed the SECAM chroma LO trim (e.g. a converged servo value from a previous run) so it applies from the first field; with SECAM carrier servo 0 it is a fixed trim. ME-SECAM only.",
     "group": "chroma_decode",
     "consumer": "decoder"
   },
   {
     "key": "cti_mix",
+    "label": "Chroma CTI mix",
     "cli_flag": "--cti-mix",
     "type": "float",
     "default": 1.0,
@@ -393,6 +426,7 @@
   },
   {
     "key": "cti_width",
+    "label": "Chroma CTI width",
     "cli_flag": "--cti-width",
     "type": "int",
     "default": 2,
@@ -404,6 +438,7 @@
   },
   {
     "key": "no_comb",
+    "label": "No chroma comb",
     "cli_flag": "--no-comb",
     "type": "bool",
     "default": false,
@@ -414,6 +449,7 @@
   },
   {
     "key": "no_dod",
+    "label": "No dropout detection",
     "cli_flag": "--no-dod",
     "type": "bool",
     "default": false,
@@ -424,6 +460,7 @@
   },
   {
     "key": "dod_threshold_p",
+    "label": "Dropout threshold (rel.)",
     "cli_flag": "--dod-threshold-p",
     "type": "float",
     "default": 0.18,
@@ -435,6 +472,7 @@
   },
   {
     "key": "dod_threshold_a",
+    "label": "Dropout threshold (abs.)",
     "cli_flag": "--dod-threshold-a",
     "type": "float",
     "default": null,
@@ -447,6 +485,7 @@
   },
   {
     "key": "dod_hysteresis",
+    "label": "Dropout hysteresis",
     "cli_flag": "--dod-hysteresis",
     "type": "float",
     "default": 1.25,
@@ -457,11 +496,12 @@
   },
   {
     "key": "skip_chroma",
+    "label": "Luma only (skip chroma)",
     "cli_flag": null,
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Decode luma only: no chroma output (the CLI does this when --chroma-out is absent). Ignored for profiles without colour-under chroma.",
+    "help": "Decode luma only, no chroma output (the CLI does this when --chroma-out is absent). Ignored for profiles without colour-under chroma.",
     "group": "output",
     "consumer": "decoder"
   }

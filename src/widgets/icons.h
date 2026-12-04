@@ -6,6 +6,10 @@
 #include <QIcon>
 
 namespace icons {
+QIcon stepBack();     // ◀| one frame back
+QIcon stepForward();  // |▶ one frame forward
+QIcon goToStart();    // |◀◀
+QIcon goToEnd();      // ▶▶|
 QIcon inPoint();
 QIcon outPoint();
 QIcon clearInOut();

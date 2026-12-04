@@ -49,7 +49,11 @@
 #include "widgets/icons.h"
 #include "export/ffmpegargs.h"
 #include "export/exportplan.h"
+#include "export/quickexport.h"
 #include <QInputDialog>
+#include <QDialogButtonBox>
+#include <QTextBrowser>
+#include <functional>
 #include "app/profiles.h"
 #include <QCompleter>
 #include <QDragEnterEvent>
@@ -107,6 +111,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     setAcceptDrops(true);
     connect(m_view, &VideoView::emptyClicked, this, &MainWindow::openDialog);
+    updateSourceState();
     connect(m_timeline, &Timeline::markersChanged, this, &MainWindow::updateExportChoices);
 
     QSettings s;
@@ -286,165 +291,167 @@ void MainWindow::buildUi()
 
 void MainWindow::buildMenus()
 {
+    // Actions with a shortcut in their tooltip; `needsSource`: disabled until a capture is open.
+    auto act = [this](const QIcon &icon, const QString &text, const QList<QKeySequence> &keys, const QString &tipText,
+                      bool needsSource, auto slot) {
+        auto *a = new QAction(icon, text, this);
+        a->setShortcuts(keys);
+        const QString k = keys.isEmpty() ? QString() : keys.first().toString(QKeySequence::NativeText);
+        a->setToolTip(k.isEmpty() ? tipText : QStringLiteral("%1 (%2)").arg(tipText, k));
+        connect(a, &QAction::triggered, this, slot);
+        addAction(a); // shortcuts work even when the action is in no visible menu or toolbar
+        if (needsSource)
+            m_sourceActions << a;
+        return a;
+    };
+    auto *style = QApplication::style();
+    const QIcon none;
+
+    // --- File ---
     QMenu *file = menuBar()->addMenu(tr("&File"));
-    QAction *open = file->addAction(tr("&Open RF capture…"), this, &MainWindow::openDialog);
-    open->setShortcut(QKeySequence::Open);
-    file->addAction(tr("Open &project…"), this, [this] {
+    file->addAction(act(none, tr("&Open RF capture…"), {QKeySequence::Open}, tr("Open an RF capture"), false, [this] { openDialog(); }));
+    file->addAction(act(none, tr("Open &project…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_O}, tr("Open a project"), false, [this] {
         QSettings st;
         const QString dir = m_projectPath.isEmpty() ? st.value(QStringLiteral("project/dir"), st.value(QStringLiteral("open/dir"))).toString()
                                                     : QFileInfo(m_projectPath).absolutePath();
         const QString f = QFileDialog::getOpenFileName(this, tr("Open project"), dir, tr("Tape Decode projects (*.tdproj)"));
-        if (!f.isEmpty())
-            st.setValue(QStringLiteral("project/dir"), QFileInfo(f).absolutePath());
+        if (f.isEmpty())
+            return;
+        st.setValue(QStringLiteral("project/dir"), QFileInfo(f).absolutePath());
         QString err;
-        if (!f.isEmpty() && !openProject(f, &err))
+        if (!openProject(f, &err))
             QMessageBox::critical(this, tr("Open project"), err);
-    });
-    QAction *saveAs = file->addAction(tr("Save project &as…"), this, [this] {
+    }));
+    m_recentMenu = file->addMenu(tr("Open &recent"));
+    connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentMenu);
+    file->addSeparator();
+    file->addAction(act(none, tr("&Save project"), {QKeySequence::Save}, tr("Save the project (it is also saved automatically)"), true,
+                        [this] {
+                            QString err;
+                            if (m_projectPath.isEmpty())
+                                return;
+                            if (saveProject(m_projectPath, &err))
+                                statusBar()->showMessage(tr("Saved %1").arg(m_projectPath), 4000);
+                            else
+                                QMessageBox::critical(this, tr("Save project"), err);
+                        }));
+    file->addAction(act(none, tr("Save project &as…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_S}, tr("Save the project under a new name"), true, [this] {
         const QString f = QFileDialog::getSaveFileName(this, tr("Save project"), m_projectPath, tr("Tape Decode projects (*.tdproj)"));
         QString err;
-        if (!f.isEmpty()) {
-            if (saveProject(f, &err))
-                m_projectPath = f;
-            else
-                QMessageBox::critical(this, tr("Save project"), err);
+        if (f.isEmpty())
+            return;
+        if (saveProject(f, &err)) {
+            m_projectPath = f;
+            addRecent(f);
+        } else {
+            QMessageBox::critical(this, tr("Save project"), err);
         }
-    });
-    saveAs->setShortcut(QKeySequence::SaveAs);
+    }));
+    file->addAction(act(none, tr("&Close capture"), {QKeySequence::Close}, tr("Close the RF capture (the project is saved)"), true,
+                        [this] { closeCapture(); }));
     file->addSeparator();
-    QAction *exportAct = file->addAction(tr("&Export…"), this, [this] { showExport(true); });
-    exportAct->setShortcut(Qt::CTRL | Qt::Key_E);
-    QAction *jobsAct = file->addAction(tr("&Jobs…"), this, [this] { showJobs(); });
-    jobsAct->setShortcut(Qt::CTRL | Qt::Key_J);
+    QAction *exportAct = act(none, tr("&Export…"), {Qt::CTRL | Qt::Key_E},
+                             tr("Export the in/out range (or everything) with the current settings"), true, [this] { runExport(); });
+    QAction *queueExportAct = act(none, tr("&Queue export…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_E},
+                                  tr("The export window: options, ffmpeg command, several exports, the job queue"), true,
+                                  [this] { showExport(false); });
+    file->addActions({exportAct, queueExportAct});
+    file->addAction(act(none, tr("&Jobs…"), {Qt::CTRL | Qt::Key_J}, tr("The job queue"), false, [this] { showJobs(); }));
     file->addSeparator();
-    file->addAction(tr("Add &audio track…"), this, &MainWindow::addAudioTrackDialog);
-    file->addAction(tr("Add &HiFi RF track…"), this, &MainWindow::addHiFiTrackDialog);
-    file->addAction(tr("Audio &tracks…"), this, [this] {
+    file->addAction(act(none, tr("Add &audio track…"), {}, tr("Add a same-clock sidecar audio file"), true, [this] { addAudioTrackDialog(); }));
+    file->addAction(act(none, tr("Add &HiFi RF track…"), {}, tr("Add a same-clock HiFi RF capture, decoded on the fly"), true,
+                        [this] { addHiFiTrackDialog(); }));
+    file->addAction(act(none, tr("Audio &tracks…"), {}, tr("Audio tracks: offsets, titles, the monitored track"), true, [this] {
         AudioTracksDialog d(m_audio, this);
         d.exec();
         if (m_audio->monitorTrack() >= 0)
             m_offsetMs->setValue(m_audio->tracks()[m_audio->monitorTrack()].offsetSeconds * 1000);
         m_wave->update();
-    });
+    }));
     file->addSeparator();
     QAction *quit = file->addAction(tr("&Quit"), qApp, &QApplication::closeAllWindows);
     quit->setShortcut(QKeySequence::Quit);
 
-    auto *style = QApplication::style();
-    auto addT = [this](QAction *a) { m_transport->addAction(a); return a; };
-    QAction *home = new QAction(style->standardIcon(QStyle::SP_MediaSkipBackward), tr("Go to start"), this);
-    home->setShortcut(Qt::Key_Home);
-    connect(home, &QAction::triggered, this, [this] { seekTo(m_timeline->hasIn() ? m_timeline->inPoint() : 0); });
-    QAction *back = new QAction(style->standardIcon(QStyle::SP_MediaSeekBackward), tr("Previous frame"), this);
-    back->setShortcut(Qt::Key_Left);
-    connect(back, &QAction::triggered, m_engine, &PreviewEngine::stepBack);
-    QAction *fwd = new QAction(style->standardIcon(QStyle::SP_MediaSeekForward), tr("Next frame"), this);
-    fwd->setShortcut(Qt::Key_Right);
-    connect(fwd, &QAction::triggered, m_engine, &PreviewEngine::stepForward);
-    QAction *back1s = new QAction(tr("Back 1 s"), this);
-    back1s->setShortcut(Qt::SHIFT | Qt::Key_Left);
-    connect(back1s, &QAction::triggered, this, [this] {
-        const quint64 s = quint64(m_open.rfHz);
-        const quint64 p = m_timeline->playhead();
-        seekTo(p > s ? p - s : 0);
-    });
-    QAction *fwd1s = new QAction(tr("Forward 1 s"), this);
-    fwd1s->setShortcut(Qt::SHIFT | Qt::Key_Right);
-    connect(fwd1s, &QAction::triggered, this, [this] { seekTo(m_timeline->playhead() + quint64(m_open.rfHz)); });
-    QAction *end = new QAction(style->standardIcon(QStyle::SP_MediaSkipForward), tr("Go to end"), this);
-    end->setShortcut(Qt::Key_End);
-    connect(end, &QAction::triggered, this, [this] {
-        seekTo(m_timeline->hasOut() ? m_timeline->outPoint() : (m_timeline->length() ? m_timeline->length() - 1 : 0));
-    });
-    m_playAction = new QAction(style->standardIcon(QStyle::SP_MediaPlay), tr("Play / stop"), this);
-    m_playAction->setShortcut(Qt::Key_Space);
-    connect(m_playAction, &QAction::triggered, this, [this] {
+    // --- Playback and navigation (keys as in DaVinci Resolve / VirtualDub where they exist) ---
+    auto here = [this] { return m_frame ? m_frame->begin : m_timeline->playhead(); };
+    m_playAction = act(style->standardIcon(QStyle::SP_MediaPlay), tr("Play / stop"), {Qt::Key_Space}, tr("Play or stop"), true, [this] {
         m_playback->setMode(PlaybackController::Mode(m_modeCombo->currentIndex()));
         m_playback->toggle();
     });
-    QAction *preview = new QAction(tr("Preview"), this);
-    preview->setToolTip(tr("Buffer adaptively, then play the given number of seconds in real time with audio"));
-    preview->setShortcut(Qt::Key_P);
-    connect(preview, &QAction::triggered, this, [this] {
-        if (m_playback->state() != PlaybackController::State::Stopped)
-            m_playback->stop();
-        m_playback->setMode(PlaybackController::Mode::SlowMotion);
-        m_playback->previewSeconds(m_previewSecs->value());
+    QAction *play = act(none, tr("Play"), {Qt::Key_L}, tr("Play"), true, [this] {
+        if (m_playback->state() == PlaybackController::State::Stopped) {
+            m_playback->setMode(PlaybackController::Mode(m_modeCombo->currentIndex()));
+            m_playback->play();
+        }
     });
-    addT(home);
-    addT(back);
-    addT(m_playAction);
-    addT(fwd);
-    addT(end);
-    addAction(back1s);
-    addAction(fwd1s);
+    QAction *stop = act(none, tr("Stop"), {Qt::Key_K}, tr("Stop"), true, [this] { m_playback->stop(); });
+    QAction *preview = act(none, tr("Preview"), {Qt::Key_P},
+                           tr("Buffer, then play the given number of seconds in real time with audio"), true, [this] {
+                               if (m_playback->state() != PlaybackController::State::Stopped)
+                                   m_playback->stop();
+                               m_playback->setMode(PlaybackController::Mode::SlowMotion);
+                               m_playback->previewSeconds(m_previewSecs->value());
+                           });
+    QAction *home = act(icons::goToStart(), tr("Go to start"), {Qt::Key_Home, Qt::CTRL | Qt::Key_Left}, tr("Go to the start of the capture"),
+                        true, [this] { seekTo(0); });
+    QAction *end = act(icons::goToEnd(), tr("Go to end"), {Qt::Key_End, Qt::CTRL | Qt::Key_Right}, tr("Go to the end of the capture"), true,
+                       [this] { seekTo(m_timeline->length() ? m_timeline->length() - 1 : 0); });
+    QAction *back = act(icons::stepBack(), tr("Previous frame"), {Qt::Key_Left}, tr("Previous frame"), true, [this] { m_engine->stepBack(); });
+    QAction *fwd = act(icons::stepForward(), tr("Next frame"), {Qt::Key_Right}, tr("Next frame"), true, [this] { m_engine->stepForward(); });
+    QAction *back50 = act(none, tr("Back 50 frames"), {Qt::ALT | Qt::Key_Left}, tr("Back 50 frames (approximately)"), true,
+                          [this] { seekFrames(-50); });
+    QAction *fwd50 = act(none, tr("Forward 50 frames"), {Qt::ALT | Qt::Key_Right}, tr("Forward 50 frames (approximately)"), true,
+                         [this] { seekFrames(50); });
+    QAction *back1s = act(none, tr("Back 1 second"), {Qt::SHIFT | Qt::Key_Left}, tr("Back 1 second"), true, [this, here] {
+        const quint64 s = quint64(m_open.rfHz), p = here();
+        seekTo(p > s ? p - s : 0);
+    });
+    QAction *fwd1s = act(none, tr("Forward 1 second"), {Qt::SHIFT | Qt::Key_Right}, tr("Forward 1 second"), true,
+                         [this, here] { seekTo(std::min(here() + quint64(m_open.rfHz), m_timeline->length() ? m_timeline->length() - 1 : 0)); });
+    QAction *goIn = act(none, tr("Go to in point"), {Qt::Key_BracketLeft, Qt::SHIFT | Qt::Key_I}, tr("Go to the in point (or the start)"), true,
+                        [this] { seekTo(m_timeline->hasIn() ? m_timeline->inPoint() : 0); });
+    QAction *goOut = act(none, tr("Go to out point"), {Qt::Key_BracketRight, Qt::SHIFT | Qt::Key_O}, tr("Go to the out point (or the end)"),
+                         true, [this] {
+                             const quint64 last = m_timeline->length() ? m_timeline->length() - 1 : 0;
+                             // The out point is the end of the last frame: show that frame.
+                             const double spf = m_engine->videoParams().rfSamplesPerField;
+                             seekTo(m_timeline->hasOut() ? (m_timeline->outPoint() > quint64(spf) ? m_timeline->outPoint() - quint64(spf) : 0) : last);
+                         });
+    QAction *goTo = act(none, tr("Go to time or frame…"), {Qt::CTRL | Qt::Key_G}, tr("Go to a time (h:mm:ss.ms, seconds) or a frame (#123)"),
+                        true, [this] { goToTimeDialog(); });
+
+    // --- Marks ---
+    QAction *setIn = act(icons::inPoint(), tr("Set in point"), {Qt::Key_I}, tr("Set the in point at the current frame"), true,
+                         [this, here] { m_timeline->setInPoint(here()); });
+    QAction *setOut = act(icons::outPoint(), tr("Set out point"), {Qt::Key_O}, tr("Set the out point at the end of the current frame"), true,
+                          [this] { m_timeline->setOutPoint(m_frame ? m_frame->end : m_timeline->playhead()); });
+    QAction *clearIn = act(none, tr("Clear in point"), {Qt::ALT | Qt::Key_I}, tr("Clear the in point"), true, [this] { m_timeline->clearIn(); });
+    QAction *clearOut = act(none, tr("Clear out point"), {Qt::ALT | Qt::Key_O}, tr("Clear the out point"), true, [this] { m_timeline->clearOut(); });
+    QAction *clearIo = act(icons::clearInOut(), tr("Clear in and out"), {Qt::ALT | Qt::Key_X}, tr("Clear the in and out points"), true,
+                           [this] { m_timeline->clearInOut(); });
+    QAction *marker = act(icons::addMarker(), tr("Add marker"), {Qt::Key_M}, tr("Add a marker at the current frame (exported as a chapter)"),
+                          true, [this, here] { m_timeline->addMarker(here()); });
+    QAction *removeMarker = act(icons::removeMarker(), tr("Remove nearest marker"), {Qt::SHIFT | Qt::Key_M},
+                                tr("Remove the marker nearest to the playhead"), true, [this, here] { m_timeline->removeMarkerNear(here()); });
+    QAction *prevMarker = act(icons::previousMarker(), tr("Previous marker"), {Qt::SHIFT | Qt::Key_Up}, tr("Go to the previous marker"), true,
+                              [this, here] {
+                                  quint64 m;
+                                  if (m_timeline->previousMarker(here(), &m))
+                                      seekTo(m);
+                              });
+    QAction *nextMarker = act(icons::nextMarker(), tr("Next marker"), {Qt::SHIFT | Qt::Key_Down}, tr("Go to the next marker"), true,
+                              [this, here] {
+                                  quint64 m;
+                                  if (m_timeline->nextMarker(here(), &m))
+                                      seekTo(m);
+                              });
+
+    // Transport toolbar: buttons | slow-playback mode | preview | A/V offset | ... timecode, frame info.
+    for (QAction *a : {home, back, m_playAction, fwd, end})
+        m_transport->addAction(a);
     m_transport->addSeparator();
-    auto tip = [](QAction *a, const QString &text) {
-        a->setToolTip(QStringLiteral("%1 (%2)").arg(text, a->shortcut().toString(QKeySequence::NativeText)));
-    };
-    QAction *setIn = new QAction(icons::inPoint(), tr("Set in"), this);
-    setIn->setShortcut(Qt::Key_I);
-    tip(setIn, tr("Set the in point at the current frame"));
-    connect(setIn, &QAction::triggered, this, [this] {
-        m_timeline->setInPoint(m_frame ? m_frame->begin : m_timeline->playhead());
-    });
-    QAction *setOut = new QAction(icons::outPoint(), tr("Set out"), this);
-    setOut->setShortcut(Qt::Key_O);
-    tip(setOut, tr("Set the out point at the end of the current frame"));
-    connect(setOut, &QAction::triggered, this, [this] {
-        m_timeline->setOutPoint(m_frame ? m_frame->end : m_timeline->playhead());
-    });
-    QAction *clearIo = new QAction(icons::clearInOut(), tr("Clear in/out"), this);
-    clearIo->setShortcut(Qt::ALT | Qt::Key_X);
-    tip(clearIo, tr("Clear the in and out points"));
-    connect(clearIo, &QAction::triggered, m_timeline, &Timeline::clearInOut);
-    QAction *removeMarker = new QAction(icons::removeMarker(), tr("Remove nearest marker"), this);
-    removeMarker->setShortcut(Qt::SHIFT | Qt::Key_M);
-    tip(removeMarker, tr("Remove the marker nearest to the playhead"));
-    connect(removeMarker, &QAction::triggered, this, [this] { m_timeline->removeMarkerNear(m_timeline->playhead()); });
-    addAction(removeMarker);
-    QAction *marker = new QAction(icons::addMarker(), tr("Add marker"), this);
-    marker->setShortcut(Qt::Key_M);
-    tip(marker, tr("Add a marker at the current frame (exported as a chapter)"));
-    connect(marker, &QAction::triggered, this, [this] { m_timeline->addMarker(m_frame ? m_frame->begin : m_timeline->playhead()); });
-    QAction *prevMarker = new QAction(icons::previousMarker(), tr("Previous marker"), this);
-    prevMarker->setShortcut(Qt::CTRL | Qt::Key_Left);
-    tip(prevMarker, tr("Go to the previous marker"));
-    connect(prevMarker, &QAction::triggered, this, [this] {
-        quint64 m;
-        if (m_timeline->previousMarker(m_frame ? m_frame->begin : m_timeline->playhead(), &m))
-            seekTo(m);
-    });
-    QAction *nextMarker = new QAction(icons::nextMarker(), tr("Next marker"), this);
-    nextMarker->setShortcut(Qt::CTRL | Qt::Key_Right);
-    tip(nextMarker, tr("Go to the next marker"));
-    connect(nextMarker, &QAction::triggered, this, [this] {
-        quint64 m;
-        if (m_timeline->nextMarker(m_frame ? m_frame->begin : m_timeline->playhead(), &m))
-            seekTo(m);
-    });
-    addT(setIn);
-    addT(setOut);
-    addT(marker);
-    addAction(clearIo);
-    addAction(prevMarker);
-    addAction(nextMarker);
-    m_timelineBar->addAction(setIn);
-    m_timelineBar->addAction(setOut);
-    m_timelineBar->addAction(clearIo);
-    m_timelineBar->addSeparator();
-    m_timelineBar->addAction(prevMarker);
-    m_timelineBar->addAction(marker);
-    m_timelineBar->addAction(removeMarker);
-    m_timelineBar->addAction(nextMarker);
-    m_timelineBar->addSeparator();
-    auto *tlHint = new QLabel(tr("Right-click the timeline for more · wheel: zoom · shift+wheel / middle drag: pan"));
-    tlHint->setStyleSheet(QStringLiteral("color: gray"));
-    m_timelineBar->addWidget(tlHint);
-    connect(m_timeline, &Timeline::setInRequested, m_timeline, &Timeline::setInPoint);
-    connect(m_timeline, &Timeline::setOutRequested, m_timeline, &Timeline::setOutPoint);
-    connect(m_timeline, &Timeline::addMarkerRequested, m_timeline, &Timeline::addMarker);
-    m_transport->addSeparator();
+    auto *slowLabel = new QLabel(tr(" When slow: "));
+    m_transport->addWidget(slowLabel);
     m_modeCombo = new QComboBox;
     m_modeCombo->addItems({tr("Slow motion"), tr("Drop frames"), tr("Buffer then play")});
     m_modeCombo->setToolTip(tr("What Play does when decoding is slower than real time"));
@@ -452,20 +459,19 @@ void MainWindow::buildMenus()
     connect(m_modeCombo, &QComboBox::currentIndexChanged, this,
             [](int i) { QSettings().setValue(QStringLiteral("playback/mode"), i); });
     m_transport->addWidget(m_modeCombo);
+    m_transport->addSeparator();
     m_transport->addAction(preview);
     m_previewSecs = new QDoubleSpinBox;
     m_previewSecs->setRange(1, 30);
+    m_previewSecs->setDecimals(0);
     m_previewSecs->setValue(QSettings().value(QStringLiteral("playback/previewSeconds"), 5.0).toDouble());
     m_previewSecs->setSuffix(tr(" s"));
-    m_previewSecs->setToolTip(tr("Seconds played by Preview"));
+    m_previewSecs->setToolTip(tr("Seconds played by Preview (P)"));
     connect(m_previewSecs, &QDoubleSpinBox::valueChanged, this,
             [](double v) { QSettings().setValue(QStringLiteral("playback/previewSeconds"), v); });
     m_transport->addWidget(m_previewSecs);
-    m_playState = new QLabel;
-    m_playState->setMinimumWidth(170);
-    m_transport->addWidget(m_playState);
     m_transport->addSeparator();
-    m_transport->addWidget(new QLabel(tr("A/V offset ")));
+    m_transport->addWidget(new QLabel(tr(" A/V offset: ")));
     m_offsetMs = new QDoubleSpinBox;
     m_offsetMs->setRange(-2000, 2000);
     m_offsetMs->setDecimals(1);
@@ -478,22 +484,47 @@ void MainWindow::buildMenus()
         if (t >= 0)
             m_audio->setOffset(t, ms / 1000.0);
     });
-    m_transport->addSeparator();
+    m_sourceWidgets << m_modeCombo << m_previewSecs << m_offsetMs;
+    auto *spacer = new QWidget;
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_transport->addWidget(spacer);
+    QFont tc = m_timeLabel->font();
+    tc.setPointSizeF(tc.pointSizeF() * 1.3);
+    tc.setBold(true);
+    m_timeLabel->setFont(tc);
     m_transport->addWidget(m_timeLabel);
-    m_transport->addSeparator();
+    m_transport->addWidget(new QLabel(QStringLiteral("  ")));
     m_transport->addWidget(m_frameLabel);
+    m_transport->addWidget(new QLabel(QStringLiteral(" ")));
+    m_playState = new QLabel;
+    statusBar()->insertPermanentWidget(0, m_playState);
 
-    QMenu *settingsMenu = menuBar()->addMenu(tr("&Settings"));
-    settingsMenu->addAction(tr("Save as &user profile…"), this, &MainWindow::saveUserProfile);
-    settingsMenu->addSeparator();
-    settingsMenu->addAction(tr("&Save preset…"), this, &MainWindow::savePreset);
-    settingsMenu->addAction(tr("&Load preset…"), this, &MainWindow::loadPreset);
-    settingsMenu->addAction(tr("&Reset to profile defaults"), m_settings, &SettingsModel::resetAll);
+    // Under the timeline: in/out and marker buttons.
+    for (QAction *a : {setIn, setOut, clearIo})
+        m_timelineBar->addAction(a);
+    m_timelineBar->addSeparator();
+    for (QAction *a : {prevMarker, marker, removeMarker, nextMarker})
+        m_timelineBar->addAction(a);
+    m_timelineBar->addSeparator();
+    m_timelineHint = new QLabel(tr("Right-click the timeline for more · wheel: zoom · shift+wheel or middle drag: pan"));
+    m_timelineHint->setStyleSheet(QStringLiteral("color: gray"));
+    m_timelineBar->addWidget(m_timelineHint);
+    m_timeline->setExtraContextActions({goIn, goOut, nullptr, exportAct, queueExportAct});
+    connect(m_timeline, &Timeline::setInRequested, m_timeline, &Timeline::setInPoint);
+    connect(m_timeline, &Timeline::setOutRequested, m_timeline, &Timeline::setOutPoint);
+    connect(m_timeline, &Timeline::addMarkerRequested, m_timeline, &Timeline::addMarker);
 
     QMenu *playback = menuBar()->addMenu(tr("&Playback"));
-    playback->addActions({m_playAction, preview});
+    playback->addActions({m_playAction, play, stop, preview});
     playback->addSeparator();
-    playback->addActions({home, back, fwd, end, back1s, fwd1s});
+    playback->addActions({back, fwd, back50, fwd50, back1s, fwd1s});
+    playback->addSeparator();
+    playback->addActions({home, end, goIn, goOut, prevMarker, nextMarker, goTo});
+
+    QMenu *mark = menuBar()->addMenu(tr("&Mark"));
+    mark->addActions({setIn, setOut, clearIn, clearOut, clearIo});
+    mark->addSeparator();
+    mark->addActions({marker, removeMarker, prevMarker, nextMarker});
 
     connect(m_playback, &PlaybackController::stateChanged, this, [this](PlaybackController::State st) {
         m_playAction->setIcon(QApplication::style()->standardIcon(st == PlaybackController::State::Stopped ? QStyle::SP_MediaPlay : QStyle::SP_MediaStop));
@@ -515,10 +546,13 @@ void MainWindow::buildMenus()
         m_playText = behind ? tr("behind — audio muted") : tr("playing");
         updatePlayRate();
     });
-    playback->addSeparator();
-    playback->addActions({setIn, setOut, clearIo});
-    playback->addSeparator();
-    playback->addActions({marker, removeMarker, prevMarker, nextMarker});
+
+    QMenu *settingsMenu = menuBar()->addMenu(tr("&Settings"));
+    settingsMenu->addAction(tr("Save as &user profile…"), this, &MainWindow::saveUserProfile);
+    settingsMenu->addAction(tr("&Reset all to profile defaults"), m_settings, &SettingsModel::resetAll);
+    settingsMenu->addSeparator();
+    settingsMenu->addAction(tr("&Export settings to file…"), this, &MainWindow::savePreset);
+    settingsMenu->addAction(tr("&Import settings from file…"), this, &MainWindow::loadPreset);
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
     // View options are remembered (QSettings "view/<key>").
@@ -569,11 +603,22 @@ void MainWindow::buildMenus()
     toggle(QStringLiteral("guides"), tr("Active-area guides"), false, [this](bool on) { m_view->setShowGuides(on); });
     toggle(QStringLiteral("qualityGraph"), tr("Quality graph on timeline"), false, [this](bool on) { m_timeline->setShowQuality(on); });
     view->addSeparator();
-    QAction *fit = view->addAction(tr("Zoom to fit"), this, [this] { m_view->setZoom(0); });
-    fit->setShortcut(Qt::CTRL | Qt::Key_0);
-    view->addAction(tr("Zoom 1:1"), this, [this] { m_view->setZoom(1); });
-    view->addAction(tr("Timeline: zoom to fit"), this, [this] { m_timeline->zoomToFit(); });
-    m_indexAction = view->addAction(tr("Index whole capture in background"));
+    view->addAction(act(none, tr("Picture: zoom to fit"), {Qt::CTRL | Qt::Key_0}, tr("Fit the picture to the window"), false,
+                        [this] { m_view->setZoom(0); }));
+    view->addAction(act(none, tr("Picture: zoom 1:1"), {Qt::CTRL | Qt::Key_1}, tr("One picture pixel per screen pixel"), false,
+                        [this] { m_view->setZoom(1); }));
+    view->addSeparator();
+    view->addAction(act(none, tr("Timeline: zoom in"), {Qt::CTRL | Qt::Key_Equal, Qt::CTRL | Qt::Key_Plus}, tr("Zoom the timeline in"), true,
+                        [this] { m_timeline->zoomBy(0.5, m_timeline->playhead()); }));
+    view->addAction(act(none, tr("Timeline: zoom out"), {Qt::CTRL | Qt::Key_Minus}, tr("Zoom the timeline out"), true,
+                        [this] { m_timeline->zoomBy(2.0, m_timeline->playhead()); }));
+    view->addAction(act(none, tr("Timeline: zoom to fit"), {Qt::SHIFT | Qt::Key_Z}, tr("Show the whole capture on the timeline"), true,
+                        [this] { m_timeline->zoomToFit(); }));
+    view->addAction(act(none, tr("Timeline: zoom to in/out"), {Qt::SHIFT | Qt::ALT | Qt::Key_Z}, tr("Show the in/out range on the timeline"),
+                        true, [this] { m_timeline->zoomToInOut(); }));
+    view->addSeparator();
+    m_indexAction = view->addAction(tr("Index whole capture"));
+    m_sourceActions << m_indexAction;
     m_indexAction->setCheckable(true);
     m_indexAction->setToolTip(tr("Decode the whole file at low priority to fill the coverage strip and quality graph (costs a full decode)"));
     connect(m_indexAction, &QAction::toggled, this, [this](bool on) {
@@ -583,11 +628,11 @@ void MainWindow::buildMenus()
             m_indexer->stop();
     });
     connect(m_indexer, &BackgroundIndexer::progress, this, [this](double f) {
-        m_indexAction->setText(tr("Index whole capture in background (%1 %)").arg(f * 100, 0, 'f', 1));
+        m_indexAction->setText(tr("Index whole capture (%1 %)").arg(f * 100, 0, 'f', 1));
     });
     connect(m_indexer, &BackgroundIndexer::finished, this, [this](bool completed) {
         if (completed) {
-            m_indexAction->setText(tr("Index whole capture in background (done)"));
+            m_indexAction->setText(tr("Index whole capture (done)"));
             statusBar()->showMessage(tr("Background indexing finished"), 5000);
         }
         QSignalBlocker b(m_indexAction);
@@ -600,6 +645,9 @@ void MainWindow::buildMenus()
     view->addAction(m_timelineDock->toggleViewAction());
 
     QMenu *help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(act(none, tr("&Keyboard shortcuts"), {QKeySequence::HelpContents, Qt::CTRL | Qt::Key_Slash}, tr("List the keyboard shortcuts"),
+                        false, [this] { showShortcuts(); }));
+    help->addSeparator();
     help->addAction(tr("&About Tape Decode GUI"), this, [this] {
         QMessageBox::about(this, tr("About Tape Decode GUI"),
             tr("<h3>Tape Decode GUI %1</h3>"
@@ -620,7 +668,7 @@ void MainWindow::openDialog()
     const QString dir = m_open.path.isEmpty() ? s.value(QStringLiteral("open/dir"), QDir::homePath()).toString()
                                               : QFileInfo(m_open.path).absolutePath();
     const QString f = QFileDialog::getOpenFileName(this, tr("Open RF capture"), dir,
-        tr("RF captures and projects (*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin *.lds *.ldf *.tdproj);;All files (*)"));
+        tr("RF captures (*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin *.lds *.ldf);;Projects (*.tdproj);;All files (*)"));
     if (f.isEmpty())
         return;
     s.setValue(QStringLiteral("open/dir"), QFileInfo(f).absolutePath());
@@ -785,6 +833,188 @@ void MainWindow::addHiFiTrackDialog()
         QMessageBox::warning(this, tr("Add HiFi RF track"), err);
 }
 
+void MainWindow::addRecent(const QString &path)
+{
+    QSettings s;
+    QStringList list = s.value(QStringLiteral("recent/files")).toStringList();
+    const QString abs = QFileInfo(path).absoluteFilePath();
+    list.removeAll(abs);
+    list.prepend(abs);
+    while (list.size() > 12)
+        list.removeLast();
+    s.setValue(QStringLiteral("recent/files"), list);
+}
+
+void MainWindow::fillRecentMenu()
+{
+    m_recentMenu->clear();
+    const QStringList list = QSettings().value(QStringLiteral("recent/files")).toStringList();
+    int n = 0;
+    for (const QString &f : list) {
+        if (!QFileInfo::exists(f))
+            continue;
+        const QString text = QStringLiteral("&%1  %2").arg(++n % 10).arg(QFileInfo(f).fileName());
+        QAction *a = m_recentMenu->addAction(text, this, [this, f] {
+            // A capture with an auto-saved project reopens as it was; otherwise the open options.
+            const QString project = f.endsWith(QLatin1String(".tdproj"), Qt::CaseInsensitive) ? f : Project::autoSavePath(f);
+            if (QFileInfo::exists(project)) {
+                QString err;
+                if (!openProject(project, &err))
+                    QMessageBox::critical(this, tr("Open recent"), err);
+            } else {
+                openDialogFor(f);
+            }
+        });
+        a->setToolTip(f);
+        a->setStatusTip(f);
+    }
+    if (n == 0)
+        m_recentMenu->addAction(tr("(none)"))->setEnabled(false);
+    m_recentMenu->addSeparator();
+    m_recentMenu->addAction(tr("Clear list"), this, [] { QSettings().remove(QStringLiteral("recent/files")); });
+}
+
+void MainWindow::closeCapture()
+{
+    if (!m_engine->source())
+        return;
+    if (!m_projectPath.isEmpty())
+        saveProject(m_projectPath);
+    m_playback->stop();
+    m_indexer->stop();
+    m_engine->setInput(nullptr, nullptr);
+    m_audio->clearTracks();
+    m_frame.reset();
+    m_view->clearFrame();
+    m_view->setMessage(QString());
+    m_timeline->setLength(0, m_open.rfHz);
+    m_timeline->setFrameSpan(0, 0);
+    m_projectPath.clear();
+    const QString profile = m_open.profile;
+    m_open = OpenRequest();
+    m_open.profile = profile;
+    m_infoLabel->clear();
+    m_bufferLabel->clear();
+    setWindowTitle(QStringLiteral("Tape Decode GUI"));
+    updateTimeLabel();
+    m_wave->update();
+    updateSourceState();
+}
+
+void MainWindow::updateSourceState()
+{
+    const bool open = m_engine->source() != nullptr;
+    for (QAction *a : std::as_const(m_sourceActions))
+        a->setEnabled(open);
+    for (QWidget *w : std::as_const(m_sourceWidgets))
+        w->setEnabled(open);
+    m_timelineHint->setVisible(open);
+    m_wave->setHasVideo(open);
+}
+
+void MainWindow::seekFrames(int frames)
+{
+    const double spf = m_engine->videoParams().rfSamplesPerField;
+    if (spf <= 0)
+        return;
+    const double here = double(m_frame ? m_frame->begin : m_timeline->playhead());
+    const double last = m_timeline->length() ? double(m_timeline->length() - 1) : 0;
+    seekTo(quint64(std::clamp(here + frames * 2 * spf, 0.0, last)));
+}
+
+void MainWindow::goToTimeDialog()
+{
+    const double spf = m_engine->videoParams().rfSamplesPerField;
+    bool ok = false;
+    const QString text = QInputDialog::getText(this, tr("Go to"),
+        tr("Time (h:mm:ss.ms, m:ss or seconds) or frame number (#1234):"), QLineEdit::Normal,
+        Timeline::formatTime(m_frame ? m_frame->begin : m_timeline->playhead(), m_open.rfHz), &ok).trimmed();
+    if (!ok || text.isEmpty())
+        return;
+    double target = -1;
+    if (text.startsWith(QLatin1Char('#')) || text.startsWith(QLatin1Char('f'), Qt::CaseInsensitive)) {
+        bool n = false;
+        const double frame = text.mid(1).trimmed().toDouble(&n);
+        if (n && spf > 0)
+            target = frame * 2 * spf;
+    } else {
+        double secs = 0;
+        bool good = true;
+        for (const QString &part : text.split(QLatin1Char(':'))) {
+            bool n = false;
+            const double v = part.toDouble(&n);
+            good &= n;
+            secs = secs * 60 + v;
+        }
+        if (good)
+            target = secs * m_open.rfHz;
+    }
+    if (target < 0) {
+        QMessageBox::warning(this, tr("Go to"), tr("Cannot read “%1” as a time or frame number.").arg(text));
+        return;
+    }
+    const double last = m_timeline->length() ? double(m_timeline->length() - 1) : 0;
+    seekTo(quint64(std::min(target, last)));
+}
+
+void MainWindow::showShortcuts()
+{
+    // Every menu action with a shortcut, by menu: what the menus show, in one place.
+    QString html = QStringLiteral("<table cellspacing='0' cellpadding='3'>");
+    std::function<void(QMenu *, const QString &)> walk = [&](QMenu *menu, const QString &title) {
+        QString rows;
+        for (QAction *a : menu->actions()) {
+            if (a->menu()) {
+                walk(a->menu(), title + QStringLiteral(" ▸ ") + a->text().remove(QLatin1Char('&')));
+                continue;
+            }
+            const QList<QKeySequence> keys = a->shortcuts();
+            if (keys.isEmpty())
+                continue;
+            QStringList k;
+            for (const QKeySequence &ks : keys)
+                k << ks.toString(QKeySequence::NativeText).toHtmlEscaped();
+            rows += QStringLiteral("<tr><td>%1</td><td><b>%2</b></td></tr>")
+                        .arg(a->text().remove(QLatin1Char('&')).remove(QStringLiteral("…")).toHtmlEscaped(), k.join(QStringLiteral(", ")));
+        }
+        if (!rows.isEmpty())
+            html += QStringLiteral("<tr><td colspan='2'><br><b>%1</b></td></tr>").arg(title.toHtmlEscaped()) + rows;
+    };
+    for (QAction *a : menuBar()->actions())
+        if (a->menu())
+            walk(a->menu(), a->text().remove(QLatin1Char('&')));
+    html += QStringLiteral("<tr><td colspan='2'><br><b>%1</b></td></tr>").arg(tr("Timeline"));
+    html += tr("<tr><td>Zoom</td><td><b>Wheel</b></td></tr><tr><td>Pan</td><td><b>Shift+wheel, middle drag, Shift+drag</b></td></tr>"
+               "<tr><td>More (in/out, markers here)</td><td><b>Right-click</b></td></tr>");
+    html += QStringLiteral("</table>");
+    QDialog d(this);
+    d.setWindowTitle(tr("Keyboard shortcuts"));
+    auto *l = new QVBoxLayout(&d);
+    auto *text = new QTextBrowser;
+    text->setHtml(html);
+    l->addWidget(text);
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    l->addWidget(bb);
+    d.resize(480, 640);
+    d.exec();
+}
+
+void MainWindow::setExporting(bool running)
+{
+    // Give the export the CPU: pause background decoding of the preview.
+    if (running)
+        m_playback->stop();
+    m_engine->setPaused(running);
+    m_indexer->setPaused(running);
+    statusBar()->showMessage(running ? tr("Exporting… preview decoding paused") : tr("Export finished"), 5000);
+}
+
+void MainWindow::runExport()
+{
+    showExport(true);
+}
+
 void MainWindow::updatePlayRate()
 {
     if (m_playback->state() == PlaybackController::State::Stopped)
@@ -917,7 +1147,7 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
     if (m_indexAction) {
         QSignalBlocker b(m_indexAction);
         m_indexAction->setChecked(false);
-        m_indexAction->setText(tr("Index whole capture in background"));
+        m_indexAction->setText(tr("Index whole capture"));
     }
     m_engine->setInput(source, spec);
     updateRenderer();
@@ -925,12 +1155,13 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
     const VideoParams p = spec->videoParams();
     m_settings->setContext(p.colorSystem, p.colorSystem.toUpper() != QLatin1String("MONOCHROME"));
     updateSourceModes(p);
-    m_infoLabel->setText(tr("%1 · %2 · %3 MHz · %4 · %5×%6")
-                             .arg(QFileInfo(request.path).fileName(), td::formatName(request.format))
+    m_infoLabel->setText(tr("%1 · %2 MHz · %3 · %4 %5 fps")
+                             .arg(td::formatName(request.format))
                              .arg(request.rfHz / 1e6, 0, 'g', 6)
-                             .arg(request.profile)
-                             .arg(p.fieldWidth)
-                             .arg(p.fieldHeight));
+                             .arg(request.profile, p.system)
+                             .arg(p.fieldRate / 2, 0, 'g', 4));
+    m_infoLabel->setToolTip(tr("%1\nField %2×%3 samples (4fsc)").arg(request.path).arg(p.fieldWidth).arg(p.fieldHeight));
+    addRecent(request.path);
     setWindowTitle(tr("%1 — Tape Decode GUI").arg(QFileInfo(request.path).fileName()));
     m_playback->stop();
     m_playback->setFrameRate(p.fieldRate > 0 ? p.fieldRate / 2 : 25);
@@ -946,6 +1177,7 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
         if (!addHiFiTrack(h.path, h.params, &aerr))
             statusBar()->showMessage(tr("Cannot open HiFi RF %1: %2").arg(h.path, aerr), 10000);
     }
+    updateSourceState();
     // Resume an existing (auto-saved) project for this capture.
     m_projectPath = Project::autoSavePath(request.path);
     Project saved;
@@ -1014,6 +1246,7 @@ bool MainWindow::openProject(const QString &path, QString *error)
         return false;
     m_projectPath = path;
     applyProjectState(p);
+    addRecent(path);
     return true;
 }
 
@@ -1145,7 +1378,8 @@ void MainWindow::updateTimeLabel()
         m_frameLabel->clear();
         return;
     }
-    m_timeLabel->setText(QStringLiteral("%1  [%2]").arg(Timeline::formatTime(m_frame->begin, m_open.rfHz)).arg(m_frame->begin));
+    m_timeLabel->setText(Timeline::formatTime(m_frame->begin, m_open.rfHz));
+    m_timeLabel->setToolTip(tr("RF sample %1").arg(m_frame->begin));
     QString frameText;
     const double spf = m_engine->videoParams().rfSamplesPerField;
     if (m_timeline->hasIn() && spf > 0) {
@@ -1258,13 +1492,11 @@ ExportDialog *MainWindow::exportDialog()
                 QMessageBox::warning(this, tr("Add to job queue"), err);
             w->refresh();
         });
-        connect(m_exportDialog, &ExportDialog::runningChanged, this, [this](bool running) {
-            // Give the export the CPU: pause background decoding of the preview.
-            if (running)
-                m_playback->stop();
-            m_engine->setPaused(running);
-            m_indexer->setPaused(running);
-            statusBar()->showMessage(running ? tr("Exporting… preview decoding paused") : tr("Export finished"), 5000);
+        connect(m_exportDialog, &ExportDialog::runningChanged, this, &MainWindow::setExporting);
+        connect(m_exportDialog, &ExportDialog::moreSettingsRequested, this, [this] {
+            m_settingsDock->show();
+            m_settingsDock->raise();
+            m_settingsPanel->revealGroup(QStringLiteral("export"));
         });
     }
     return m_exportDialog;
@@ -1286,27 +1518,39 @@ void MainWindow::showExport(bool chooseFile)
     ctx.range.out = m_timeline->hasOut() ? m_timeline->outPoint() : 0;
     const QFileInfo fi(m_open.path);
     ctx.suggestedBase = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName();
+    QSettings s;
+    const QString dir = s.value(QStringLiteral("export/dir")).toString();
     ExportDialog *d = exportDialog();
-    if (!d->isRunning() && !chooseFile)
-        d->setContext(ctx);
-    if (!d->isRunning() && chooseFile) {
-        d->setContext(ctx);
-        // The output file first, then the export window.
-        QSettings s;
-        QString suggested = d->outputPath();
-        const QString dir = s.value(QStringLiteral("export/dir")).toString();
-        if (!dir.isEmpty() && QFileInfo(dir).isDir())
-            suggested = QDir(dir).filePath(QFileInfo(suggested).fileName());
-        const QString ext = QFileInfo(suggested).suffix();
-        const QString f = QFileDialog::getSaveFileName(this, tr("Export to"), suggested,
-            ext.isEmpty() ? QString() : tr("%1 files (*.%2);;All files (*)").arg(ext.toUpper(), ext));
-        if (f.isEmpty())
-            return;
-        s.setValue(QStringLiteral("export/dir"), QFileInfo(f).absolutePath());
-        d->setOutputPath(f);
+    if (!chooseFile) {
+        // Queue export: the full window, output suggested in the last export folder.
+        if (!d->isRunning()) {
+            d->setContext(ctx);
+            if (!dir.isEmpty() && QFileInfo(dir).isDir())
+                d->setOutputPath(QDir(dir).filePath(QFileInfo(d->outputPath()).fileName()));
+        }
+        d->show();
+        d->raise();
+        return;
     }
-    d->show();
-    d->raise();
+    // Export: the file, then it just runs (progress dialog).
+    if (d->isRunning()) {
+        QMessageBox::information(this, tr("Export"), tr("An export is already running in the Queue export window."));
+        d->show();
+        d->raise();
+        return;
+    }
+    const QString ext = ffmpegargs::containerFor(exportProfilesJson(), m_settings->value(QStringLiteral("export_profile")).toString(),
+                                                 ctx.spec->videoParams(), m_settings->value(QStringLiteral("export_hwaccel")).toString());
+    QString suggested = ctx.suggestedBase + QLatin1Char('.') + (ext.isEmpty() ? QStringLiteral("mkv") : ext);
+    if (!dir.isEmpty() && QFileInfo(dir).isDir())
+        suggested = QDir(dir).filePath(QFileInfo(suggested).fileName());
+    const QString sext = QFileInfo(suggested).suffix();
+    const QString f = QFileDialog::getSaveFileName(this, tr("Export to"), suggested,
+        sext.isEmpty() ? QString() : tr("%1 files (*.%2);;All files (*)").arg(sext.toUpper(), sext));
+    if (f.isEmpty())
+        return;
+    s.setValue(QStringLiteral("export/dir"), QFileInfo(f).absolutePath());
+    quickexport::run(this, ctx, f, [this](bool running) { setExporting(running); });
 }
 
 void MainWindow::savePreset()

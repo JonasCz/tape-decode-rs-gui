@@ -26,6 +26,7 @@ class QLabel;
 class QActionGroup;
 class QAction;
 class QToolBar;
+class QMenu;
 class QDockWidget;
 class QTabWidget;
 class WaveformPanel;
@@ -62,7 +63,8 @@ public:
     bool saveProject(const QString &path, QString *error = nullptr);
     Project currentProject() const;
     ExportDialog *exportDialog();
-    // chooseFile: ask for the output file first (the menu); scripts pass false.
+    // chooseFile = true: Export (ask for the file, then run it with a progress
+    // dialog); false: Queue export (the full export window; scripts use it).
     void showExport(bool chooseFile = true);
     JobsWindow *showJobs();
     QString projectPath() const { return m_projectPath; }
@@ -115,6 +117,17 @@ private:
     void addHiFiTrackDialog();
     void updatePlayRate();
     void rememberSettings();
+    void fillRecentMenu();
+    void addRecent(const QString &path);
+    void closeCapture();
+    // Export (Ctrl+E): the file, then straight to a progress dialog.
+    void runExport();
+    void setExporting(bool running);
+    void seekFrames(int frames);
+    void goToTimeDialog();
+    void showShortcuts();
+    // Enable what needs an open capture.
+    void updateSourceState();
 
     PreviewEngine *m_engine = nullptr;
     AudioEngine *m_audio = nullptr;
@@ -163,4 +176,8 @@ private:
     QElapsedTimer m_playClock;
     QString m_playText;
     QString m_pendingSidecar, m_pendingHiFi; // dropped with an RF capture
+    QMenu *m_recentMenu = nullptr;
+    QList<QAction *> m_sourceActions;  // disabled without a capture
+    QList<QWidget *> m_sourceWidgets;
+    QLabel *m_timelineHint = nullptr;
 };

@@ -57,7 +57,7 @@
   "type": "enum",
   "default": "auto",
   "consumer": "chroma",
-  "help": "tbc-chroma-decoder --decoder. auto = tbc-video-export's default for the system (PAL Y/C: pal2d, NTSC Y/C: ntsc2d, SECAM: secam).",
+  "help": "Chroma decoder; auto = tbc-video-export's default for the system (PAL Y/C: pal2d, NTSC Y/C: ntsc2d, SECAM: secam). (tbc-chroma-decoder --decoder)",
   "choices": [
    "auto",
    "pal2d",
@@ -110,7 +110,7 @@
   "type": "float",
   "default": 1.0,
   "consumer": "chroma",
-  "help": "--chroma-gain: gain applied to the chroma components.",
+  "help": "Gain applied to the chroma components. (--chroma-gain)",
   "min": 0,
   "max": 10,
   "step": 0.05
@@ -122,7 +122,7 @@
   "type": "float",
   "default": 0.0,
   "consumer": "chroma",
-  "help": "--chroma-phase: phase rotation applied to the chroma components.",
+  "help": "Phase rotation applied to the chroma components. (--chroma-phase)",
   "min": -180,
   "max": 180,
   "step": 1,
@@ -135,7 +135,7 @@
   "type": "float",
   "default": 0.0,
   "consumer": "chroma",
-  "help": "--luma-nr: luma noise reduction level.",
+  "help": "Luma noise reduction level. (--luma-nr)",
   "min": 0,
   "max": 20,
   "step": 0.5,
@@ -148,7 +148,7 @@
   "type": "float",
   "default": 0.0,
   "consumer": "chroma",
-  "help": "--chroma-nr: NTSC chroma noise reduction level.",
+  "help": "NTSC chroma noise reduction level. (--chroma-nr)",
   "min": 0,
   "max": 20,
   "step": 0.5,
@@ -161,7 +161,7 @@
   "type": "float",
   "default": 0.4,
   "consumer": "chroma",
-  "help": "--transform-threshold: similarity threshold for the PAL Transform decoders.",
+  "help": "Similarity threshold for the PAL Transform decoders. (--transform-threshold)",
   "min": 0,
   "max": 1,
   "step": 0.05
@@ -173,7 +173,7 @@
   "type": "bool",
   "default": false,
   "consumer": "chroma",
-  "help": "--simple-pal: 1D UV filter for the Transform decoders."
+  "help": "Use a 1D UV filter in the PAL Transform decoders. (--simple-pal)"
  },
  {
   "key": "ntsc_phase_comp",
@@ -182,7 +182,7 @@
   "type": "bool",
   "default": false,
   "consumer": "chroma",
-  "help": "--ntsc-phase-comp: adjust phase per line using the burst phase."
+  "help": "Adjust the phase per line using the burst phase. (--ntsc-phase-comp)"
  },
  {
   "key": "ntsc_adapt_threshold",
@@ -191,7 +191,7 @@
   "type": "float",
   "default": 1.0,
   "consumer": "chroma",
-  "help": "--adapt-threshold for the adaptive NTSC 3D decoder.",
+  "help": "Adaptation threshold of the adaptive NTSC 3D decoder. (--adapt-threshold)",
   "min": 0,
   "max": 10,
   "step": 0.1
@@ -203,7 +203,7 @@
   "type": "enum",
   "default": "auto",
   "consumer": "chroma",
-  "help": "--secam-first-line-is-red for the pre-demodulated SECAM decoder.",
+  "help": "For the pre-demodulated SECAM decoder: the first line is a red line. (--secam-first-line-is-red)",
   "choices": [
    "auto",
    "red",
@@ -217,7 +217,7 @@
   "type": "int",
   "default": 8,
   "consumer": "chroma",
-  "help": "--pad: pad the output frame to a multiple of this many pixels (1 = none).",
+  "help": "Pad the output frame to a multiple of this many pixels; 1 = none. (--pad)",
   "min": 1,
   "max": 32
  },
@@ -228,7 +228,7 @@
   "type": "bool",
   "default": false,
   "consumer": "chroma",
-  "help": "--full-frame: output the full 4fsc frame including blanking/VBI."
+  "help": "Output the full 4fsc frame, including blanking and VBI. (--full-frame)"
  },
  {
   "key": "first_active_frame_line",
@@ -237,7 +237,7 @@
   "type": "int",
   "default": null,
   "consumer": "chroma",
-  "help": "--ffrl: first visible frame line (auto = system default).",
+  "help": "First visible frame line; auto = the system default. (--ffrl)",
   "nullable": true,
   "min": 1,
   "max": 700
@@ -249,7 +249,7 @@
   "type": "int",
   "default": null,
   "consumer": "chroma",
-  "help": "--lfrl: last visible frame line (auto = system default).",
+  "help": "Last visible frame line; auto = the system default. (--lfrl)",
   "nullable": true,
   "min": 1,
   "max": 700
@@ -261,7 +261,7 @@
   "type": "bool",
   "default": false,
   "consumer": "chroma",
-  "help": "-r: pair (second, first) fields into frames instead of (first, second)."
+  "help": "Pair (second, first) fields into frames instead of (first, second). (-r)"
  },
  {
   "key": "dropout_corrector",
@@ -287,7 +287,7 @@
   "type": "enum",
   "default": "none",
   "consumer": "dropout",
-  "help": "tbc-video-export --dropout-interfield-correction: which planes may use the other field.",
+  "help": "Which planes may take dropout replacements from the other field. (tbc-video-export --dropout-interfield-correction)",
   "choices": [
    "none",
    "luma",
@@ -302,7 +302,7 @@
   "type": "enum",
   "default": "auto",
   "consumer": "dropout",
-  "help": "--overcorrect: extend each dropout by 24 samples (auto = on for tape).",
+  "help": "Extend each dropout by 24 samples; auto = on for tape. (--overcorrect)",
   "choices": [
    "auto",
    "off",
@@ -325,7 +325,7 @@
   "type": "enum",
   "default": "ffv1",
   "consumer": "export",
-  "help": "tbc-video-export profile (codec, pixel format, container). From resources/export-profiles.json.",
+  "help": "Export profile: codec, pixel format and container. From resources/export-profiles.json. (tbc-video-export profile)",
   "choices": [
    "ffv1",
    "prores_hq",
@@ -496,7 +496,7 @@
   "type": "int",
   "default": 30,
   "consumer": "export",
-  "help": "--mt-distance-size: fields between worker start offsets.",
+  "help": "Fields between the start offsets of the decode workers. (--mt-distance-size)",
   "min": 4,
   "max": 1000
  },
@@ -518,7 +518,7 @@
   "type": "int",
   "default": 0,
   "consumer": "export",
-  "help": "ffmpeg -threads (0 = ffmpeg default).",
+  "help": "Threads ffmpeg uses; 0 = ffmpeg's default. (ffmpeg -threads)",
   "min": 0,
   "max": 64
  },

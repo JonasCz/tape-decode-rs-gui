@@ -40,3 +40,10 @@ set_tests_properties(export_hifi PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     SKIP_RETURN_CODE 77
     TIMEOUT 900)
+
+# Queue-export window (settings binding, empty states) and quickexport::run
+# without a capture; no samples needed.
+qt_add_executable(tst_exportdialog tst_exportdialog.cpp)
+target_link_libraries(tst_exportdialog PRIVATE tdgui-app Qt6::Test)
+add_test(NAME export_dialog COMMAND tst_exportdialog)
+set_tests_properties(export_dialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)

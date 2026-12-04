@@ -71,16 +71,21 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
     m_help->setWordWrap(true);
     m_help->setTextFormat(Qt::RichText);
     m_help->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    m_help->setFrameShape(QFrame::StyledPanel);
     m_help->setMargin(6);
-    m_help->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    m_help->setFixedHeight(m_help->fontMetrics().lineSpacing() * 5 + 14);
+    m_help->setTextInteractionFlags(Qt::TextSelectableByMouse);
     QFont hf = m_help->font();
     hf.setPointSizeF(hf.pointSizeF() * 0.92);
     m_help->setFont(hf);
+    // A fixed-height box that scrolls for the longer descriptions.
+    auto *helpScroll = new QScrollArea;
+    helpScroll->setWidget(m_help);
+    helpScroll->setWidgetResizable(true);
+    helpScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    helpScroll->setFrameShape(QFrame::StyledPanel);
+    helpScroll->setFixedHeight(m_help->fontMetrics().lineSpacing() * 5 + 16);
     auto *hl = new QHBoxLayout;
     hl->setContentsMargins(6, 2, 6, 6);
-    hl->addWidget(m_help);
+    hl->addWidget(helpScroll);
     outer->addLayout(hl);
     showHelp(QString());
     connect(m_filter, &QLineEdit::textChanged, this, &SettingsPanel::applyFilter);
@@ -106,6 +111,7 @@ void SettingsPanel::rebuild()
     }
     m_rows.clear();
     m_groupBoxes.clear();
+    m_groupParts.clear();
     for (const QString &group : m_model->groups()) {
         bool any = false;
         for (const auto &d : m_model->defs())
@@ -147,27 +153,40 @@ void SettingsPanel::rebuild()
                 continue;
             QWidget *editor = makeEditor(d);
             auto *label = new QLabel(d.label + (d.unit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(d.unit)));
-            const QString tip = QStringLiteral("<p><b>%1</b> <code>%2</code></p><p>%3</p>").arg(d.label, d.key, d.help.toHtmlEscaped());
-            label->setToolTip(tip);
-            editor->setToolTip(tip);
+            // The description goes to the help box (no tooltip repeating it over the rows below).
+            label->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(label, &QWidget::customContextMenuRequested, this, [this, label, key = d.key](const QPoint &pos) {
+                showResetMenu(key, label->mapToGlobal(pos));
+            });
             for (QWidget *w : QList<QWidget *>{label, editor}) {
                 w->setProperty("tdgui_key", d.key);
                 w->installEventFilter(this);
                 for (QWidget *c : w->findChildren<QWidget *>()) {
                     c->setProperty("tdgui_key", d.key);
                     c->installEventFilter(this);
-                    if (c->toolTip().isEmpty())
-                        c->setToolTip(tip);
                 }
             }
             form->addRow(label, editor);
-            m_rows.insert(d.key, Row{label, editor, body});
+            m_rows.insert(d.key, Row{label, editor, body, group});
             refreshValue(d.key);
         }
         m_groupsLayout->addWidget(box);
         m_groupBoxes.insert(group, box);
+        m_groupParts.insert(group, {header, body});
     }
+    m_noMatch = new QLabel(tr("No settings match."));
+    m_noMatch->setStyleSheet(QStringLiteral("color: gray; padding: 8px"));
+    m_noMatch->hide();
+    m_groupsLayout->addWidget(m_noMatch);
     m_groupsLayout->addStretch(1);
+    // One value column for all groups: the labels share a width (capped; longer
+    // labels wrap their row).
+    int labelW = 0;
+    for (const Row &r : std::as_const(m_rows))
+        labelW = std::max(labelW, r.label->sizeHint().width());
+    labelW = std::min(labelW, fontMetrics().averageCharWidth() * 19);
+    for (const Row &r : std::as_const(m_rows))
+        r.label->setMinimumWidth(labelW);
     refreshState();
 }
 
@@ -195,7 +214,7 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
             labels = {tr("on"), tr("off")};
         }
         if (d.nullable)
-            combo->addItem(tr("auto (profile)"), QString());
+            combo->addItem(tr("auto"), QString());
         for (int i = 0; i < choices.size(); ++i)
             combo->addItem(labels.value(i, choices[i]), choices[i]);
         const bool isBool = d.type == QLatin1String("bool");
@@ -220,8 +239,11 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
         h->setContentsMargins(0, 0, 0, 0);
         QCheckBox *autoBox = nullptr;
         if (d.nullable) {
-            autoBox = new QCheckBox(nullMeansOff(d.key) ? tr("off") : tr("auto"));
-            autoBox->setToolTip(nullMeansOff(d.key) ? tr("Not applied") : tr("Use the tape profile's value"));
+            // "auto": ticked = the profile's value. For options whose null means
+            // "not applied" the box reads "on" instead: ticked = applied.
+            autoBox = new QCheckBox(nullMeansOff(d.key) ? tr("on") : tr("auto"));
+            autoBox->setProperty("tdgui_inverted", nullMeansOff(d.key));
+            autoBox->setToolTip(nullMeansOff(d.key) ? tr("Apply this filter") : tr("Use the tape profile's value"));
             h->addWidget(autoBox);
         }
         QAbstractSpinBox *spin;
@@ -250,6 +272,7 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
             presets->setText(tr("…"));
             presets->setToolTip(tr("Pick a frequency: the HiFi audio carriers of the tape profile"));
             presets->setPopupMode(QToolButton::InstantPopup);
+            presets->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
             auto *menu = new QMenu(presets);
             presets->setMenu(menu);
             h->addWidget(presets);
@@ -258,7 +281,7 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
             if (m_updating)
                 return;
             m_updating = true;
-            if (autoBox && autoBox->isChecked())
+            if (autoBox && autoBox->isChecked() != autoBox->property("tdgui_inverted").toBool())
                 m_model->setValue(key, QJsonValue());
             else if (isInt)
                 m_model->setValue(key, static_cast<QSpinBox *>(spin)->value());
@@ -271,7 +294,8 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
         else
             connect(static_cast<QDoubleSpinBox *>(spin), qOverload<double>(&QDoubleSpinBox::valueChanged), this, commit);
         if (autoBox) {
-            connect(autoBox, &QCheckBox::toggled, spin, [spin](bool on) { spin->setEnabled(!on); });
+            const bool inverted = autoBox->property("tdgui_inverted").toBool();
+            connect(autoBox, &QCheckBox::toggled, spin, [spin, inverted](bool on) { spin->setEnabled(on == inverted); });
             connect(autoBox, &QCheckBox::toggled, this, commit);
         }
         if (presets) {
@@ -334,7 +358,7 @@ void SettingsPanel::refreshValue(const QString &key)
         auto *autoBox = qobject_cast<QCheckBox *>(e->property("tdgui_auto").value<QObject *>());
         const bool isAuto = v.isNull() || v.isUndefined();
         if (autoBox) {
-            autoBox->setChecked(isAuto);
+            autoBox->setChecked(isAuto != autoBox->property("tdgui_inverted").toBool());
             spin->setEnabled(!isAuto);
         }
         if (!isAuto) {
@@ -350,6 +374,8 @@ void SettingsPanel::refreshValue(const QString &key)
     QFont f = it->label->font();
     f.setItalic(!m_model->isDefault(key));
     it->label->setFont(f);
+    if (key == m_helpKey)
+        showHelp(key);
     Q_UNUSED(d);
     m_updating = wasUpdating;
 }
@@ -383,26 +409,84 @@ void SettingsPanel::refreshState()
     applyFilter(m_filter->text());
     if (!m_helpKey.isEmpty())
         showHelp(m_helpKey);
+
 }
 
 void SettingsPanel::applyFilter(const QString &text)
 {
-    QSet<QWidget *> groupsWithMatches;
+    // Match label, key and group title first; the help text only when nothing else matches.
+    auto matches = [&](const QString &key, const Row &row, bool useHelp) {
+        const SettingDef *d = m_model->def(key);
+        if (text.isEmpty())
+            return true;
+        if (d->label.contains(text, Qt::CaseInsensitive) || d->key.contains(text, Qt::CaseInsensitive)
+            || SettingsModel::groupLabel(row.group).contains(text, Qt::CaseInsensitive))
+            return true;
+        return useHelp && d->help.contains(text, Qt::CaseInsensitive);
+    };
+    bool any = false;
+    for (auto it = m_rows.begin(); it != m_rows.end(); ++it)
+        any |= m_model->isVisible(it.key()) && matches(it.key(), *it, false);
+    const bool useHelp = !any;
+    QSet<QString> groupsWithMatches;
+    int shown = 0;
     for (auto it = m_rows.begin(); it != m_rows.end(); ++it) {
-        const SettingDef *d = m_model->def(it.key());
-        const bool match = text.isEmpty() || d->label.contains(text, Qt::CaseInsensitive)
-            || d->key.contains(text, Qt::CaseInsensitive) || d->help.contains(text, Qt::CaseInsensitive);
-        const bool visible = match && m_model->isVisible(it.key());
+        const bool visible = matches(it.key(), *it, useHelp) && m_model->isVisible(it.key());
         it->editor->setVisible(visible);
         it->label->setVisible(visible);
-        if (!text.isEmpty() && match)
-            it->container->setVisible(true);
-        if (visible)
-            groupsWithMatches.insert(it->container->parentWidget());
+        if (visible) {
+            groupsWithMatches.insert(it->group);
+            ++shown;
+        }
     }
-    // While filtering, groups without a match are hidden altogether.
-    for (QWidget *box : std::as_const(m_groupBoxes))
-        box->setVisible(text.isEmpty() || groupsWithMatches.contains(box));
+    for (auto it = m_groupParts.begin(); it != m_groupParts.end(); ++it) {
+        QWidget *box = m_groupBoxes.value(it.key());
+        if (text.isEmpty()) {
+            // Back to the user's expanded/collapsed state.
+            box->setVisible(true);
+            it->body->setVisible(it->header->isChecked());
+            it->header->setArrowType(it->header->isChecked() ? Qt::DownArrow : Qt::RightArrow);
+        } else {
+            const bool has = groupsWithMatches.contains(it.key());
+            box->setVisible(has);
+            it->body->setVisible(has);
+            it->header->setArrowType(has ? Qt::DownArrow : Qt::RightArrow);
+        }
+    }
+    m_noMatch->setVisible(!text.isEmpty() && shown == 0);
+}
+
+void SettingsPanel::showResetMenu(const QString &key, const QPoint &globalPos)
+{
+    const SettingDef *d = m_model->def(key);
+    if (!d)
+        return;
+    QMenu menu(this);
+    const QJsonValue def = d->def.isNull() ? QJsonValue(tr("auto")) : d->def;
+    QAction *reset = menu.addAction(tr("Reset “%1” to default (%2)").arg(d->label, formatValue(def)), this,
+                                    [this, key] { m_model->reset(key); });
+    reset->setEnabled(!m_model->isDefault(key));
+    QString group;
+    for (auto it = m_rows.begin(); it != m_rows.end(); ++it)
+        if (it.key() == key)
+            group = it->group;
+    menu.addAction(tr("Reset all in “%1”").arg(SettingsModel::groupLabel(group)), this, [this, group] {
+        for (auto it = m_rows.begin(); it != m_rows.end(); ++it)
+            if (it->group == group)
+                m_model->reset(it.key());
+    });
+    menu.exec(globalPos);
+}
+
+void SettingsPanel::revealGroup(const QString &group)
+{
+    m_filter->clear();
+    auto it = m_groupParts.find(group);
+    if (it == m_groupParts.end())
+        return;
+    it->header->setChecked(true);
+    if (auto *scroll = findChild<QScrollArea *>())
+        scroll->ensureWidgetVisible(m_groupBoxes.value(group), 0, 0);
 }
 
 // What "auto" stands for: the profile's value in the disabled spin box (so
@@ -427,7 +511,10 @@ void SettingsPanel::refreshAutoDisplay(const QString &key)
     m_updating = true;
     if (auto *combo = qobject_cast<QComboBox *>(it->editor)) {
         const bool known = !shown.isNull() && !shown.isUndefined();
-        combo->setItemText(kAutoIndex, known ? tr("auto (profile: %1)").arg(formatValue(shown)) : tr("auto (profile)"));
+        // Short, so it fits; the help box explains "auto" = the tape profile's value.
+        combo->setItemText(kAutoIndex, known ? tr("auto: %1").arg(formatValue(shown)) : tr("auto"));
+        combo->setItemData(kAutoIndex, known ? tr("The tape profile's value: %1").arg(formatValue(shown)) : tr("The tape profile's value"),
+                           Qt::ToolTipRole);
     } else if (auto *spin = qobject_cast<QAbstractSpinBox *>(it->editor->property("tdgui_spin").value<QObject *>())) {
         if (isAuto && shown.isDouble()) {
             if (auto *s = qobject_cast<QSpinBox *>(spin))
@@ -452,7 +539,12 @@ void SettingsPanel::showHelp(const QString &key)
                            "<i>Italic</i> labels are changed from the default.</span>"));
         return;
     }
-    QString text = QStringLiteral("<b>%1</b><br>%2").arg(d->label.toHtmlEscaped(), d->help.toHtmlEscaped());
+    QString text = QStringLiteral("<b>%1</b> <span style='color: gray'>%2</span><br>%3")
+                       .arg(d->label.toHtmlEscaped(), d->key, d->help.toHtmlEscaped());
+    if (!m_model->isDefault(key)) {
+        const QJsonValue def = d->def.isNull() ? QJsonValue(tr("auto")) : d->def;
+        text += QStringLiteral("<br><i>%1</i>").arg(tr("Changed; default: %1 (right-click the label to reset)").arg(formatValue(def).toHtmlEscaped()));
+    }
     if (!m_model->isEnabled(key) && !m_model->disabledReason(key).isEmpty())
         text += QStringLiteral("<br><i>%1</i>").arg(tr("Unavailable: %1").arg(m_model->disabledReason(key).toHtmlEscaped()));
     m_help->setText(text);

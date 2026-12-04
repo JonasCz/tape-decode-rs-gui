@@ -63,6 +63,55 @@ void pin(QPainter &p, double cx)
 
 } // namespace
 
+namespace {
+void tri(QPainter &p, const QColor &fg, double x0, double x1)
+{
+    p.setPen(Qt::NoPen);
+    p.setBrush(fg);
+    p.drawPolygon(QPolygonF({QPointF(x0, 3), QPointF(x1, 8), QPointF(x0, 13)}));
+}
+void bar(QPainter &p, const QColor &fg, double x)
+{
+    p.setPen(Qt::NoPen);
+    p.setBrush(fg);
+    p.drawRect(QRectF(x, 3, 2, 10));
+}
+} // namespace
+
+QIcon stepBack()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        tri(p, fg, 11, 4);
+        bar(p, fg, 12);
+    });
+}
+
+QIcon stepForward()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        bar(p, fg, 2);
+        tri(p, fg, 5, 12);
+    });
+}
+
+QIcon goToStart()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        bar(p, fg, 1.5);
+        tri(p, fg, 9, 3.5);
+        tri(p, fg, 15, 9.5);
+    });
+}
+
+QIcon goToEnd()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        tri(p, fg, 1, 6.5);
+        tri(p, fg, 7, 12.5);
+        bar(p, fg, 12.5);
+    });
+}
+
 QIcon inPoint()
 {
     return make([](QPainter &p, const QColor &fg) { bracket(p, true, fg); });
