@@ -4,8 +4,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonArray>
+
+#include <algorithm>
+#include <cmath>
 #include <QStandardPaths>
 
+#include "export/diskspace.h"
 #include "export/ffmpegargs.h"
 #include "export/ffmpegsink.h"
 #include "settings/settingsmodel.h"
@@ -135,6 +140,52 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
     }
     s->ffmpegArgs = res.args;
     s->outputPath = res.outputPath;
+
+    // Report (static part), size estimate, low-space pause.
+    s->writeReport = st.flag("export_report");
+    s->minFreeBytes = std::max(0.0, st.value("export_min_free_gb").toDouble()) * 1e9;
+    s->resumeHysteresisBytes = std::min(1e9, s->minFreeBytes * 0.1); // resume above min + 1 GB (less for tiny thresholds)
+    ExportReportInfo &ri = s->reportInfo;
+    ri = ExportReportInfo();
+    ri.appVersion = QStringLiteral(TDGUI_VERSION);
+    ri.coreVersion = td::coreVersion();
+    ri.sourcePath = ctx.source->path();
+    ri.sourceBytes = QFileInfo::exists(ri.sourcePath) ? QFileInfo(ri.sourcePath).size() : -1;
+    ri.sourceFormat = td::formatName(ctx.source->format());
+    ri.rfHz = ctx.source->rfHz();
+    ri.tapeProfile = ctx.spec->profile();
+    ri.videoSystem = vp.system;
+    for (int i = 0; i < ctx.tracks.size(); ++i) {
+        const AudioTrack &t = ctx.tracks[i];
+        ri.audioTracks << QJsonObject{{"path", t.path}, {"kind", t.isHiFi() ? "hifi" : "sidecar"}, {"title", t.title},
+                                      {"language", t.language}, {"offset_s", t.offsetSeconds},
+                                      {"enabled", enabled.value(i, t.enabled) && bool(t.source)}};
+    }
+    ri.changedSettings = st.allValues();
+    ri.exportProfile = r.profile;
+    ri.videoProfile = res.videoProfile;
+    ri.audioProfile = res.audioProfile;
+    ri.inSample = range.in;
+    ri.outSample = range.out ? range.out : ctx.source->lengthSamples();
+    ri.frameRate = vp.fieldRate / 2;
+    ri.width = s->luma4fsc ? vp.fieldWidth : probe.outputWidth();
+    ri.height = s->luma4fsc ? vp.fieldHeight * 2 : probe.outputHeight();
+    const double rfPerField = vp.rfSamplesPerField > 0 ? vp.rfSamplesPerField
+                                                       : (vp.fieldRate > 0 ? vp.rfSampleRate / vp.fieldRate : 0);
+    const double rangeSamples = ri.outSample > ri.inSample ? double(ri.outSample - ri.inSample) : 0;
+    ri.estimatedFrames = rfPerField > 0 ? qint64(std::llround(rangeSamples / (2 * rfPerField))) : 0;
+    ri.minFreeBytes = s->minFreeBytes;
+    diskspace::EstimateInput est;
+    est.videoProfile = res.videoProfile;
+    est.audioProfile = res.audioProfile;
+    est.lumaOnly = lumaOnly || s->luma4fsc;
+    est.frames = ri.estimatedFrames;
+    est.width = ri.width;
+    est.height = ri.height;
+    est.seconds = ri.rfHz > 0 ? rangeSamples / ri.rfHz : 0;
+    for (const ffmpegargs::AudioInput &ai : r.audio)
+        est.audio.push_back({ai.channels, double(ai.rate), ai.bits});
+    ri.estimatedBytes = diskspace::estimateBytes(est);
     if (command)
         *command = QStringList{s->ffmpeg} + res.args;
     return true;

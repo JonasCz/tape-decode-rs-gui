@@ -20,6 +20,9 @@ struct Options
 {
     // Show the outcome (success / cancelled / failure) in a message box.
     bool showResult = true;
+    // Before starting: warn ("Export anyway" / "Cancel") when the size
+    // estimate exceeds the free space of the output volume.
+    bool confirmDiskSpace = true;
 };
 
 // Runs the export of ctx.range to outputPath (the container extension may be

@@ -280,11 +280,12 @@ pauses while an export runs.
 | Part | Meaning |
 |---|---|
 | Output file | Target path. The container extension follows the profile and is corrected automatically. |
-| Range | The in/out range (or the whole capture), with duration and approximate frame count. |
+| Range | The in/out range (or the whole capture), with duration and approximate frame count. Follows the timeline's in/out points live. |
+| Estimated size | Rough output size and the free space on the output disk (plus the total of the queued exports); red when it does not fit. |
 | Profile | The export profile in use. |
 | Audio track | The tracks to include (check boxes), with title, language and offset. |
 | ffmpeg command | The exact ffmpeg command line that will run. An error here (for example ffmpeg not found) disables Export. |
-| Queue | Ranges and outputs waiting to be exported. |
+| Queue | Each queued export's range (in – out), duration, output, estimated size and state. |
 | Progress and log | Progress bar with frames, fps and time left; ffmpeg output. |
 
 **Profiles** come from tbc-video-export: `ffv1` (default), `prores_hq`, `prores_4444xq`, `v210`, `v410`,
@@ -308,6 +309,8 @@ Each defines codec, pixel format, container and audio profile. *Hardware encoder
 | Chapters | on | Timeline markers inside the range become chapters |
 | Checksum | off | Writes `<output>.sha256` |
 | Side outputs | off | Also keeps the TBC(s) and metadata of the exported range for other tools |
+| Write export report | on | Writes `<output>.report.json` and `<output>.report.txt` after every export (see below) |
+| Pause below free space | 10 GB | Pauses the export while the output disk has this much free space or less (0 = never) |
 | Decode threads / MT distance | 4 / 30 | tape-decode multithreaded workers (0 = serial) and the field spacing between worker starts |
 | Chroma threads | 4 | Parallel chroma decoder instances |
 | ffmpeg threads | 0 | ffmpeg `-threads` (0 = default) |
@@ -331,6 +334,35 @@ capture. *skip* leaves such stretches out. Side outputs (`.tbc`) contain only de
 
 **Export now / job queue.** *Export* runs the export in this window (the table lists the exports run here).
 *Add to job queue* appends the export as a job to the job queue file instead (see below).
+
+**Several exports of one capture** (*Queue export*, `Ctrl+Shift+E`). The window is not modal and follows the
+timeline: set in/out, *Add to export queue*, move in/out, add the next one, and so on; *Start* runs them one
+after the other. Each queued export keeps the range, options and audio tracks it was added with. The suggested
+output name carries the range (`capture_12m03s-45m10s.mkv`) and never repeats a queued output, a job queue
+output from this window or an existing file (`_2`, `_3`, …). An output typed by hand that another queued
+export already writes is refused, or renamed if you choose *Rename to …*.
+
+**Disk space.** Before an export starts (*Export*, *Start*, *Add to job queue*) its size is estimated from the
+frame count, the picture size, a typical rate of the profile's codec and the audio. The rates are rough
+(uncompressed `v210`/`v410` are exact; lossless and especially lossy codecs depend on the picture), so treat
+the figure as an order of magnitude. If the estimate (for *Start*: the total of the queued exports on that
+disk) is more than the free space, a warning offers *Export anyway* or *Cancel*. The headless runner only
+logs the warning.
+
+**Low disk space while exporting.** Every 2 s the export checks the free space of the output disk. At or below
+*Pause below free space* it pauses: nothing more is decoded or written, ffmpeg is kept waiting (nothing is
+lost), and the progress dialog, the Queue export window and the Jobs window say *Paused: only 9.6 GB free on
+/media/x (needs 10 GB). Free up space to continue.* It checks again every 5 s and resumes by itself once more
+than the threshold + 1 GB is free. *Cancel* works while paused. Pauses are logged in the export report.
+
+**Export report** (setting *Write export report*, on by default). After every export, also a cancelled or
+failed one, `<output>.report.json` and a short `<output>.report.txt` are written next to the output: app,
+tdgui-core and ffmpeg versions; the source capture (path, size, format, rate), audio tracks and tape profile;
+every setting changed from its default; the range (in/out samples and timecode, duration); frame counts
+(frames, black-filled, incomplete frames left out, frames with dropouts, dropouts); the ffmpeg command line;
+output size and estimate; start/end time, wall time, paused time and average fps; low-disk-space pauses; the
+result (`ok`, `cancelled` or `error` with the message) and the SHA-256 of the output (computed after a
+successful export; skipped with a note otherwise).
 
 **ffmpeg lookup.** The app runs ffmpeg as a subprocess. The first of these that exists is used:
 

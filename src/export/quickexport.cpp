@@ -19,6 +19,8 @@
 
 #include <memory>
 
+#include "export/diskspace.h"
+
 namespace quickexport {
 namespace {
 
@@ -42,6 +44,7 @@ public:
         bar->setFormat(QStringLiteral("%p%"));
         v->addWidget(bar);
         status = new QLabel(QDialog::tr("Starting…"));
+        status->setWordWrap(true);
         v->addWidget(status);
         auto *row = new QHBoxLayout;
         row->addStretch();
@@ -79,6 +82,7 @@ public:
     QPushButton *cancel;
     std::function<void()> onCancel;
     bool cancelRequested = false;
+    bool paused = false;
     bool done = false;
 
 protected:
@@ -137,6 +141,11 @@ ExportResult run(QWidget *parent, const ExportContext &ctx, const QString &outpu
         res.cancelled = true;
         return res;
     }
+    if (options.confirmDiskSpace
+        && !diskspace::confirmSpace(parent, s.reportInfo.estimatedBytes, QFileInfo(s.outputPath).absolutePath())) {
+        res.cancelled = true;
+        return res;
+    }
 
     ProgressDialog dlg(parent);
     dlg.file->setText(QDialog::tr("Exporting to %1").arg(QDir::toNativeSeparators(s.outputPath)));
@@ -144,7 +153,7 @@ ExportResult run(QWidget *parent, const ExportContext &ctx, const QString &outpu
     QStringList log{cmd.join(QLatin1Char(' '))};
     QObject::connect(job.get(), &ExportJob::progress, &dlg, [&dlg](double f, qint64 frames, double fps) {
         dlg.bar->setValue(int(f * 1000));
-        if (dlg.cancelRequested)
+        if (dlg.cancelRequested || dlg.paused)
             return;
         const double left = f > 0.01 && fps > 0 ? frames / fps * (1 - f) / f : -1;
         dlg.status->setText(QDialog::tr("%1 frames · %2 fps%3")
@@ -154,6 +163,13 @@ ExportResult run(QWidget *parent, const ExportContext &ctx, const QString &outpu
     }, Qt::QueuedConnection);
     QObject::connect(job.get(), &ExportJob::message, &dlg, [&log, &dlg](const QString &m) {
         log << m;
+        if (!dlg.cancelRequested && !dlg.paused)
+            dlg.status->setText(m);
+    }, Qt::QueuedConnection);
+    // Low disk space: the job waits (Cancel still works) and resumes by itself.
+    QObject::connect(job.get(), &ExportJob::pausedChanged, &dlg, [&dlg](bool paused, const QString &m) {
+        dlg.paused = paused;
+        dlg.bar->setFormat(paused ? QDialog::tr("Paused – %p%") : QStringLiteral("%p%"));
         if (!dlg.cancelRequested)
             dlg.status->setText(m);
     }, Qt::QueuedConnection);

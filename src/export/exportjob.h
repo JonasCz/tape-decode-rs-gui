@@ -14,6 +14,8 @@
 
 #include "audio/audiosource.h"
 #include "engine/tdcore.h"
+#include "export/diskspace.h"
+#include "export/exportreport.h"
 #include "stages/chromastage.h"
 #include "stages/dropoutcorrector.h"
 
@@ -46,6 +48,17 @@ struct ExportSettings
     // audio of that time) instead of skipping them.
     bool fillNoSignal = true;
     bool writeTbcSideOutputs = false; // <output>.tbc / _chroma.tbc / .tbc.json for the range
+    // <output>.report.json / .report.txt after the export (export_report);
+    // reportInfo is filled by prepareExport().
+    bool writeReport = false;
+    ExportReportInfo reportInfo;
+    // Low disk space: pause while the output volume has <= minFreeBytes free
+    // (export_min_free_gb; 0 = off), resume above minFreeBytes + hysteresis.
+    double minFreeBytes = 0;
+    double resumeHysteresisBytes = 1e9;
+    int diskCheckMs = 2000;
+    int diskPausedPollMs = 5000;
+    diskspace::FreeSpaceFn freeSpace; // null = the real volume (tests inject one)
     // For tests: skip ffmpeg and write the y4m stream / raw PCM to these files.
     QString debugY4mPath;
     QVector<QString> debugPcmPaths;
@@ -60,6 +73,12 @@ struct ExportResult
     qint64 fields = 0;
     qint64 audioFrames = 0;   // per track (all equal)
     qint64 blackFrames = 0;   // frames filled in for stretches without signal
+    qint64 droppedFrames = 0; // incomplete frames (a field missing) left out
+    qint64 framesWithDropouts = 0;
+    qint64 dropouts = 0;      // dropout spans in the exported fields
+    double pausedSeconds = 0; // paused for low disk space
+    int pauses = 0;
+    QString reportPath;       // the .report.json written ("" = none)
     quint64 firstFileLoc = 0;
     quint64 lastFileLoc = 0;
     double seconds = 0;
@@ -81,8 +100,12 @@ signals:
     // fraction 0..1 of the RF range, frames written, frames/s
     void progress(double fraction, qint64 frames, double fps);
     void message(QString text);
+    // Low disk space: paused (with a message for the user) / resumed.
+    void pausedChanged(bool paused, QString message);
 
 private:
+    ExportResult runExport(LowSpaceGuard &guard);
+    void writeReport(ExportResult &res, const LowSpaceGuard &guard, const QDateTime &started);
     td::SourcePtr m_source;
     td::SpecPtr m_spec;
     ExportSettings m_s;

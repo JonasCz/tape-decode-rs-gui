@@ -453,6 +453,28 @@
   "help": "Write <output>.sha256 after export (--checksum)."
  },
  {
+  "key": "export_report",
+  "label": "Write export report",
+  "group": "export",
+  "type": "bool",
+  "default": true,
+  "consumer": "export",
+  "help": "After every export (also a cancelled or failed one), write <output>.report.json and a short <output>.report.txt next to the output: versions, source capture, audio tracks, tape profile, changed settings, range, frame and dropout counts, the ffmpeg command, size, timing, pauses for low disk space, the result and the SHA-256 of the output."
+ },
+ {
+  "key": "export_min_free_gb",
+  "label": "Pause below free space",
+  "group": "export",
+  "type": "float",
+  "default": 10,
+  "min": 0,
+  "max": 10000,
+  "step": 1,
+  "unit": "GB",
+  "consumer": "export",
+  "help": "While exporting, the free space of the output disk is checked every few seconds. At or below this many GB the export pauses (ffmpeg is kept waiting, nothing is lost) and resumes by itself once more than this + 1 GB is free again; Cancel still works while paused. 0 = never pause."
+ },
+ {
   "key": "export_no_signal",
   "label": "No-signal stretches",
   "group": "export",

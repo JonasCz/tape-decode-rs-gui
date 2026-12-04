@@ -21,6 +21,8 @@ qt_add_library(tdgui-app STATIC
     engine/indexer.cpp engine/indexer.h
     export/exportdialog.cpp export/exportdialog.h
     export/exportjob.cpp export/exportjob.h
+    export/exportreport.cpp export/exportreport.h
+    export/diskspace.cpp export/diskspace.h
     export/exportplan.cpp export/exportplan.h
     export/quickexport.cpp export/quickexport.h
     export/ffmpegargs.cpp export/ffmpegargs.h

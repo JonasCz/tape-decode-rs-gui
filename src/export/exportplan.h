@@ -11,6 +11,7 @@
 #include "export/exportjob.h"
 
 class SettingsModel;
+class Timeline;
 
 struct ExportRange
 {
@@ -27,6 +28,9 @@ struct ExportContext
     QVector<quint64> markers;
     ExportRange range;
     QString suggestedBase; // output path without extension
+    // Optional: the Queue export window follows its in/out points live
+    // (range above is then only the initial value).
+    Timeline *timeline = nullptr;
 };
 
 QJsonObject exportProfilesJson();
