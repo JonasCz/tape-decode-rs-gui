@@ -76,6 +76,44 @@ typedef struct td_source td_source;
 typedef struct td_spec td_spec;
 
 /**
+ * What a FLAC capture states about itself (`td_flac_probe`).
+ */
+typedef struct td_flac_info {
+  /**
+   * STREAMINFO sample rate in Hz (MISRC-GUI: the RF rate / 1000).
+   */
+  uint32_t header_rate;
+  /**
+   * STREAMINFO total samples (0 = unknown; MISRC-GUI finalized: real / 1000).
+   */
+  uint64_t header_total;
+  uint32_t bits_per_sample;
+  uint32_t channels;
+  /**
+   * Samples in the stream (end of the last frame).
+   */
+  uint64_t stream_total;
+  /**
+   * The RF rate the file states: MISRC-GUI's `RF_SAMPLE_RATE` tag, else the
+   * header rate × 1000 when that is an RF rate; 0 if neither.
+   */
+  double stated_rf_hz;
+  /**
+   * MISRC-GUI's `RF_*` Vorbis tags are present.
+   */
+  bool has_misrc_tags;
+  /**
+   * After a successful check: the file is MISRC-GUI's kHz-rate FLAC
+   * (false: ordinary FLAC).
+   */
+  bool misrc;
+  /**
+   * After a successful check: the RF length in samples.
+   */
+  uint64_t len_samples;
+} td_flac_info;
+
+/**
  * TBC output parameters of a spec: the `videoParameters` the CLI writes plus
  * facts the GUI needs. Levels are 16-bit output codes.
  */
@@ -204,16 +242,26 @@ void td_string_free(char *s);
 /**
  * Guess the input format and RF rate from the file name alone (MISRC/cxadc
  * conventions: extensions `.flac` `.u8` `.s8` `.s16` `.u16` `.f32`, rate tokens
- * such as `_40msps`, `28.6msps`, `40mhz`; FLAC and `12-bit`/`misrc` names
- * default to 40 MHz). Returns true when the format was recognised and stores
+ * such as `_40msps`, `28.6msps`, `40mhz`; FLAC and MISRC-GUI names (`rfA_`,
+ * `_12-bit`, `misrc`) default to 40 MHz). Returns true when the format was recognised and stores
  * it in `*fmt` (if not NULL). `*rf_hz` (if not NULL) receives the rate in Hz,
  * or 0 when the name states none. The file is not opened.
  */
 bool td_format_guess(const char *path, enum td_input_format *fmt, double *rf_hz);
 
 /**
+ * Read a FLAC capture's STREAMINFO, MISRC-GUI tags and real sample count
+ * into `*info` and check it for an RF rate of `rf_hz` (0 = the rate the file
+ * states) the way `td_source_open` does. Returns 1 when the file is accepted,
+ * 0 when it was read but does not fit (`*info` filled, the reason in
+ * `*err_out`), -1 when it could not be read as FLAC (`*err_out`).
+ */
+int td_flac_probe(const char *path, double rf_hz, struct td_flac_info *info, char **err_out);
+
+/**
  * Open an RF capture descriptor. `rf_hz` is the RF sample rate in Hz (2 MHz to
- * 1 GHz). The file is checked (and a FLAC's STREAMINFO read) but no reader is
+ * 1 GHz). The file is checked (a FLAC must be an ordinary FLAC at `rf_hz` or
+ * a MISRC-GUI FLAC, see `td_flac_probe`; anything else is an error) but no reader is
  * kept open: every session/export opens its own. Free with `td_source_free`.
  */
 struct td_source *td_source_open(const char *path,
@@ -222,9 +270,10 @@ struct td_source *td_source_open(const char *path,
                                  char **err_out);
 
 /**
- * Length of the capture in RF samples; 0 if unknown. Raw formats: file size /
- * sample width. FLAC: STREAMINFO total × (rf_hz / STREAMINFO rate), which is
- * the stated total for an ordinary FLAC and ×1000 for a MISRC FLAC.
+ * Length of the capture in RF samples. Raw formats: file size / sample width.
+ * FLAC: the real sample count of the stream, which `td_source_open` checked
+ * against the header (ordinary FLAC, or MISRC-GUI's kHz convention; see
+ * `td_flac_probe`).
  */
 uint64_t td_source_len_samples(const struct td_source *source);
 

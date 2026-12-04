@@ -20,7 +20,7 @@ layout is remembered.
 | RF file | The capture. The file chooser filters `*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin *.lds *.ldf`; any file can be typed in. |
 | Input format | `u8`, `s8`, `s16le`, `u16le`, `f32le`, `flac`. |
 | RF sample rate | In MHz (1 to 200; default 40). |
-| File size and length | Under the fields: the file size and the duration it gives with the chosen format and rate (size / sample width / rate; for FLAC, from the header). Updates as the format or rate changes, so a wrong rate or format shows up at once as an odd length. The same is shown for a HiFi RF file. |
+| File size and length | Under the fields: the file size and the duration it gives with the chosen format and rate (size / sample width / rate; for FLAC, the real sample count of the stream, with the kind of FLAC, its bit depth and rate). Updates as the format or rate changes, so a wrong rate or format shows up at once as an odd length. A FLAC that does not open at the chosen rate says why here ([FLAC captures](#flac-captures)). The same is shown for a HiFi RF file. |
 | Tape profile | A tape-decode profile (default `PAL_VHS`, or the last one used), the same type-to-filter list as in the Settings dock, user profiles included. The box is editable: type a path to use a custom profile file. |
 | Sidecar audio | Optional same-clock audio file (WAV, FLAC, W64, AIFF, RF64). |
 | HiFi RF | Optional same-clock HiFi RF capture, decoded to audio on the fly ([HiFi RF tracks](#hifi-rf-tracks)). |
@@ -32,16 +32,45 @@ timeline is the file size divided by the sample width.
 **Name guessing.** When the file name is entered, the dialog guesses the format and rate and says what it guessed
 under the fields (for example *Guessed from the name: u8 · 40 MHz*; with no guess it says the last-used
 values are in effect). The extension (`.flac`, `.u8`, `.s8`, `.s16`, `.u16`, `.f32`, or a token such as `s16le` or `cxadc`)
-gives the format; a number with a unit in the name (`40msps`, `28.636msps`, `40mhz`, `20_msps`) gives the rate.
-A name like `video_rf_12-bit_40msps.flac` is read as FLAC at 40 MHz; `capture.flac` as FLAC at 40 MHz;
-`slice.s16` as `s16le` with the rate left as it was. Always check the values. If a MISRC-style
-`*baseband*.wav` or `*audio*.wav` (not `headswitch`) sits next to the capture and no sidecar is set, it is
-suggested as the sidecar; a `*hifi*.flac` (or `.u8`, `.s8`, `.s16`, `.u16`) next to it is suggested as HiFi RF.
+gives the format; a number with a unit in the name (`40msps`, `28.636msps`, `8.000msps`, `40mhz`, `20_msps`) gives
+the rate. MISRC-GUI's own names (`rfA_<base>_12-bit.flac`, `<base>_<tag>_8-bit.u8`; a rate token is added only when
+the channel was resampled) and `*misrc*` names without a rate are read as 40 MHz, as is any `.flac`; `slice.s16`
+is read as `s16le` with the rate left as it was. A FLAC states its own rate (MISRC-GUI's `RF_SAMPLE_RATE` tag, or
+its header rate × 1000), and that rate replaces the one from the name (*Format from the name, rate from the FLAC
+file itself*); the same applies to a HiFi RF FLAC. Always check the values.
 
-**MISRC FLAC.** MISRC stores RF-rate FLAC with the header's sample rate and total sample count both divided
-by 1000. The app scales the header total by RF rate / header rate to get the real length, so the timeline and
-seeking cover the whole capture. Ordinary FLAC files (header rate equal to the RF rate) are not affected.
-Files are assumed to be correct: nothing else is checked.
+**Sidecar and HiFi suggestions.** When no sidecar is set, a WAV next to the capture is suggested, in this order:
+MISRC-GUI's audio pair `*_stereo_ch1_ch2.wav`, then `*baseband*.wav`, then a single-channel `*audio*.wav`
+(MISRC-GUI's `<base>[_label]_audio_ch<n>.wav`); files named `headswitch` (MISRC-GUI's channel-3 label) are never
+suggested, and files of the same capture (the same MISRC-GUI base name) come first. MISRC-GUI's other audio
+outputs (`*_stereo_ch3_ch4.wav`, `*_quad_4ch.wav`) are not suggested. A `*hifi*.flac` (or `.u8`, `.s8`, `.s16`,
+`.u16`) next to the capture is suggested as HiFi RF; this covers MISRC-GUI's SDR HiFi output
+`<base>[_tag]_hifi_rf_16-bit_8.000msps.flac` (or `.s16`) and an RF channel tagged `hifi`.
+
+### FLAC captures
+
+A FLAC RF capture is opened only in one of two shapes; anything else is refused with the reason, in the Open
+dialog's file line and when opening (no length is guessed):
+
+- **Ordinary FLAC**: the header (STREAMINFO) sample rate is the RF rate and its total sample count is the real
+  count (or 0, unknown). FLAC can store rates only up to 1,048,575 Hz, so RF captures (2 MHz and up) never
+  have this shape in practice.
+- **MISRC-GUI FLAC** (what [MISRC-GUI](https://github.com/harrypm/MISRC-GUI)'s `misrc_capture` and `misrc_gui`
+  write): mono, one FLAC sample per RF sample (8, 12 or 16 bit), one file per ADC channel, the header sample
+  rate is the RF rate / 1000 (40 MSPS is stored as 40000 Hz; a resampled channel as its rate / 1000). A
+  finalized capture also has its header total rewritten to the real count / 1000 (rounded, at least 1) and the
+  Vorbis tags `RF_TOTAL_SAMPLES` (real count), `RF_SAMPLE_RATE` (Hz), `RF_SAMPLE_RATE_KHZ`, `DURATION_SECONDS` and
+  `LENGTH`. Then `RF_SAMPLE_RATE` must be the chosen RF rate, `RF_TOTAL_SAMPLES` the stream's real count and the
+  header total that count / 1000. Without the tags (CLI builds before finalization was added, or a capture whose
+  finalization did not run) the header total must be the real count, or the count / 1000.
+
+The real count is read from the stream itself (the last frame header, CRC-checked), so the timeline and seeking
+cover the whole capture and every stated count is checked against it. Refused, for example: a header rate that
+is neither the RF rate nor the RF rate / 1000 (the message names the rate the file states, e.g. *set the RF rate
+to 17.898 MHz*); MISRC-GUI tags together with an undivided header total (the tbc-tools test clips
+`*-rf.flac` have this mix); an `RF_TOTAL_SAMPLES` that is not the stream's count; a header total that is
+neither the count nor the count / 1000; a file that does not end with a complete frame (truncated, or still
+being recorded); more than one channel.
 
 Opening a capture resets the settings context from the profile, loads the sidecar and, if an auto-saved project
 for this capture exists with the same profile, restores it ([Projects](#projects)).
@@ -294,8 +323,9 @@ demodulation, de-emphasis, noise reduction, head-switch and dropout handling) to
 RF time n / 48000, so it aligns, plays, shows in the waveform strip and exports exactly like a sidecar file
 that starts at RF sample 0.
 
-- **Format and rate** are guessed from the name like the capture's (`5msps` = 5 MHz). If the name states no
-  rate, the app asks for it (scripted mode: `--hifi-rate`).
+- **Format and rate** are guessed from the name like the capture's (`5msps` = 5 MHz); a FLAC's own stated
+  rate ([FLAC captures](#flac-captures)) wins. If neither states a rate, the app asks for it (scripted mode:
+  `--hifi-rate`).
 - **Options** (*Audio tracks* dialog, *HiFi decoding* box for the selected track): RF format and rate,
   standard (*Auto* follows the profile's video system: 525 lines = NTSC, else PAL), audio mode, gain, noise
   reduction (expander), de-emphasis, head-switch interpolation and dropout compensation (*Full*, *Mute*,
@@ -527,7 +557,7 @@ window stays open afterwards. A missing frame or timeout prints `script: ...` on
 | `--set <json>` | Any GUI/export setting as JSON, applied before opening, e.g. `{"export_profile":"h264"}` |
 | `--sidecar <path>` | Sidecar audio file |
 | `--hifi <path>` | HiFi RF capture as an audio track (repeatable) |
-| `--hifi-format <fmt>`, `--hifi-rate <hz>` | Its format and rate in Hz (e.g. `5e6`); default guessed from the name; a rate is required when the name states none |
+| `--hifi-format <fmt>`, `--hifi-rate <hz>` | Its format and rate in Hz (e.g. `5e6`); default guessed from the name (a FLAC: the rate it states itself); a rate is required when neither states one |
 | `--hifi-options <json>` | HiFi decoder options, e.g. `{"expander":false,"doc":"mute"}` (keys of the *HiFi decoding* box: `standard`, `audio_mode`, `gain`, `expander`, `deemphasis`, `head_switch_interpolation`, `doc`, ...) |
 | `--picture <mode>` | `frame`, `split`, `first`, `second`, `stretched` |
 | `--source <mode>` | `decoded`, `luma`, `chroma` |

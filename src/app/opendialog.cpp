@@ -13,9 +13,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
-
-#include <sndfile.h>
 
 namespace {
 QString durationText(double seconds)
@@ -38,8 +37,10 @@ int bytesPerSample(td::InputFormat f)
 }
 
 // "1.9 GB · 0:00:50 at u8, 40 MHz"; empty when the file does not exist.
-// FLAC: the length comes from the header (MISRC's header rate and sample count
-// are both divided by 1000, so the ratio is the real duration).
+// FLAC: the length is the stream's real sample count, and the file is checked
+// the way opening it checks it (td::probeFlac): an ordinary FLAC at the RF
+// rate, or a MISRC-GUI FLAC (header rate = RF rate / 1000). rfHz 0 = the rate
+// the FLAC states.
 QString fileSummary(const QString &path, td::InputFormat fmt, double rfHz)
 {
     const QFileInfo fi(path);
@@ -47,20 +48,71 @@ QString fileSummary(const QString &path, td::InputFormat fmt, double rfHz)
         return QString();
     const QString size = QLocale().formattedDataSize(fi.size(), 1, QLocale::DataSizeSIFormat);
     if (fmt == td::InputFormat::Flac) {
-        SF_INFO info{};
-        SNDFILE *f = sf_open(path.toLocal8Bit().constData(), SFM_READ, &info);
-        if (!f)
-            return QObject::tr("%1 · not readable as FLAC").arg(size);
-        sf_close(f);
-        if (info.samplerate <= 0 || info.frames <= 0)
-            return size;
-        return QObject::tr("%1 · %2 (from the FLAC header)").arg(size, durationText(double(info.frames) / info.samplerate));
+        td::FlacInfo info;
+        QString error;
+        switch (td::probeFlac(path, rfHz, &info, &error)) {
+        case td::FlacCheck::Unreadable:
+            return QObject::tr("%1 · not readable as FLAC: %2").arg(size, error);
+        case td::FlacCheck::Rejected:
+            return QObject::tr("%1 · cannot be opened: %2").arg(size, error);
+        case td::FlacCheck::Ok:
+            break;
+        }
+        const double hz = rfHz > 0 ? rfHz : info.statedRfHz;
+        const QString kind = info.misrc ? (info.misrcTags ? QObject::tr("MISRC-GUI FLAC") : QObject::tr("MISRC-GUI FLAC, untagged"))
+                                        : QObject::tr("FLAC");
+        return QObject::tr("%1 · %2 (%3, %4-bit, %5 MHz)")
+            .arg(size, durationText(double(info.lenSamples) / hz), kind)
+            .arg(info.bitsPerSample)
+            .arg(hz / 1e6, 0, 'g', 6);
     }
     const int bps = bytesPerSample(fmt);
     if (bps <= 0 || rfHz <= 0)
         return size;
     return QObject::tr("%1 · %2 at %3, %4 MHz").arg(size, durationText(double(fi.size()) / bps / rfHz), td::formatName(fmt))
         .arg(rfHz / 1e6, 0, 'g', 6);
+}
+
+// The capture's base name as MISRC-GUI builds it ("rfA_<base>_12-bit.flac",
+// "<base>_<tag>_8-bit_20msps.u8"), or empty for other names.
+QString misrcBaseName(const QString &rfPath)
+{
+    static const QRegularExpression rf(QStringLiteral("^(?:rf[ab]_(.+)|(.+)_[^_]+)_(?:8|12|16)-bit(?:_[0-9.]+msps)?\\.[a-z0-9]+$"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    const auto m = rf.match(QFileInfo(rfPath).fileName());
+    if (!m.hasMatch())
+        return QString();
+    return m.captured(1).isEmpty() ? m.captured(2) : m.captured(1);
+}
+
+// A same-clock sidecar next to the capture. MISRC-GUI writes its audio as
+// "<base>[_tag]_stereo_ch1_ch2.wav" (the audio pair), "..._stereo_ch3_ch4.wav",
+// "..._quad_4ch.wav" and "<base>[_label]_audio_ch<n>.wav"; its clockgen
+// profile labels channel 3 "headswitch". Preference: the ch1/ch2 pair, a
+// "*baseband*.wav" (a common user tag), then a single "*audio*.wav" channel;
+// head-switch files never; files of the same capture (base name) first.
+QString guessSidecar(const QString &rfPath)
+{
+    const QDir dir = QFileInfo(rfPath).absoluteDir();
+    const QString base = misrcBaseName(rfPath);
+    const QStringList wavs = dir.entryList({QStringLiteral("*.wav")}, QDir::Files, QDir::Name);
+    const QStringList patterns{QStringLiteral("*_stereo_ch1_ch2.wav"), QStringLiteral("*baseband*.wav"), QStringLiteral("*audio*.wav")};
+    for (const bool sameCapture : {true, false}) {
+        if (sameCapture && base.isEmpty())
+            continue;
+        for (const QString &pattern : patterns) {
+            const QRegularExpression re(QRegularExpression::wildcardToRegularExpression(pattern),
+                                        QRegularExpression::CaseInsensitiveOption);
+            for (const QString &w : wavs) {
+                if (w.contains(QStringLiteral("headswitch"), Qt::CaseInsensitive) || !re.match(w).hasMatch())
+                    continue;
+                if (sameCapture && !w.startsWith(base + QLatin1Char('_'), Qt::CaseInsensitive))
+                    continue;
+                return dir.filePath(w);
+            }
+        }
+    }
+    return QString();
 }
 } // namespace
 
@@ -208,11 +260,13 @@ void OpenDialog::browseHiFi()
         m_hifi->setText(f);
 }
 
-void OpenDialog::setHint(bool guessed, bool rateStated)
+void OpenDialog::setHint(bool guessed, bool rateStated, bool rateFromFlac)
 {
     const QString fmt = td::formatName(format());
     const QString rate = tr("%1 MHz").arg(m_rate->value(), 0, 'g', 6);
-    if (!guessed)
+    if (rateFromFlac)
+        m_hint->setText(tr("Format from the name, rate from the FLAC file itself: %1 · %2.").arg(fmt, rate));
+    else if (!guessed)
         m_hint->setText(path().isEmpty() ? tr("Using the last values: %1 · %2. Check them against the file.").arg(fmt, rate)
                                           : tr("Nothing guessed from the file name; using the last values: %1 · %2. Check them.").arg(fmt, rate));
     else if (rateStated)
@@ -233,7 +287,7 @@ void OpenDialog::updateInfo()
         double hz = 0;
         if (!td::guessStatedFormat(m_hifi->text(), &hf, &hz))
             hifi = tr("HiFi RF: format not recognised from its name");
-        else if (hf != td::InputFormat::Flac && hz <= 0)
+        else if (hf != td::InputFormat::Flac && hz <= 0) // FLAC: fileSummary uses the rate it states
             hifi = tr("HiFi RF: %1, rate not in its name").arg(td::formatName(hf));
         else
             hifi = tr("HiFi RF: %1").arg(fileSummary(m_hifi->text(), hf, hz));
@@ -252,22 +306,28 @@ void OpenDialog::guess()
         double stated = 0;
         td::guessStatedFormat(path(), &f2, &stated);
         m_format->setCurrentIndex(m_format->findData(int(fmt)));
-        m_rate->setValue(hz / 1e6);
-        setHint(true, stated > 0);
+        // A FLAC states its RF rate (MISRC-GUI's RF_SAMPLE_RATE tag or kHz
+        // header); that beats the name.
+        td::FlacInfo info;
+        if (fmt == td::InputFormat::Flac && QFileInfo(path()).isFile()
+            && td::probeFlac(path(), 0, &info, nullptr) != td::FlacCheck::Unreadable && info.statedRfHz > 0) {
+            m_rate->setValue(info.statedRfHz / 1e6);
+            setHint(true, true, true);
+        } else {
+            m_rate->setValue(hz / 1e6);
+            setHint(true, stated > 0);
+        }
     } else {
         setHint(false);
     }
-    // Suggest a same-clock sidecar next to MISRC captures.
+    // Suggest a same-clock sidecar next to the capture (MISRC-GUI names).
     if (m_sidecar->text().isEmpty()) {
-        const QDir dir = QFileInfo(path()).absoluteDir();
-        const QStringList wavs = dir.entryList({QStringLiteral("*baseband*.wav"), QStringLiteral("*audio*.wav")}, QDir::Files);
-        for (const QString &w : wavs)
-            if (!w.contains(QStringLiteral("headswitch"), Qt::CaseInsensitive)) {
-                m_sidecar->setText(dir.filePath(w));
-                break;
-            }
+        const QString w = guessSidecar(path());
+        if (!w.isEmpty())
+            m_sidecar->setText(w);
     }
-    // ... and a HiFi RF capture (MISRC: "hifi_rf_8-bit_5msps.flac").
+    // ... and a HiFi RF capture (MISRC-GUI: "<base>[_tag]_hifi_rf_16-bit_8.000msps.flac"
+    // from the SDR HiFi path, or an RF channel tagged "hifi").
     if (m_hifi->text().isEmpty()) {
         const QDir dir = QFileInfo(path()).absoluteDir();
         const QStringList rfs = dir.entryList({QStringLiteral("*hifi*.flac"), QStringLiteral("*hifi*.u8"), QStringLiteral("*hifi*.s8"),

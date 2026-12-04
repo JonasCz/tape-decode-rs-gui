@@ -308,8 +308,8 @@ pub unsafe extern "C" fn td_string_free(s: *mut c_char) {
 
 /// Guess the input format and RF rate from the file name alone (MISRC/cxadc
 /// conventions: extensions `.flac` `.u8` `.s8` `.s16` `.u16` `.f32`, rate tokens
-/// such as `_40msps`, `28.6msps`, `40mhz`; FLAC and `12-bit`/`misrc` names
-/// default to 40 MHz). Returns true when the format was recognised and stores
+/// such as `_40msps`, `28.6msps`, `40mhz`; FLAC and MISRC-GUI names (`rfA_`,
+/// `_12-bit`, `misrc`) default to 40 MHz). Returns true when the format was recognised and stores
 /// it in `*fmt` (if not NULL). `*rf_hz` (if not NULL) receives the rate in Hz,
 /// or 0 when the name states none. The file is not opened.
 #[no_mangle]
@@ -338,8 +338,73 @@ pub unsafe extern "C" fn td_format_guess(
     })
 }
 
+/// What a FLAC capture states about itself (`td_flac_probe`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct td_flac_info {
+    /// STREAMINFO sample rate in Hz (MISRC-GUI: the RF rate / 1000).
+    pub header_rate: u32,
+    /// STREAMINFO total samples (0 = unknown; MISRC-GUI finalized: real / 1000).
+    pub header_total: u64,
+    pub bits_per_sample: u32,
+    pub channels: u32,
+    /// Samples in the stream (end of the last frame).
+    pub stream_total: u64,
+    /// The RF rate the file states: MISRC-GUI's `RF_SAMPLE_RATE` tag, else the
+    /// header rate × 1000 when that is an RF rate; 0 if neither.
+    pub stated_rf_hz: f64,
+    /// MISRC-GUI's `RF_*` Vorbis tags are present.
+    pub has_misrc_tags: bool,
+    /// After a successful check: the file is MISRC-GUI's kHz-rate FLAC
+    /// (false: ordinary FLAC).
+    pub misrc: bool,
+    /// After a successful check: the RF length in samples.
+    pub len_samples: u64,
+}
+
+/// Read a FLAC capture's STREAMINFO, MISRC-GUI tags and real sample count
+/// into `*info` and check it for an RF rate of `rf_hz` (0 = the rate the file
+/// states) the way `td_source_open` does. Returns 1 when the file is accepted,
+/// 0 when it was read but does not fit (`*info` filled, the reason in
+/// `*err_out`), -1 when it could not be read as FLAC (`*err_out`).
+#[no_mangle]
+pub unsafe extern "C" fn td_flac_probe(
+    path: *const c_char,
+    rf_hz: f64,
+    info: *mut td_flac_info,
+    err_out: *mut *mut c_char,
+) -> c_int {
+    let read = guard(err_out, None, || {
+        let path = str_arg(path, "path")?;
+        Ok(Some(crate::flacmeta::read_flac_info(Path::new(path))?))
+    });
+    let Some(meta) = read else { return -1 };
+    let mut out = td_flac_info {
+        header_rate: meta.sample_rate,
+        header_total: meta.header_total,
+        bits_per_sample: meta.bits_per_sample,
+        channels: meta.channels,
+        stream_total: meta.stream_total,
+        stated_rf_hz: meta.stated_rf_hz(),
+        has_misrc_tags: meta.tags.rf_total_samples.is_some() || meta.tags.rf_sample_rate.is_some(),
+        ..Default::default()
+    };
+    let rate = if rf_hz > 0.0 { rf_hz } else { out.stated_rf_hz };
+    let result = guard(err_out, 0, || {
+        let (len, kind) = meta.resolve(rate)?;
+        out.len_samples = len;
+        out.misrc = matches!(kind, crate::flacmeta::FlacKind::Misrc { .. });
+        Ok(1)
+    });
+    if let Some(info) = info.as_mut() {
+        *info = out;
+    }
+    result
+}
+
 /// Open an RF capture descriptor. `rf_hz` is the RF sample rate in Hz (2 MHz to
-/// 1 GHz). The file is checked (and a FLAC's STREAMINFO read) but no reader is
+/// 1 GHz). The file is checked (a FLAC must be an ordinary FLAC at `rf_hz` or
+/// a MISRC-GUI FLAC, see `td_flac_probe`; anything else is an error) but no reader is
 /// kept open: every session/export opens its own. Free with `td_source_free`.
 #[no_mangle]
 pub unsafe extern "C" fn td_source_open(
@@ -355,9 +420,10 @@ pub unsafe extern "C" fn td_source_open(
     })
 }
 
-/// Length of the capture in RF samples; 0 if unknown. Raw formats: file size /
-/// sample width. FLAC: STREAMINFO total × (rf_hz / STREAMINFO rate), which is
-/// the stated total for an ordinary FLAC and ×1000 for a MISRC FLAC.
+/// Length of the capture in RF samples. Raw formats: file size / sample width.
+/// FLAC: the real sample count of the stream, which `td_source_open` checked
+/// against the header (ordinary FLAC, or MISRC-GUI's kHz convention; see
+/// `td_flac_probe`).
 #[no_mangle]
 pub unsafe extern "C" fn td_source_len_samples(source: *const td_source) -> u64 {
     guard_quiet(0, || source.as_ref().map_or(0, |s| s.0.len_samples))

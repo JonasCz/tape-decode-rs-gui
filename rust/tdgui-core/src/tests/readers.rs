@@ -1,4 +1,4 @@
-//! RF readers: raw formats, FLAC, MISRC-style FLAC (D1), seeking.
+//! RF readers: raw formats, FLAC (ordinary / MISRC-GUI, D1), seeking.
 
 use std::path::Path;
 use std::process::Command;
@@ -115,8 +115,7 @@ fn ffmpeg_flac(raw: &Path, rate: u32, out: &Path) {
     assert!(status.success(), "ffmpeg failed");
 }
 
-/// Rewrite STREAMINFO the way MISRC does: the sample rate stays what the frames
-/// use, the total sample count is divided by 1000.
+/// Rewrite the STREAMINFO total sample count (MISRC-GUI's finalize divides it by 1000).
 fn patch_total(path: &Path, new_total: u64) {
     let mut bytes = std::fs::read(path).unwrap();
     assert_eq!(&bytes[..4], b"fLaC");
@@ -127,9 +126,9 @@ fn patch_total(path: &Path, new_total: u64) {
 }
 
 #[test]
-fn flac_normal_and_misrc() {
+fn flac_misrc_untagged_ffmpeg() {
     if !have_ffmpeg() {
-        eprintln!("SKIP flac_normal_and_misrc: ffmpeg not found");
+        eprintln!("SKIP flac_misrc_untagged_ffmpeg: ffmpeg not found");
         return;
     }
     let dir = scratch_dir("flac");
@@ -139,28 +138,36 @@ fn flac_normal_and_misrc() {
     write_s16(&raw, &samples);
     let expected: Vec<f32> = samples.iter().map(|&s| f32::from(s) * (1.0 / 32768.0)).collect();
 
-    // Ordinary FLAC: the header total is the real sample count. (An RF rate
-    // cannot be stored in STREAMINFO, so the length still scales by
-    // rf_hz / header rate; here ×100.)
-    let flac = dir.join("normal.flac");
-    ffmpeg_flac(&raw, 48_000, &flac);
-    let source = SourceDesc::open(&flac, InputFormat::Flac, 4.8e6).unwrap();
-    assert_eq!(source.flac_header, Some((48_000, n as u64)));
-    assert_eq!(source.len_samples, n as u64 * 100);
+    // A real encoder's FLAC at 40000 Hz: MISRC-GUI's kHz convention without its
+    // tags and with libFLAC's own (real) total, as unfinalized captures have.
+    let flac = dir.join("plain.flac");
+    ffmpeg_flac(&raw, 40_000, &flac);
+    let source = SourceDesc::open(&flac, InputFormat::Flac, 40e6).unwrap();
+    assert_eq!(source.flac_header, Some((40_000, n as u64)));
+    assert_eq!(source.len_samples, n as u64);
     let got = read_all(&mut source.open_reader().unwrap());
-    assert!(got == expected, "normal FLAC: full read differs");
+    assert!(got == expected, "untagged FLAC: full read differs");
     check_seeks(&source, &expected);
 
-    // MISRC-style: STREAMINFO total / 1000, RF rate 1000 × the header rate.
+    // Finalized STREAMINFO (total / 1000) without the tags.
     let misrc = dir.join("misrc.flac");
     std::fs::copy(&flac, &misrc).unwrap();
     patch_total(&misrc, n as u64 / 1000);
-    let source = SourceDesc::open(&misrc, InputFormat::Flac, 48e6).unwrap();
-    assert_eq!(source.flac_header, Some((48_000, n as u64 / 1000)));
-    assert_eq!(source.len_samples, n as u64, "scaled length");
+    let source = SourceDesc::open(&misrc, InputFormat::Flac, 40e6).unwrap();
+    assert_eq!(source.flac_header, Some((40_000, n as u64 / 1000)));
+    assert_eq!(source.len_samples, n as u64, "real length");
     let got = read_all(&mut source.open_reader().unwrap());
     assert!(got == expected, "MISRC FLAC: reading stopped at the header total");
     check_seeks(&source, &expected);
+
+    // Any other total is refused, as is a rate the header does not fit.
+    let odd = dir.join("odd.flac");
+    std::fs::copy(&flac, &odd).unwrap();
+    patch_total(&odd, n as u64 / 100);
+    let err = SourceDesc::open(&odd, InputFormat::Flac, 40e6).unwrap_err();
+    assert!(format!("{err:#}").contains("neither the 1200000 samples"), "{err:#}");
+    let err = SourceDesc::open(&flac, InputFormat::Flac, 28.636e6).unwrap_err();
+    assert!(format!("{err:#}").contains("set the RF rate to that"), "{err:#}");
 
     // Without the D1 wrapper, symphonia refuses seeks past the header total.
     {
@@ -179,5 +186,56 @@ fn flac_normal_and_misrc() {
         );
         assert!(seek.is_err(), "stock symphonia now seeks past the header total; D1 may be obsolete");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Synthetic FLACs (built in the test, see `flacmeta::synth`) in the shapes
+/// MISRC-GUI writes and the ones the app refuses.
+#[test]
+fn flac_misrc_gui_synthetic() {
+    use crate::flacmeta::synth::flac_bytes;
+    let dir = scratch_dir("flac-synth");
+    let n = 70_123usize;
+    let samples: Vec<i32> = noise_s16(n, 12, 3).iter().map(|&s| i32::from(s) >> 4).collect();
+    let expected: Vec<f32> = samples.iter().map(|&s| s as f32 * (1.0 / 2048.0)).collect();
+    let tags = ["RF_TOTAL_SAMPLES=70123", "RF_SAMPLE_RATE=20000000", "RF_SAMPLE_RATE_KHZ=20000", "DURATION_SECONDS=0.003506", "LENGTH=4"];
+    let write = |name: &str, rate: u32, total: u64, tags: &[&str]| {
+        let path = dir.join(name);
+        std::fs::write(&path, flac_bytes(rate, 12, &samples, 4096, total, tags)).unwrap();
+        path
+    };
+
+    // Finalized MISRC-GUI capture (20 MSPS, 12-bit): kHz rate, total / 1000, RF_* tags.
+    let ok = write("capture_video_12-bit_20msps.flac", 20_000, 70, &tags);
+    let source = SourceDesc::open(&ok, InputFormat::Flac, 20e6).unwrap();
+    assert_eq!(source.len_samples, n as u64);
+    assert_eq!(source.flac_header, Some((20_000, 70)));
+    let got = read_all(&mut source.open_reader().unwrap());
+    assert!(got == expected, "synthetic MISRC-GUI FLAC: full read differs");
+    check_seeks(&source, &expected);
+    let info = crate::flacmeta::read_flac_info(&ok).unwrap();
+    assert_eq!(info.stream_total, n as u64);
+    assert_eq!(info.stated_rf_hz(), 20e6);
+
+    // Wrong RF rate for it.
+    let err = SourceDesc::open(&ok, InputFormat::Flac, 40e6).unwrap_err();
+    assert!(format!("{err:#}").contains("RF_SAMPLE_RATE tag states 20 MHz"), "{err:#}");
+
+    // The tbc-tools clip shape: MISRC-GUI tags, header total not divided.
+    let mixed = write("mixed.flac", 20_000, n as u64, &tags);
+    let err = SourceDesc::open(&mixed, InputFormat::Flac, 20e6).unwrap_err();
+    assert!(format!("{err:#}").contains("mixes conventions"), "{err:#}");
+
+    // RF_TOTAL_SAMPLES that is not the stream's count.
+    let lying = write("lying.flac", 20_000, 71, &["RF_TOTAL_SAMPLES=71000", "RF_SAMPLE_RATE=20000000"]);
+    let err = SourceDesc::open(&lying, InputFormat::Flac, 20e6).unwrap_err();
+    assert!(format!("{err:#}").contains("stream holds 70123"), "{err:#}");
+
+    // A truncated file (capture still being written / cut short).
+    let bytes = std::fs::read(&ok).unwrap();
+    let cut = dir.join("cut.flac");
+    std::fs::write(&cut, &bytes[..bytes.len() - 100]).unwrap();
+    let err = SourceDesc::open(&cut, InputFormat::Flac, 20e6).unwrap_err();
+    assert!(format!("{err:#}").contains("complete frame"), "{err:#}");
     let _ = std::fs::remove_dir_all(dir);
 }

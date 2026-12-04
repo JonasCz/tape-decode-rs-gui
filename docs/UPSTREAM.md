@@ -34,7 +34,7 @@ commit in a header between `UPSTREAM-PROVENANCE` and `END-PROVENANCE`.
 | Local file | Upstream file | Kind | Local changes | Why |
 |---|---|---|---|---|
 | `reader.rs` | `crates/tape-decode-cli/src/reader.rs` | copy | none | Raw readers + `SampleSource`/`DecodeReader` (D2). |
-| `flac.rs` | `crates/tape-decode-cli/src/flac.rs` | copy | `StreamInfoTotalHidden` wrapper; STREAMINFO parser appended | MISRC FLAC (D1). |
+| `flac.rs` | `crates/tape-decode-cli/src/flac.rs` | copy | `StreamInfoTotalHidden` wrapper; STREAMINFO parser appended | MISRC FLAC (D1; length rules in the local `flacmeta.rs`). |
 | `metadata.rs` | `crates/tape-decode-cli/src/metadata.rs` | copy | none | `.tbc.json` `videoParameters`/`pcmAudioParameters` (D2). |
 | `fields_match.rs` | `crates/tape-decode-cli/src/fields_match.rs` | copy | none | MSRE used by the MT stitch (D2). |
 | `decode.rs` | `crates/tape-decode-cli/src/decode.rs` | copy | `FieldSink` instead of `DecodeWriter`; cancel hooks; out-sample bound; `Tape` seeks to the first needed sample | Serial decode, SECAM calibration, MT stitcher (D2). |
@@ -82,24 +82,39 @@ See §6.3.
 
 ### D1 — MISRC FLAC sample count and seeking (tape-decode-rs, copy)
 
-MISRC writes FLAC `STREAMINFO` with the sample rate **and** the total sample
-count divided by 1000 (e.g. 40000 Hz, 3,009,413 samples for 75.2 s at 40 MHz);
-frame headers use the same rate, the SEEKTABLE carries real sample numbers.
+MISRC-GUI (harrypm/MISRC-GUI, `common/flac_writer.c`, `misrc_capture.c`
+`cli_finalize_rf_flac_metadata`, `misrc_gui/output/gui_record.c`
+`gui_record_finalize_flac_metadata`) writes mono RF FLAC with the STREAMINFO
+sample rate = RF rate / 1000 (40000 Hz for 40 MSPS); frame headers use the
+same rate and the SEEKTABLE carries real sample numbers. Finalized captures
+have the STREAMINFO total rewritten to round(N / 1000) and Vorbis tags
+`RF_TOTAL_SAMPLES` = N, `RF_SAMPLE_RATE`, `RF_SAMPLE_RATE_KHZ`,
+`DURATION_SECONDS`, `LENGTH`; unfinalized ones keep libFLAC's real total.
 Upstream takes the header total literally: `--offset` past it yields 0 fields
 (verified with the pinned CLI at offset 2.8e9 on the sample capture), because
 symphonia's seek returns `OutOfRange` for any target past the stated total.
 
-Ours (`upstream/flac.rs`, `source.rs`):
-- RF length = `header_total × rf_hz / header_rate` (identity when they agree,
-  ×1000 for MISRC). Files are assumed correct; no other heuristics.
+Ours (`upstream/flac.rs`, `flacmeta.rs`, `source.rs`):
+- RF length = the real sample count of the stream, read from the last frame
+  header (CRC-8 and CRC-16 checked). A FLAC is accepted only as an ordinary
+  FLAC (header rate = RF rate, header total = that count or 0) or in
+  MISRC-GUI's shape (header rate = RF rate / 1000; with its tags:
+  `RF_SAMPLE_RATE` = RF rate, `RF_TOTAL_SAMPLES` = the count, header total =
+  round(count / 1000); without them: header total = the count or round(count /
+  1000)). Everything else is refused with the mismatch named (was: header
+  total × RF rate / header rate, files assumed correct).
 - The FLAC is read through `StreamInfoTotalHidden`, which presents the 36-bit
   STREAMINFO total as 0 (= unknown) to symphonia. Seeks past the header total
   then work (SEEKTABLE + binary search), and reading never stops at it.
   Nothing else changes (MD5 is not verified on decode).
-- Tests: `tests::readers::flac_normal_and_misrc` (synthetic MISRC-style FLAC:
-  ffmpeg FLAC with the STREAMINFO total patched to /1000; full read, seeks near
-  the end), `tests::golden::golden_session_seek_misrc_flac` (seeks at 10 s,
-  70 s and 74 s of the real capture).
+- Tests: `flacmeta::unit::*` (the rules), `tests::readers::flac_misrc_gui_synthetic`
+  (FLACs built in the test: finalized MISRC-GUI file read and seeked; wrong
+  rate, tbc-tools-style mixed header, wrong `RF_TOTAL_SAMPLES`, truncated file
+  refused), `tests::readers::flac_misrc_untagged_ffmpeg` (ffmpeg FLAC at
+  40000 Hz with the real and the /1000 total; full read, seeks near the end;
+  other totals refused), `tests::ffi_smoke::flac_probe`,
+  `tests::golden::golden_session_seek_misrc_flac` (seeks at 10 s, 70 s and
+  74 s of the real capture).
 
 ### D2 — CLI-only pieces copied into tdgui-core (tape-decode-rs, copy)
 

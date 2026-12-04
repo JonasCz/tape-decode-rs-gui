@@ -105,13 +105,18 @@ tape-decode itself takes `STREAMINFO.total_samples` literally as the RF
 sample count, so `--offset` past sample 3,009,413 yields 0 fields on such
 files (measured).
 
-**Handling (minimal, by decision):**
+**Handling (exact, by decision; revised 2026-12 after the ratio rule silently
+turned a 0.4 s tbc-tools clip into 6.5 min):**
 
-- Assume input files are correct and their header duration matches.
-- Our reader computes `rf_samples = header_total × (rf_rate / header_rate)`.
-  That is a no-op for an ordinary FLAC whose header rate equals the RF rate.
+- Accept exactly two shapes: an ordinary FLAC (header rate = RF rate, real
+  total) or what MISRC-GUI writes (header rate = RF rate / 1000; finalized
+  files carry `RF_TOTAL_SAMPLES`/`RF_SAMPLE_RATE` tags and a header total of
+  round(N / 1000); untagged files keep the real count). Details:
+  docs/usage.md "FLAC captures".
+- The RF length is the real sample count read from the last frame header;
+  every stated count and rate is checked against it and the chosen RF rate.
+- Anything else is an error naming the mismatch. No guessing.
 - It does not stop at the header frame count when reading.
-- No further heuristics.
 
 This lives in our copy of the reader (§9, D1).
 
@@ -740,7 +745,7 @@ Divergences (§9) are logged in `docs/UPSTREAM.md` as they are made.
 | Preview ≠ export after a fresh-start seek (wow smoothing, saved levels, SECAM servo, NTSC colour framing) | Minor visual differences in the first fields after a seek | Accepted. Warm-up of a few fields. Export always uses the deterministic MT stitch. |
 | tbc-tools internals change (chroma/dropout APIs) | Breakage on bump | Pin a submodule rev. Adapt rather than patch; a few copied files with `// LOCAL:` markers; `upstream-diff.sh`; `docs/UPSTREAM.md`. |
 | tape-decode `DecodeRequest`/profile changes | Breakage on bump | Compiler catches field changes. Schema update. Golden tests. Copied CLI code diffed by `upstream-diff.sh`. |
-| MISRC FLAC scaled header | Seek/length broken if taken literally | Scale by the RF/header rate ratio (§2.3). Tests. |
+| MISRC FLAC scaled header | Seek/length broken if taken literally | Real count from the stream; only ordinary and MISRC-GUI shapes accepted (§2.3). Tests. |
 | Rust nightly SIMD vs stable; x86-64-v3 baseline; macOS untested upstream | Perf/portability | Build stable by default with a nightly-optimised CI flavour. Runtime CPU-feature dispatch is not available upstream, so x86_64 installers target x86-64-v3 (as decided); arm64 builds are separate. Add macOS CI early (M0). |
 | QtMultimedia availability/quality on all platforms | Audio playback | Fall back to miniaudio (single header, permissive licence). |
 | ffmpeg runtime dependency | Export needs ffmpeg | Bundled in every installer, with a system ffmpeg used if configured or found on PATH. A configurable path. |
@@ -786,7 +791,7 @@ expected to grow.
 | HiFi on the fly | Later. `AudioSource` interface prepared in v1. Implemented after v0.1 as a Rust port of hifi-decode (§4.9, §12). |
 | Audio waveform | Simple version in v1 |
 | MISRC capture log | Not read |
-| MISRC FLAC header | Expected convention. Scale by the rate ratio and assume correct files. |
+| MISRC FLAC header | Expected convention (MISRC-GUI's, exactly). Checked against the stream; inconsistent files are refused. |
 | Platforms | As MarvinCapture: Windows x64 + arm64, macOS arm64 + x86_64, Linux x64 + arm64 (.deb). x86_64 builds use tape-decode's x86-64-v3 baseline. |
 | CI / packaging | GitHub Actions in the MarvinCapture style (§11) |
 

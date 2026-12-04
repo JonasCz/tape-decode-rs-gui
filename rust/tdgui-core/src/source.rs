@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::flac::read_stream_info;
+use crate::flacmeta::read_flac_info;
 use crate::reader::{open_source, DecodeReader, SampleFormat};
 
 /// Input sample rates the decoder accepts, in Hz (tape-decode `INPUT_RATE_MHZ`).
@@ -50,8 +50,9 @@ impl InputFormat {
 /// cxadc naming conventions). Returns the format if the extension (or a
 /// format token in the name) identifies one, and the rate in Hz if the name
 /// states one (`40msps`, `28.6msps`, `40mhz`, `_40m_`...). FLAC and
-/// MISRC-style names (`12-bit`, `misrc`) default to 40 MHz when no rate is
-/// stated; otherwise the rate is `None`. No file content is inspected.
+/// MISRC-GUI-style names (`rfA_`/`rfB_` prefix, `_8-bit`/`_12-bit`/`_16-bit`,
+/// `misrc`) default to 40 MHz when no rate is stated; otherwise the rate is
+/// `None`. No file content is inspected (a FLAC's own rate: `flacmeta`).
 pub fn guess_format(path: &Path) -> (Option<InputFormat>, Option<f64>) {
     let name = path
         .file_name()
@@ -121,7 +122,13 @@ pub fn guess_format(path: &Path) -> (Option<InputFormat>, Option<f64>) {
             }
         }
     }
-    let misrc_hint = name.contains("misrc") || name.contains("12-bit") || name.contains("12bit");
+    // MISRC-GUI names its RF outputs "rfA_<base>_<8|12|16>-bit.<ext>" or
+    // "<base>_<tag>_<bits>-bit.<ext>"; a rate token appears only when the
+    // channel was resampled, otherwise it is the 40 MSPS ADC rate.
+    let misrc_hint = name.contains("misrc")
+        || name.starts_with("rfa_")
+        || name.starts_with("rfb_")
+        || ["_8-bit", "_12-bit", "_16-bit", "12bit"].iter().any(|t| name.contains(t));
     if rate.is_none() && (format == Some(InputFormat::Flac) || misrc_hint) {
         rate = Some(40e6);
     }
@@ -135,7 +142,7 @@ pub struct SourceDesc {
     pub path: PathBuf,
     pub format: InputFormat,
     pub rf_hz: f64,
-    /// RF samples in the file; 0 if unknown.
+    /// RF samples in the file (FLAC: the real count, checked against the header).
     pub len_samples: u64,
     /// FLAC STREAMINFO rate/total, for information.
     pub flac_header: Option<(u32, u64)>,
@@ -154,25 +161,10 @@ impl SourceDesc {
         let (len_samples, flac_header) = match format.raw_width() {
             Some(width) => (meta.len() / width, None),
             None => {
-                let info = read_stream_info(path)?;
-                if info.channels != 1 {
-                    bail!(
-                        "only mono FLAC input is supported, found {} channels",
-                        info.channels
-                    );
-                }
-                if info.sample_rate == 0 {
-                    bail!("FLAC STREAMINFO states a sample rate of 0");
-                }
-                // D1: MISRC states rate and total divided by 1000; scaling by the
-                // RF/header rate ratio is the identity for an ordinary FLAC.
-                let len = if info.total_samples == 0 {
-                    0
-                } else {
-                    (info.total_samples as f64 * (rf_hz / f64::from(info.sample_rate))).round()
-                        as u64
-                };
-                (len, Some((info.sample_rate, info.total_samples)))
+                // Ordinary FLAC or MISRC-GUI FLAC, checked exactly (flacmeta.rs).
+                let info = read_flac_info(path)?;
+                let (len, _kind) = info.resolve(rf_hz)?;
+                (len, Some((info.sample_rate, info.header_total)))
             }
         };
         // Fail early on files the reader cannot open (e.g. a FLAC symphonia rejects).
@@ -220,5 +212,11 @@ mod tests {
         assert_eq!(g("cap.s8"), (Some(InputFormat::S8), None));
         assert_eq!(g("misrc_capture.raw"), (None, Some(40e6)));
         assert_eq!(g("notes.txt"), (None, None));
+        // MISRC-GUI output names (gui_record.c): unresampled = 40 MSPS.
+        assert_eq!(g("rfA_capture_8-bit.s8"), (Some(InputFormat::S8), Some(40e6)));
+        assert_eq!(g("rfB_capture_16-bit.u16"), (Some(InputFormat::U16Le), Some(40e6)));
+        assert_eq!(g("capture_video_16-bit.s16"), (Some(InputFormat::S16Le), Some(40e6)));
+        assert_eq!(g("capture_hifi_8-bit_10msps.u8"), (Some(InputFormat::U8), Some(10e6)));
+        assert_eq!(g("capture_hifi_rf_16-bit_8.000msps.flac"), (Some(InputFormat::Flac), Some(8e6)));
     }
 }

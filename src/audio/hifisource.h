@@ -39,7 +39,8 @@ public:
 
     // All decoder options with their defaults (td_hifi_defaults_json).
     static QJsonObject defaults();
-    // Format and rate from the file name; rate 0 when the name states none.
+    // Format and rate from the file name (a FLAC: the rate it states itself);
+    // rate 0 when neither states one.
     static bool guess(const QString &path, HiFiParams *params);
 
 private:

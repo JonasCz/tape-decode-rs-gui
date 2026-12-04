@@ -135,7 +135,8 @@ fn golden_session_seek_misrc_flac() {
     let Some(path) = sample(MISRC_FLAC) else { return };
     let source = SourceDesc::open(&path, InputFormat::Flac, 40e6).unwrap();
     assert_eq!(source.flac_header, Some((40_000, 3_009_413)));
-    assert_eq!(source.len_samples, 3_009_413_000);
+    // The real count (RF_TOTAL_SAMPLES / last frame); the header holds it / 1000.
+    assert_eq!(crate::flacmeta::misrc_header_total(source.len_samples), 3_009_413);
     let spec = Spec::new(&source, PROFILE, None).unwrap();
     // 70 s and 74 s are far past the header total of 3,009,413 samples.
     let targets = [400_000_000, 2_800_000_000, 2_960_000_123];

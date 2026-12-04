@@ -1,7 +1,8 @@
 //! tdgui-core: the Rust side of tape-decode-gui. See docs/PLAN.md §3.
 //!
 //! - [`upstream`]: code copied from the tape-decode CLI crate (D1, D2).
-//! - [`source`], [`options`], [`spec`]: inputs and decoder configuration.
+//! - [`source`], [`flacmeta`], [`options`], [`spec`]: inputs (FLAC capture
+//!   rules in `flacmeta`) and decoder configuration.
 //! - [`session`] (preview) and [`export`] (deterministic decode) produce
 //!   [`field::Field`]s.
 //! - [`hifi`]: HiFi RF captures decoded on the fly (tdgui-hifi).
@@ -14,6 +15,7 @@ pub(crate) use upstream::{cli, decode, fields_match, flac, metadata, profiles, r
 pub mod export;
 pub mod ffi;
 pub mod field;
+pub mod flacmeta;
 pub mod hifi;
 pub mod options;
 pub mod session;

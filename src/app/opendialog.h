@@ -32,7 +32,7 @@ private:
     void browseSidecar();
     void browseHiFi();
     void guess();
-    void setHint(bool guessed = false, bool rateStated = false);
+    void setHint(bool guessed = false, bool rateStated = false, bool rateFromFlac = false);
     void updateInfo();
     QLineEdit *m_path;
     QComboBox *m_format;

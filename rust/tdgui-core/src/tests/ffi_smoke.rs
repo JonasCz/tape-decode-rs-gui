@@ -233,3 +233,54 @@ fn header_compiles_as_c_and_cpp() {
         }
     }
 }
+
+#[test]
+fn flac_probe() {
+    use crate::flacmeta::synth::flac_bytes;
+    let dir = scratch_dir("ffi-flac");
+    let samples: Vec<i32> = (0..10_000).map(|i| (i % 200) - 100).collect();
+    let tagged = dir.join("tagged.flac");
+    std::fs::write(
+        &tagged,
+        flac_bytes(40_000, 8, &samples, 4096, 10, &["RF_TOTAL_SAMPLES=10000", "RF_SAMPLE_RATE=40000000"]),
+    )
+    .unwrap();
+    let mixed = dir.join("mixed.flac");
+    std::fs::write(
+        &mixed,
+        flac_bytes(40_000, 8, &samples, 4096, 10_000, &["RF_TOTAL_SAMPLES=10000", "RF_SAMPLE_RATE=40000000"]),
+    )
+    .unwrap();
+    let not_flac = dir.join("x.flac");
+    std::fs::write(&not_flac, b"RIFF....").unwrap();
+    unsafe {
+        let mut info = td_flac_info::default();
+        let mut err = ptr::null_mut();
+        let p = CString::new(tagged.to_str().unwrap()).unwrap();
+        // 0 = the rate the file states.
+        assert_eq!(td_flac_probe(p.as_ptr(), 0.0, &mut info, &mut err), 1);
+        assert!(err.is_null());
+        assert_eq!((info.header_rate, info.header_total, info.stream_total), (40_000, 10, 10_000));
+        assert_eq!((info.stated_rf_hz, info.has_misrc_tags, info.misrc, info.len_samples), (40e6, true, true, 10_000));
+        assert_eq!(td_flac_probe(p.as_ptr(), 20e6, &mut info, &mut err), 0);
+        assert!(take_string(err).contains("RF_SAMPLE_RATE tag states 40 MHz"));
+        let source = td_source_open(p.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, ptr::null_mut());
+        assert_eq!(td_source_len_samples(source), 10_000);
+        td_source_free(source);
+
+        let p = CString::new(mixed.to_str().unwrap()).unwrap();
+        let mut err = ptr::null_mut();
+        assert_eq!(td_flac_probe(p.as_ptr(), 40e6, &mut info, &mut err), 0);
+        assert_eq!(info.stream_total, 10_000);
+        assert!(take_string(err).contains("mixes conventions"));
+        let mut err = ptr::null_mut();
+        assert!(td_source_open(p.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, &mut err).is_null());
+        assert!(take_string(err).contains("mixes conventions"));
+
+        let p = CString::new(not_flac.to_str().unwrap()).unwrap();
+        let mut err = ptr::null_mut();
+        assert_eq!(td_flac_probe(p.as_ptr(), 40e6, &mut info, &mut err), -1);
+        assert!(take_string(err).contains("not a FLAC file"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

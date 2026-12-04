@@ -3,7 +3,7 @@
 // Upstream commit: a2206f011e35135526e9cb42c01570e5eb7ed42c
 // Local changes (each marked `// LOCAL:`):
 //   - D1: the input is wrapped in `StreamInfoTotalHidden`, which reads STREAMINFO's total sample count as 0 (unknown), so symphonia's seek no longer refuses targets past the (MISRC-scaled) header total and the stated-length EOF shortcut in `seek_samples` never triggers.
-//   - D1: appended `StreamInfoHeader`, `parse_stream_info`, `read_stream_info` (header rate/total for the scaled RF length) and the `StreamInfoTotalHidden` wrapper.
+//   - D1: appended `StreamInfoHeader`, `parse_stream_info` and the `StreamInfoTotalHidden` wrapper.
 // See docs/UPSTREAM.md.
 // END-PROVENANCE
 //! FLAC input via symphonia. Decodes a mono FLAC stream to `f32` samples behind
@@ -239,7 +239,7 @@ impl SampleSource for FlacSource {
 // FLAC defines as "unknown": seeks then search the SEEKTABLE / binary search the
 // whole file, and reading continues to the real end of the stream. Nothing else
 // in the stream is altered (the STREAMINFO MD5 is not verified on decode). The
-// RF length is computed separately from the real header ([`read_stream_info`]).
+// RF length is computed separately (`crate::flacmeta`).
 
 /// The STREAMINFO fields tdgui needs, read from the start of a FLAC file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,16 +276,6 @@ pub fn parse_stream_info(prefix: &[u8]) -> Option<StreamInfoHeader> {
         bits_per_sample: ((packed >> 36) & 0x1f) as u32 + 1,
         total_samples: packed & ((1u64 << 36) - 1),
     })
-}
-
-/// Read the STREAMINFO header of the FLAC file at `path`.
-pub fn read_stream_info(path: &std::path::Path) -> Result<StreamInfoHeader> {
-    use std::io::Read as _;
-    let mut prefix = [0u8; STREAMINFO_PREFIX];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut prefix))
-        .with_context(|| format!("failed to read FLAC header of {}", path.display()))?;
-    parse_stream_info(&prefix).context("not a FLAC file (no fLaC marker + STREAMINFO block)")
 }
 
 /// A seekable [`MediaSource`] that reads like its inner source except that the

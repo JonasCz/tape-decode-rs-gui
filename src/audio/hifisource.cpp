@@ -82,6 +82,11 @@ bool HiFiSource::guess(const QString &path, HiFiParams *params)
     double hz = 0;
     if (!td::guessStatedFormat(path, &fmt, &hz))
         return false;
+    // A FLAC states its own RF rate (MISRC-GUI: RF_SAMPLE_RATE tag or kHz header).
+    td::FlacInfo info;
+    if (fmt == td::InputFormat::Flac && td::probeFlac(path, 0, &info, nullptr) != td::FlacCheck::Unreadable
+        && info.statedRfHz > 0)
+        hz = info.statedRfHz;
     params->format = fmt;
     params->rfHz = hz;
     return true;

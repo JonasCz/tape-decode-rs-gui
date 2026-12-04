@@ -145,6 +145,28 @@ bool guessStatedFormat(const QString &path, InputFormat *fmt, double *rfHz)
     return true;
 }
 
+FlacCheck probeFlac(const QString &path, double rfHz, FlacInfo *info, QString *error)
+{
+    td_flac_info c{};
+    char *err = nullptr;
+    const int r = td_flac_probe(path.toUtf8().constData(), rfHz, &c, &err);
+    const QString e = takeString(err);
+    if (error)
+        *error = e;
+    if (info && r >= 0) {
+        info->headerRate = c.header_rate;
+        info->headerTotal = c.header_total;
+        info->bitsPerSample = int(c.bits_per_sample);
+        info->channels = int(c.channels);
+        info->streamTotal = c.stream_total;
+        info->statedRfHz = c.stated_rf_hz;
+        info->misrcTags = c.has_misrc_tags;
+        info->misrc = c.misrc;
+        info->lenSamples = c.len_samples;
+    }
+    return r > 0 ? FlacCheck::Ok : r == 0 ? FlacCheck::Rejected : FlacCheck::Unreadable;
+}
+
 QString coreVersion()
 {
     return QString::fromUtf8(td_core_version());

@@ -31,6 +31,24 @@ bool guessFormat(const QString &path, InputFormat *fmt, double *rfHz);
 // capture); *rfHz is set to 0 otherwise. Returns false when the format is unknown.
 bool guessStatedFormat(const QString &path, InputFormat *fmt, double *rfHz);
 
+// What a FLAC capture states and whether it opens at a given RF rate
+// (td_flac_probe: an ordinary FLAC at that rate, or a MISRC-GUI FLAC whose
+// header rate is the RF rate / 1000; anything else is refused).
+struct FlacInfo {
+    quint32 headerRate = 0;   // STREAMINFO rate, Hz
+    quint64 headerTotal = 0;  // STREAMINFO total (0 = unknown)
+    int bitsPerSample = 0;
+    int channels = 0;
+    quint64 streamTotal = 0;  // samples in the stream (last frame)
+    double statedRfHz = 0;    // RF_SAMPLE_RATE tag, else header rate x 1000 if an RF rate; 0 = none
+    bool misrcTags = false;   // MISRC-GUI RF_* tags present
+    bool misrc = false;       // accepted as a MISRC-GUI FLAC
+    quint64 lenSamples = 0;   // accepted: RF length
+};
+enum class FlacCheck { Unreadable = -1, Rejected = 0, Ok = 1 };
+// rfHz 0 = check at the rate the file states. *error gets the reason unless Ok.
+FlacCheck probeFlac(const QString &path, double rfHz, FlacInfo *info, QString *error);
+
 QString coreVersion();
 QStringList profileNames();
 // Resolved option defaults of a profile, as a JSON object string (may be "{}").
