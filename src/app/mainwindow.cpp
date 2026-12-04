@@ -864,6 +864,7 @@ void MainWindow::selectProfile(const QString &key)
     QSettings().setValue(QStringLiteral("profile/last"), key);
     updateProfileDefaults();
     updateWindowTitle();
+    updateSourceState(); // the settings panel's command line names the profile
     rebuildSpec();
     m_respecTimer.stop(); // already applied
 }
