@@ -33,6 +33,7 @@ struct QueueJob
     qint64 frames = 0;
     double fps = 0;
     QString error;
+    QString note;         // runner status while running, e.g. paused for low disk space
     QString output;       // output file (final, with container extension once known)
     QJsonObject spec;     // what to export (see jobs/jobspec.h)
 
@@ -58,7 +59,7 @@ public:
     bool claim(int worker, QueueJob *job, QString *error = nullptr);
     // Runner updates (also refresh the heartbeat). Returns false if the job
     // was removed or an abort was requested.
-    bool heartbeat(const QString &id, double progress, qint64 frames, double fps);
+    bool heartbeat(const QString &id, double progress, qint64 frames, double fps, const QString &note = QString());
     bool finish(const QString &id, const QString &state, const QString &error, const QString &output = QString());
 
     int staleSeconds = 120;

@@ -1924,6 +1924,7 @@ void MainWindow::showExport(bool chooseFile)
     ctx.markers = m_timeline->markers();
     ctx.range.in = m_timeline->hasIn() ? m_timeline->inPoint() : 0;
     ctx.range.out = m_timeline->hasOut() ? m_timeline->outPoint() : 0;
+    ctx.timeline = m_timeline; // the Queue export window follows in/out live
     const QFileInfo fi(m_open.path);
     ctx.suggestedBase = fi.absolutePath() + QLatin1Char('/') + fi.completeBaseName();
     QSettings s;

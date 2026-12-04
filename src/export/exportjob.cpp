@@ -1,5 +1,6 @@
 #include "export/exportjob.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -140,9 +141,78 @@ void ExportJob::cancel()
 
 ExportResult ExportJob::run()
 {
+    const QDateTime started = QDateTime::currentDateTime();
+    LowSpaceGuard::Options go;
+    go.dir = QFileInfo(m_s.outputPath).absolutePath();
+    go.minFreeBytes = m_s.outputPath.isEmpty() ? 0 : m_s.minFreeBytes;
+    go.hysteresisBytes = m_s.resumeHysteresisBytes;
+    go.checkMs = m_s.diskCheckMs;
+    go.pausedPollMs = m_s.diskPausedPollMs;
+    go.freeSpace = m_s.freeSpace;
+    LowSpaceGuard guard(go);
+    guard.onChange = [this](bool paused, qint64, const QString &msg) {
+        emit message(msg);
+        emit pausedChanged(paused, msg);
+    };
+    ExportResult res = runExport(guard);
+    res.pausedSeconds = guard.pausedSeconds();
+    for (const LowSpaceGuard::Event &e : guard.events())
+        res.pauses += e.paused ? 1 : 0;
+    if (m_s.writeReport && !m_s.outputPath.isEmpty())
+        writeReport(res, guard, started);
+    return res;
+}
+
+void ExportJob::writeReport(ExportResult &res, const LowSpaceGuard &guard, const QDateTime &started)
+{
+    ExportReport rep;
+    rep.info = m_s.reportInfo;
+    rep.outputPath = m_s.outputPath;
+    rep.ffmpeg = m_s.ffmpeg;
+    rep.ffmpegVersion = ffmpegVersionString(m_s.ffmpeg);
+    rep.commandLine = res.commandLine.isEmpty() ? QStringList{m_s.ffmpeg} + m_s.ffmpegArgs : res.commandLine;
+    rep.started = started;
+    rep.pausedSeconds = guard.pausedSeconds();
+    rep.pauses = guard.events();
+    rep.result = res.ok ? QStringLiteral("ok") : res.cancelled ? QStringLiteral("cancelled") : QStringLiteral("error");
+    rep.message = res.ok ? QString() : res.cancelled ? tr("cancelled by the user") : res.error;
+    rep.frames = res.frames;
+    rep.fields = res.fields;
+    rep.blackFrames = res.blackFrames;
+    rep.droppedFrames = res.droppedFrames;
+    rep.framesWithDropouts = res.framesWithDropouts;
+    rep.dropouts = res.dropouts;
+    rep.audioFrames = res.audioFrames;
+    const QFileInfo out(m_s.outputPath);
+    rep.outputBytes = out.exists() ? out.size() : -1;
+    if (rep.outputBytes < 0) {
+        rep.sha256Note = tr("no output file");
+    } else if (!res.ok) {
+        rep.sha256Note = res.cancelled ? tr("skipped: export cancelled") : tr("skipped: export failed");
+    } else {
+        emit message(tr("Computing the SHA-256 of the output…"));
+        QString err;
+        rep.sha256 = sha256OfFile(m_s.outputPath, [this] { return m_cancelled.load(); }, &err);
+        if (rep.sha256.isEmpty())
+            rep.sha256Note = m_cancelled ? tr("skipped: cancelled while hashing") : tr("failed: %1").arg(err);
+    }
+    rep.finished = QDateTime::currentDateTime();
+    rep.wallSeconds = started.msecsTo(rep.finished) / 1000.0;
+    QString err;
+    if (rep.write(&err)) {
+        res.reportPath = ExportReport::jsonPath(m_s.outputPath);
+        emit message(tr("Report written: %1").arg(res.reportPath));
+    } else {
+        emit message(tr("Cannot write the export report: %1").arg(err));
+    }
+}
+
+ExportResult ExportJob::runExport(LowSpaceGuard &guard)
+{
     ExportResult res;
     QElapsedTimer clock;
     clock.start();
+    auto cancelled = [this] { return m_cancelled.load(); };
     const VideoParams vp = m_spec->videoParams();
     const quint64 total = m_source->lengthSamples();
     const quint64 inS = m_s.inSample;
@@ -333,9 +403,12 @@ ExportResult ExportJob::run()
                 return false;
             }
             outFieldIndex += locs.size();
+            bool anyDropout = false;
             for (const FieldPtr &fp : {f.first, f.second}) {
                 if (!fp)
                     continue;
+                res.dropouts += fp->dropouts.size();
+                anyDropout |= !fp->dropouts.isEmpty();
                 res.fields++;
                 res.lastFileLoc = fp->fileLoc;
                 if (tbcLuma) {
@@ -345,6 +418,7 @@ ExportResult ExportJob::run()
                     fieldJson << fp->infoJson;
                 }
             }
+            res.framesWithDropouts += anyDropout ? 1 : 0;
             res.frames++;
         }
         return true;
@@ -444,6 +518,8 @@ ExportResult ExportJob::run()
             f.first = p.first >= 0 && p.first < pendingFields.size() ? pendingFields[p.first] : nullptr;
             f.second = p.second >= 0 && p.second < pendingFields.size() ? pendingFields[p.second] : nullptr;
             if (!f.first || !f.second) {
+                if (started && (f.first || f.second))
+                    res.droppedFrames++;
                 consumed = std::max(consumed, last + 1);
                 continue; // incomplete frame: dropped
             }
@@ -494,7 +570,9 @@ ExportResult ExportJob::run()
 
     double lastEmit = 0;
     while (!eof && !failed) {
-        if (m_cancelled) {
+        // Low disk space: blocks here (nothing more goes to ffmpeg) until
+        // space is back or the export is cancelled.
+        if (m_cancelled || !guard.poll(cancelled)) {
             res.cancelled = true;
             break;
         }
@@ -524,13 +602,17 @@ ExportResult ExportJob::run()
         if (t - lastEmit > 0.25) {
             lastEmit = t;
             const double frac = std::clamp((double(chunk.position) - double(inS)) / range, 0.0, 1.0);
-            emit progress(frac, res.frames, res.frames / std::max(1e-3, t));
+            emit progress(frac, res.frames, res.frames / std::max(1e-3, t - guard.pausedSeconds()));
         }
     }
     if (!failed && !res.cancelled) {
         if (!dispatch(true))
             failed = true;
         while (!failed && !inflight.empty()) {
+            if (!guard.poll(cancelled)) {
+                res.cancelled = true;
+                break;
+            }
             BatchResult r = inflight.front().get();
             inflight.pop_front();
             QVector<ExportFrame> frames = inflightFrames.front();
@@ -573,6 +655,6 @@ ExportResult ExportJob::run()
             res.error = tr("ffmpeg exited with code %1").arg(code);
     }
     res.seconds = clock.elapsed() / 1000.0;
-    emit progress(1.0, res.frames, res.frames / std::max(1e-3, res.seconds));
+    emit progress(1.0, res.frames, res.frames / std::max(1e-3, res.seconds - guard.pausedSeconds()));
     return res;
 }

@@ -179,6 +179,7 @@ void JobsWindow::refresh()
     const QStringList selected = selectedIds();
     m_table->setRowCount(jobs.size());
     int waiting = 0, running = 0;
+    QStringList paused; // runner notes (low disk space)
     for (int i = 0; i < jobs.size(); ++i) {
         const QueueJob &j = jobs[i];
         waiting += j.state == QLatin1String("waiting");
@@ -193,8 +194,12 @@ void JobsWindow::refresh()
         QString state = j.state;
         if (j.abortRequested)
             state += tr(" (aborting)");
+        else if (j.state == QLatin1String("running") && !j.note.isEmpty())
+            state = j.note.startsWith(QLatin1String("Paused")) ? tr("paused") : state;
+        if (j.state == QLatin1String("running") && !j.note.isEmpty())
+            paused << QStringLiteral("%1: %2").arg(j.name.isEmpty() ? j.id : j.name, j.note);
         set(ColName, j.name.isEmpty() ? j.id : j.name, j.id);
-        set(ColState, state, j.error);
+        set(ColState, state, j.error.isEmpty() ? j.note : j.error);
         set(ColProgress, j.state == QLatin1String("waiting") ? QString() : QStringLiteral("%1 %").arg(j.progress * 100, 0, 'f', 1));
         set(ColFps, j.fps > 0 ? QString::number(j.fps, 'f', 1) : QString());
         set(ColWorker, j.pid ? QStringLiteral("%1:%2 #%3").arg(j.host).arg(j.pid).arg(j.worker) : QString());
@@ -208,7 +213,8 @@ void JobsWindow::refresh()
             m_table->selectRow(i);
     }
     m_status->setText(tr("%1 jobs · %2 waiting · %3 running — runners: tape-decode-gui --run-queue \"%4\" [--workers N] [--watch]")
-                          .arg(jobs.size()).arg(waiting).arg(running).arg(queuePath()));
+                          .arg(jobs.size()).arg(waiting).arg(running).arg(queuePath())
+                      + (paused.isEmpty() ? QString() : QStringLiteral("\n") + paused.join(QLatin1Char('\n'))));
 }
 
 QStringList JobsWindow::selectedIds() const

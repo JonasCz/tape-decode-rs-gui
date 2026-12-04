@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFileInfo>
 #include <QTextStream>
 #include <QThread>
 
@@ -11,6 +12,7 @@
 #include <mutex>
 #include <vector>
 
+#include "export/diskspace.h"
 #include "export/exportjob.h"
 #include "export/exportplan.h"
 #include "jobs/jobqueue.h"
@@ -52,6 +54,15 @@ bool runOne(JobQueue &queue, const QueueJob &job, int worker)
         return false;
     }
     say(tag + QStringLiteral(": exporting to ") + es.outputPath);
+    {
+        // Headless: no question; warn, and rely on the low-space pause.
+        const QString dir = QFileInfo(es.outputPath).absolutePath();
+        const qint64 free = diskspace::freeBytes(dir);
+        const qint64 need = es.reportInfo.estimatedBytes;
+        if (free >= 0 && need > free)
+            say(tag + QStringLiteral(": warning: needs about %1, only %2 free on %3")
+                          .arg(diskspace::formatBytes(double(need)), diskspace::formatBytes(double(free)), diskspace::volumeRoot(dir)));
+    }
     ExportJob exportJob(ctx.export_.source, ctx.export_.spec, es);
 
     // Heartbeat thread: keeps the claim alive (also while ffmpeg finishes) and
@@ -63,6 +74,15 @@ bool runOne(JobQueue &queue, const QueueJob &job, int worker)
     std::atomic<bool> abortedByQueue{false};
     std::mutex m;
     std::condition_variable cv;
+    QString note; // guarded by m
+    QObject::connect(&exportJob, &ExportJob::pausedChanged, [&](bool paused, const QString &msg) {
+        say(tag + QStringLiteral(": ") + msg);
+        {
+            std::lock_guard<std::mutex> l(m);
+            note = paused ? msg : QString();
+        }
+        cv.notify_all(); // publish the state now
+    });
     QObject::connect(&exportJob, &ExportJob::progress, [&](double f, qint64 n, double r) {
         fraction = f;
         frames = n;
@@ -74,8 +94,9 @@ bool runOne(JobQueue &queue, const QueueJob &job, int worker)
             cv.wait_for(l, std::chrono::seconds(3));
             if (!running)
                 break;
+            const QString n = note;
             l.unlock();
-            const bool keepGoing = queue.heartbeat(job.id, fraction, frames, fps);
+            const bool keepGoing = queue.heartbeat(job.id, fraction, frames, fps, n);
             if (!keepGoing || g_stop) {
                 abortedByQueue = !keepGoing;
                 exportJob.cancel();
@@ -91,6 +112,10 @@ bool runOne(JobQueue &queue, const QueueJob &job, int worker)
     cv.notify_all();
     beat.join();
 
+    if (r.pausedSeconds > 0)
+        say(tag + QStringLiteral(": paused %1 time(s) for low disk space, %2 s in total").arg(r.pauses).arg(r.pausedSeconds, 0, 'f', 0));
+    if (!r.reportPath.isEmpty())
+        say(tag + QStringLiteral(": report ") + r.reportPath);
     if (r.ok) {
         say(tag + QStringLiteral(": done, %1 frames in %2 s").arg(r.frames).arg(r.seconds, 0, 'f', 1));
         queue.finish(job.id, QStringLiteral("done"), QString(), es.outputPath);

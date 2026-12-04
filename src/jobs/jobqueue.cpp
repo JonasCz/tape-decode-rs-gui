@@ -39,6 +39,8 @@ QJsonObject QueueJob::toJson() const
         o["progress"] = QJsonObject{{"fraction", progress}, {"frames", double(frames)}, {"fps", fps}};
     if (!error.isEmpty())
         o["error"] = error;
+    if (!note.isEmpty())
+        o["note"] = note;
     return o;
 }
 
@@ -64,6 +66,7 @@ QueueJob QueueJob::fromJson(const QJsonObject &o)
     j.frames = qint64(pr["frames"].toDouble());
     j.fps = pr["fps"].toDouble();
     j.error = o["error"].toString();
+    j.note = o["note"].toString();
     return j;
 }
 
@@ -208,6 +211,7 @@ bool JobQueue::claim(int worker, QueueJob *out, QString *error)
             j.frames = 0;
             j.fps = 0;
             j.error.clear();
+            j.note.clear();
             *out = j;
             found = true;
             return true;
@@ -217,7 +221,7 @@ bool JobQueue::claim(int worker, QueueJob *out, QString *error)
     return ok && found;
 }
 
-bool JobQueue::heartbeat(const QString &id, double progress, qint64 frames, double fps)
+bool JobQueue::heartbeat(const QString &id, double progress, qint64 frames, double fps, const QString &note)
 {
     bool keepGoing = false;
     modify([&](QVector<QueueJob> &jobs) {
@@ -230,6 +234,7 @@ bool JobQueue::heartbeat(const QString &id, double progress, qint64 frames, doub
             j.progress = progress;
             j.frames = frames;
             j.fps = fps;
+            j.note = note;
             keepGoing = !j.abortRequested;
             return true;
         }
@@ -247,6 +252,7 @@ bool JobQueue::finish(const QString &id, const QString &state, const QString &er
             j.state = state;
             j.error = error;
             j.abortRequested = false;
+            j.note.clear();
             j.finished = j.heartbeat = nowIso();
             if (!output.isEmpty())
                 j.output = output;
