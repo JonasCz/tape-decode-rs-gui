@@ -114,6 +114,52 @@ unsafe fn dot_avx2(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
+/// Two dot products sharing one input: (Σ a·x, Σ b·x).
+#[inline]
+pub fn dot2(a: &[f32], b: &[f32], x: &[f32]) -> (f32, f32) {
+    let n = a.len().min(b.len()).min(x.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if avx2_fma() {
+            // SAFETY: the CPU supports AVX2 and FMA (checked at run time).
+            return unsafe { dot2_avx2(&a[..n], &b[..n], &x[..n]) };
+        }
+    }
+    (dot_portable(&a[..n], &x[..n]), dot_portable(&b[..n], &x[..n]))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dot2_avx2(a: &[f32], b: &[f32], x: &[f32]) -> (f32, f32) {
+    use std::arch::x86_64::*;
+    unsafe fn hsum(v: __m256) -> f32 {
+        let q = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+        let q = _mm_add_ps(q, _mm_movehl_ps(q, q));
+        _mm_cvtss_f32(_mm_add_ss(q, _mm_shuffle_ps(q, q, 1)))
+    }
+    let n = a.len();
+    let (pa, pb, px) = (a.as_ptr(), b.as_ptr(), x.as_ptr());
+    let mut ra = [_mm256_setzero_ps(); 2];
+    let mut rb = [_mm256_setzero_ps(); 2];
+    let mut i = 0;
+    while i + 16 <= n {
+        for j in 0..2 {
+            let v = _mm256_loadu_ps(px.add(i + 8 * j));
+            ra[j] = _mm256_fmadd_ps(_mm256_loadu_ps(pa.add(i + 8 * j)), v, ra[j]);
+            rb[j] = _mm256_fmadd_ps(_mm256_loadu_ps(pb.add(i + 8 * j)), v, rb[j]);
+        }
+        i += 16;
+    }
+    let mut sa = hsum(_mm256_add_ps(ra[0], ra[1]));
+    let mut sb = hsum(_mm256_add_ps(rb[0], rb[1]));
+    while i < n {
+        sa += a[i] * x[i];
+        sb += b[i] * x[i];
+        i += 1;
+    }
+    (sa, sb)
+}
+
 /// Portable version: 16 independent lanes, which LLVM vectorises.
 fn dot_portable(a: &[f32], b: &[f32]) -> f32 {
     let mut acc = [0.0f32; 16];
@@ -254,8 +300,9 @@ impl ComplexDecimator {
         for i in 0..len {
             let c = ((first + i as i64) * self.factor as i64 - self.half as i64 - x_start) as usize;
             let w = &x[c..c + taps];
-            out_re.push(dot(&self.re, w));
-            out_im.push(dot(&self.im, w));
+            let (r, i) = dot2(&self.re, &self.im, w);
+            out_re.push(r);
+            out_im.push(i);
         }
         (out_re, out_im)
     }

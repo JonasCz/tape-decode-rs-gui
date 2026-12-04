@@ -191,11 +191,11 @@ impl FrontEnd {
             }
             None => rf,
         };
-        let mut a192: [Vec<f32>; 2] = [vec![0.0; p.a192.1], vec![0.0; p.a192.1]];
-        let mut dc = [0.0f32; 2];
         let core = (MARGIN_192K as usize, p.a192.1 - MARGIN_192K as usize);
-        for (i, ch) in self.channels.iter().enumerate() {
-            let Some(ch) = ch else { continue };
+        // The two carriers are independent until dropout compensation:
+        // demodulate them on two threads (halves the latency of a seek).
+        let run = |ch: &Option<Channel>| -> (Vec<f32>, f32) {
+            let Some(ch) = ch else { return (vec![0.0; p.a192.1], 0.0) };
             let (re, im) = ch.bandpass.process(xb, p.b.0, p.complex.0, p.complex.1);
             let d = demod(&re, &im, self.rate_d, ch.carrier, ch.deviation);
             let mut a = self.rs1.process(&d, p.demod.0, p.a192.0, p.a192.1);
@@ -203,9 +203,19 @@ impl FrontEnd {
             let slice = &a[core.0..core.1];
             let mean = (slice.iter().map(|&v| f64::from(v)).sum::<f64>() / slice.len() as f64) as f32;
             a.iter_mut().for_each(|v| *v -= mean);
-            dc[i] = mean;
-            a192[i] = a;
-        }
+            (a, mean)
+        };
+        let ((l, dl), (r, dr)) = if self.channels.iter().all(Option::is_some) {
+            std::thread::scope(|s| {
+                let h = s.spawn(|| run(&self.channels[1]));
+                let l = run(&self.channels[0]);
+                (l, h.join().expect("demodulator thread"))
+            })
+        } else {
+            (run(&self.channels[0]), run(&self.channels[1]))
+        };
+        let mut a192 = [l, r];
+        let dc = [dl, dr];
         let [l, r] = &mut a192;
         compensate(&self.doc, l, r, p.a192.0, self.mode, self.doc_mode);
         if let Some(hs) = &self.headswitch {
