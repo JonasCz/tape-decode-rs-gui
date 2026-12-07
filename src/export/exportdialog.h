@@ -1,4 +1,4 @@
-// Export window, "Queue export…" (plan §4.8, §6 M6/M7): output file, range
+// Export window, "Export…" (plan §4.8, §6 M6/M7): output file, range
 // summary, the key export options, audio tracks, an in-window export queue,
 // progress and cancel; the ffmpeg command and log under "Details". The options
 // shown here are bound live to the SettingsModel keys (export_profile,

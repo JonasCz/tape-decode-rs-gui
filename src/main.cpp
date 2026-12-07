@@ -50,7 +50,9 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
-    QApplication::setApplicationDisplayName(QStringLiteral("Jonas's Tape-decode GUI"));
+    // Short name for window titles and the macOS application menu (QSettings
+    // use the organization and application names above, which stay as they are).
+    QApplication::setApplicationDisplayName(QStringLiteral("Tape Decode"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tape-decode-gui.svg")));
 

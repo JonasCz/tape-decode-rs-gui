@@ -67,9 +67,14 @@ public:
     bool start();           // opens the sink (resets the renderer)
     void stop();
     bool isRunning() const { return m_sink != nullptr; }
+    // Internal mute while playback is behind (drops queued audio).
     void setMuted(bool muted);
     bool isMuted() const { return m_muted; }
     void setVolume(double v);
+    // The user's Mute: the sink plays silence (volume 0) but keeps running,
+    // so it stays the playback clock and the level meters keep moving.
+    void setUserMuted(bool muted);
+    bool isUserMuted() const { return m_userMuted; }
     // Render the frame's audio (monitor track) and queue it for playback.
     void pushFrame(const FramePtr &frame);
     // Queue audio for a nominal RF span (drop-frames mode: audio from the clock).
@@ -101,6 +106,7 @@ private:
     qint64 m_outIndex = 0;
     bool m_muted = false;
     double m_volume = 1.0;
+    bool m_userMuted = false;
     QByteArray m_pending;
     QVector<float> m_peaks;
 };

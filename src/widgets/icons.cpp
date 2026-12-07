@@ -231,4 +231,103 @@ QIcon warning()
     });
 }
 
+QIcon play()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawPolygon(QPolygonF({QPointF(4, 2), QPointF(14, 8), QPointF(4, 14)}));
+    });
+}
+
+QIcon pause()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawRect(QRectF(4, 2.5, 3, 11));
+        p.drawRect(QRectF(9, 2.5, 3, 11));
+    });
+}
+
+namespace {
+void speaker(QPainter &p, const QColor &fg)
+{
+    p.setPen(Qt::NoPen);
+    p.setBrush(fg);
+    p.drawPolygon(QPolygonF({QPointF(1.5, 6), QPointF(4.5, 6), QPointF(8.5, 2.5), QPointF(8.5, 13.5), QPointF(4.5, 10),
+                             QPointF(1.5, 10)}));
+}
+void framedWindow(QPainter &p, const QColor &fg)
+{
+    p.setPen(QPen(fg, 1.3));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(QRectF(1.5, 2.5, 13, 11), 1.5, 1.5);
+}
+} // namespace
+
+QIcon volume()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        speaker(p, fg);
+        p.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap));
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(7, 5, 5, 6), -60 * 16, 120 * 16);
+        p.drawArc(QRectF(6, 2.5, 9, 11), -60 * 16, 120 * 16);
+    });
+}
+
+QIcon muted()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        speaker(p, fg);
+        p.setPen(QPen(fg, 1.5, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(QPointF(10.5, 5.5), QPointF(15, 10.5));
+        p.drawLine(QPointF(15, 5.5), QPointF(10.5, 10.5));
+    });
+}
+
+QIcon sidebarLeft()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        framedWindow(p, fg);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawRect(QRectF(2, 3, 4.5, 10));
+    });
+}
+
+QIcon sidebarRight()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        framedWindow(p, fg);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawRect(QRectF(9.5, 3, 4.5, 10));
+    });
+}
+
+QIcon panelBottom()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        framedWindow(p, fg);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawRect(QRectF(2, 9, 12, 4));
+    });
+}
+
+QIcon legend()
+{
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(QPen(fg, 1.3));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QRectF(1.5, 1.5, 13, 13));
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawEllipse(QRectF(7.1, 4, 1.8, 1.8));
+        p.drawRect(QRectF(7.2, 6.8, 1.6, 5.4));
+    });
+}
+
 } // namespace icons

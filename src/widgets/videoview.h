@@ -32,6 +32,10 @@ public:
     // under it (messageActionClicked when clicked).
     void setMessage(const QString &message, const QString &action = QString());
     void setBusy(bool busy);
+    // Empty state (no capture open): an "Open RF Capture…" button and the
+    // recent files (emptyClicked / recentFileClicked).
+    void setEmptyState(bool empty);
+    void setRecentFiles(const QStringList &files);
 
     Picture picture() const { return m_picture; }
     Range range() const { return m_range; }
@@ -49,12 +53,14 @@ signals:
     // Clicked while nothing is shown (no capture open): offer to open one.
     void emptyClicked();
     void messageActionClicked();
+    void recentFileClicked(const QString &path);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     QRect sourceRect() const;          // part of the woven frame shown (range)
@@ -63,6 +69,7 @@ private:
     int frameLineAt(const QPointF &pos) const;
     void requestScaled(const QImage &img, const QSize &size, qreal dpr);
     void onScaled();
+    void updateEmptyPanel();
 
     FramePtr m_frame;
     QImage m_image;
@@ -79,6 +86,9 @@ private:
     QRect m_actionRect; // where the action link was painted
     int m_hoverLine = -1;
     bool m_lineMarkerVisible = true;
+    bool m_empty = true;
+    QWidget *m_emptyPanel = nullptr;
+    QWidget *m_recentBox = nullptr; // the "Recent" heading and one button per file
     mutable QImage m_layoutCache;
     mutable bool m_layoutDirty = true;
     // The laid-out picture scaled to the target's device pixels (worker thread).

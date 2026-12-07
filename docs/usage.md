@@ -6,16 +6,24 @@ an in/out range to video. For installing and building see the [README](../README
 
 ![Main window](images/main-window.jpg)
 
-The window has the picture in the centre, the **Settings** dock on the left, the **Scopes** dock on the right
-(waveform, line scope, vectorscope) and the **Timeline** dock at the bottom (audio waveform strip above the
-timeline). The transport toolbar sits at the top; it also carries the status line (messages, play state,
-errors, buffer, capture info): there is no status bar. Docks can be moved, floated or hidden (View menu); the
-layout is remembered.
+The window has the picture in the centre, the **Decode Settings** panel on the left, the **Scopes** panel on
+the right (waveform, line scope, vectorscope) and the **Timeline** panel at the bottom (audio waveform strip
+above the timeline). The transport bar sits at the top; it also carries the status line (messages, errors, play
+state): there is no status bar. The panels have no title bars; show or hide them with the three buttons at the
+right end of the transport bar or *View ▸ Show Decode Settings / Show Scopes / Show Timeline*
+(`Ctrl+Alt+1` / `2` / `3`, also in the *Window* menu). Their sizes are remembered.
+
+Menus: *File* (open, save, close, *Quick Export…*, *Export…*), *Edit* (*Copy Frame*, *Save Frame as PNG…*),
+*Playback*, *Mark* (in/out points, markers), *Audio* (audio tracks, *Mute*), *View* (picture options, zoom,
+panels, full screen), *Window* (*Minimize*, *Zoom*/*Maximize*, *Jobs…*, panels) and *Help*.
+
+With no capture open, the picture shows an **Open RF Capture…** button and the recent files: click one to open
+it (a capture with an auto-saved project reopens as it was).
 
 ## Opening a capture
 
-Choose the capture with *File > Open RF capture* (`Ctrl+O`), the folder button of the **Source** panel (top of
-the Settings dock), *File > Open recent*, a click in the empty picture, by dropping it on the window, or give it
+Choose the capture with *File ▸ Open RF Capture…* (`Ctrl+O`), the folder button of the **Source** section (top of
+the Decode Settings panel), *File ▸ Open Recent*, the button or a recent file in the empty picture, by dropping it on the window, or give it
 on the command line (`tape-decode-gui capture.flac`). It opens at once with the format and rate guessed from its
 name and the sidecar / HiFi RF files guessed next to it; the Source panel shows what was used, and changing it
 reopens the capture. A `.tdproj` chosen the same way opens as a project ([Projects](#projects)).
@@ -198,28 +206,28 @@ Choose what is shown in the **View** menu:
 
 | Menu | Options |
 |---|---|
-| Preview fields | Frame (woven), Split fields, First field, Second field, Stretched field |
-| Preview chroma | Decoded (luma + chroma), Composite / luma only, Chroma only (disabled when the decode has no separate chroma TBC) |
-| Preview frame | Active (the active area), Full (the whole 4fsc frame, including blanking and VBI) |
+| Fields | Woven Frame, Split Fields, First Field Only, Second Field Only, First Field Stretched |
+| Colour | Decoded (luma + chroma), Luma Only (composite formats: the composite signal), Chroma Only (disabled when the decode has no separate chroma TBC) |
+| Area | Active Picture (the active area), Full Frame with Blanking (the whole 4fsc frame, including blanking and VBI) |
 
-Toggles: *Aspect-ratio correction* (on), *Dropout overlay* (on; RF-detected dropouts), *Active-area guides*
-(off), *Quality graph on timeline* (on).
+Toggles: *Aspect Ratio Correction* (on), *Dropout Overlay* (on; RF-detected dropouts), *Active Area Guides*
+(off), *Quality Graph on Timeline* (off).
 
-With *Preview chroma ▸ Composite / luma only* (and with the *Luma only* preview setting) the preview neither decodes
+With *Colour ▸ Luma Only* (and with the *Luma only* preview setting) the preview neither decodes
 the chroma TBC nor runs the chroma decoder, so it decodes faster (about 30 % less decode time for a VHS
 capture). Switching back to a colour view decodes the cached frames again with chroma.
 
 **Zoom.** `Ctrl+0` or *Zoom to fit*; *Zoom 1:1*; `Ctrl` + mouse wheel zooms the picture (10% to 800%).
 
-**Line selection.** In the *Frame (woven)* picture, click (or click and drag) on the picture to pick a frame
+**Line selection.** In the *Woven Frame* picture, click (or click and drag) on the picture to pick a frame
 line. The *Line scope* tab opens and shows that line.
 
-**Full screen.** *View ▸ Full screen* (`F11`) shows only the picture; `Esc` or `F11` returns to the previous
-layout (docks and toolbars as they were). The keyboard shortcuts keep working in full screen.
+**Full screen.** *View ▸ Full Screen* (`F11`) shows only the picture; `Esc` or `F11` returns to the previous
+layout (panels as they were). The keyboard shortcuts keep working in full screen.
 
-**Saving a frame.** *View ▸ Copy frame* (`Ctrl+C`, when no text field has the focus) copies the displayed
-frame to the clipboard, and *View ▸ Save frame as PNG…* (`Ctrl+Shift+F`) saves it. Both use the decoded frame
-at full resolution as laid out by the *Preview fields* and *Preview frame* options (not the scaled view). The suggested file
+**Saving a frame.** *Edit ▸ Copy Frame* (`Ctrl+C`, when no text field has the focus) copies the displayed
+frame to the clipboard, and *Edit ▸ Save Frame as PNG…* (`Ctrl+Shift+F`) saves it. Both use the decoded frame
+at full resolution as laid out by the *Fields* and *Area* options (not the scaled view). The suggested file
 name is the capture name plus the timecode (`capture_00-01-02.120.png`); the folder is remembered.
 
 ### Scopes
@@ -237,17 +245,21 @@ stops on is always shown). The waveform and vectorscope are computed on a worker
 
 ### Status and time display
 
-The right of the transport bar is one fixed-width block: the RF time of the current frame (`hh:mm:ss.mmm`; its
-tooltip has the RF sample number), the frame number (relative to the in point when one is set, otherwise
-approximate), the sync confidence and the bPSNR of the first field. Click the time to open *Go to time or
-frame* (`Ctrl+G`).
+The transport bar holds, from left to right: the transport buttons (go to start, previous frame, Play/Pause,
+next frame, go to end, loop, mute), the timecode of the current frame (`hh:mm:ss.mmm`, framed; its tooltip has
+the RF sample number; click it to open *Go to Time or Frame*, `Ctrl+G`), transient messages (saved, restored,
+settings applied, ...) for a few seconds, and on the right a warning button when there was an error, the play
+state (*Buffering 1.2 of 3 s*, *Playing · 25.0 fps*, *Slow motion · 13.1 of 25 fps*) and, only while playing,
+the read-ahead (*Buffer 21 frames · decoding 13.7 fps*: frames decoded ahead, preview decode speed). Long texts
+are shortened; the tooltip has the full text and, for messages that name a file, its path. The timecode is
+hidden while no capture is open; the capture itself (format, rate, profile) is shown in the Source section and
+the window title (*capture — profile*).
 
-To its left, the transport bar holds the status line (there is no status bar at the bottom), from right to left:
-the capture (format, rate, profile, system and frame rate; the tooltip adds the path and field size), the
-read-ahead state (*buffered n · r fps*: frames decoded ahead, preview decode speed), a warning button when there
-was an error, the play state while playing, and transient messages (saved, restored, settings applied, ...)
-next to the transport buttons for a few seconds. Long texts are shortened; the tooltip has the full text and, for
-messages that name a file, its path.
+The line under the picture shows the frame number (relative to the in point when one is set, otherwise
+approximate), the sync confidence and the bPSNR of the first field.
+
+Under the timeline: set in / set out / clear, the in/out readout (*In*, *Out*, *Duration* and the frame
+count), the marker buttons and, at the right, the legend of the timeline colours (ⓘ).
 
 Errors (decode errors, an audio file that cannot be opened, invalid decoder settings) appear as a message for a
 few seconds and stay behind the warning button: click it for the last error and its time, with the earlier ones
@@ -320,9 +332,10 @@ before.
 
 | Button / key | Action |
 |---|---|
-| Play / stop (`Space`) | Starts playback (after the playback buffer, below) or stops it |
-| Play (`L`) / Stop (`K`) | Play forward / stop. Reverse play (`J`) is not supported. |
-| Loop in/out (`Ctrl+L`, loop button) | While on, Play jumps back to the in point (or the start) when it reaches the out point (or the end) and goes on. Remembered. |
+| Play / Pause (`Space`) | Starts playback (after the playback buffer, below) or pauses it (the position stays) |
+| Play (`L`) / Pause (`K`) | Play forward / pause. Reverse play (`J`) is not supported. |
+| Loop In/Out (`Ctrl+L`, loop button) | While on, Play jumps back to the in point (or the start) when it reaches the out point (or the end) and goes on. Remembered. |
+| Mute (`Ctrl+Shift+M`, speaker button, *Audio ▸ Mute*) | Silences the audio (playback timing and the level meters are unchanged). Remembered. There is no volume control: use the system's. |
 
 Decoding may be slower than real time (roughly 0.4x for PAL VHS on four cores, faster on a desktop). The
 **Playback buffer** setting (*Preview quality* group, default 15 s, 0 to 120) says how many seconds of video
@@ -402,8 +415,10 @@ capture).
 
 ## Export
 
-Open *File > Export* (`Ctrl+E`). The dialog is not modal; the main window stays usable but preview decoding
-pauses while an export runs.
+*File ▸ Quick Export…* (`Ctrl+E`) asks for the output file and runs the export with the current settings
+behind a progress dialog. *File ▸ Export…* (`Ctrl+Shift+E`) opens the Export window with all options, the
+ffmpeg command and an export queue. The window is not modal; the main window stays usable but preview
+decoding pauses while an export runs.
 
 ![Export dialog](images/export-dialog.jpg)
 
@@ -465,7 +480,7 @@ capture. *skip* leaves such stretches out. Side outputs (`.tbc`) contain only de
 **Export now / job queue.** *Export* runs the export in this window (the table lists the exports run here).
 *Add to job queue* appends the export as a job to the job queue file instead (see below).
 
-**Several exports of one capture** (*Queue export*, `Ctrl+Shift+E`). The window is not modal and follows the
+**Several exports of one capture** (*File ▸ Export…*, `Ctrl+Shift+E`). The window is not modal and follows the
 timeline: set in/out, *Add to export queue*, move in/out, add the next one, and so on; *Start* runs them one
 after the other. Each queued export keeps the range, options and audio tracks it was added with. The suggested
 output name carries the range (`capture_12m03s-45m10s.mkv`) and never repeats a queued output, a job queue
@@ -481,7 +496,7 @@ logs the warning.
 
 **Low disk space while exporting.** Every 2 s the export checks the free space of the output disk. At or below
 *Pause below free space* it pauses: nothing more is decoded or written, ffmpeg is kept waiting (nothing is
-lost), and the progress dialog, the Queue export window and the Jobs window say *Paused: only 9.6 GB free on
+lost), and the progress dialog, the Export window and the Jobs window say *Paused: only 9.6 GB free on
 /media/x (needs 10 GB). Free up space to continue.* It checks again every 5 s and resumes by itself once more
 than the threshold + 1 GB is free. *Cancel* works while paused. Pauses are logged in the export report.
 
@@ -513,7 +528,7 @@ settings, audio tracks, range and output, so the GUI state can change after queu
 
 - **Adding jobs:** *Add to job queue* in the Export window, or `--enqueue <queue> --output <file>` in scripted
   mode. Jobs can be added while workers are running.
-- **Jobs window** (File ▸ *Jobs…*, `Ctrl+J`): pick the queue file (default `queue.tdjobs` in the application
+- **Jobs window** (*Window ▸ Jobs…*, `Ctrl+J`): pick the queue file (default `queue.tdjobs` in the application
   data folder), see each job's state, progress, fps and the worker (`host:pid #worker`) that runs it;
   *Up/Down* reorder waiting jobs, *Reset* puts finished/failed jobs back to waiting, *Abort* asks the worker
   to stop (a waiting job is marked aborted), *Remove*, *Clear finished*, *Show output*. *Start runner* starts
@@ -549,7 +564,7 @@ decoder defaults. Jobs embed the same project JSON.
 
 ## Keyboard shortcuts
 
-*Help ▸ Keyboard shortcuts* (`F1`, `Ctrl+/`) lists every shortcut from the menus (so it is always current),
+*Help ▸ Keyboard Shortcuts* (`F1`, `Ctrl+/`) lists every shortcut from the menus (so it is always current),
 with a filter box, plus the mouse actions. The main ones:
 
 | Key | Action |
@@ -557,11 +572,13 @@ with a filter box, plus the mouse actions. The main ones:
 | `Ctrl+O` / `Ctrl+Shift+O` | Open RF capture / open project |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save project / save project as |
 | `Ctrl+W` | Close capture |
-| `Ctrl+E` / `Ctrl+Shift+E` | Export / Queue export |
+| `Ctrl+E` / `Ctrl+Shift+E` | Quick Export (choose the file, then it runs) / Export window |
 | `Ctrl+J` | Jobs |
 | `Ctrl+Q` | Quit |
-| `Space` | Play / stop |
-| `L` / `K` | Play / stop (`J`, reverse play, is not supported) |
+| `Space` | Play / Pause |
+| `L` / `K` | Play / Pause (`J`, reverse play, is not supported) |
+| `Ctrl+Shift+M` | Mute on or off |
+| `Ctrl+Alt+1` / `2` / `3` | Show or hide Decode Settings / Scopes / Timeline |
 | `Ctrl+L` | Loop in/out on or off |
 | `Left` / `Right` | Previous / next frame |
 | `Alt+Left` / `Alt+Right` | Back / forward 50 frames |

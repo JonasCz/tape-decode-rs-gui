@@ -1,8 +1,8 @@
-// One-shot export ("Export…", Ctrl+E): the output file was already chosen by
+// One-shot export ("Quick Export…", Ctrl+E): the output file was already chosen by
 // the caller; this prepares the export from the current settings, runs it in a
 // worker thread behind a modal progress dialog (progress, frames · fps · time
 // left, Cancel) and reports the outcome. No queue, no options: those live in
-// the full Export window ("Queue export…").
+// the full Export window ("Export…").
 #pragma once
 
 #include <QString>

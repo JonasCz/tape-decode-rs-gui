@@ -69,8 +69,8 @@ public:
     // withIndex = false leaves fieldIndex empty (serialising it is slow).
     Project currentProject(bool withIndex = true) const;
     ExportDialog *exportDialog();
-    // chooseFile = true: Export (ask for the file, then run it with a progress
-    // dialog); false: Queue export (the full export window; scripts use it).
+    // chooseFile = true: Quick Export (ask for the file, then run it with a
+    // progress dialog); false: Export (the full export window; scripts use it).
     void showExport(bool chooseFile = true);
     JobsWindow *showJobs();
     QString projectPath() const { return m_projectPath; }
@@ -140,8 +140,13 @@ private:
     void rememberSettings();
     void fillRecentMenu();
     void addRecent(const QString &path);
+    // Recent files that still exist (QSettings "recent/files"), newest first.
+    QStringList recentFiles() const;
+    // A capture with an auto-saved project reopens as it was; otherwise it
+    // opens with guessed options (a .tdproj opens as a project).
+    void openRecent(const QString &path);
     void closeCapture();
-    // Export (Ctrl+E): the file, then straight to a progress dialog.
+    // Quick Export (Ctrl+E): the file, then straight to a progress dialog.
     void runExport();
     void setExporting(bool running);
     void seekFrames(int frames);
@@ -149,7 +154,8 @@ private:
     void showShortcuts();
     // Enable what needs an open capture.
     void updateSourceState();
-    // "<project or capture> — <profile> — Jonas's Tape-decode GUI".
+    // "<project or capture> — <profile>"; Qt appends the display name
+    // ("Tape Decode") on Linux and Windows, macOS shows it in the menu bar.
     void updateWindowTitle();
     QString profileDisplayName() const;
     // A transient message in the transport bar; its tooltip is the full text
@@ -158,6 +164,8 @@ private:
     // An error: a transient message, and kept behind the transport bar's warning button.
     void reportError(const QString &message);
     void showErrors();
+    // Play/Pause: icon, text and tooltip for the playback state.
+    void updatePlayAction();
     // The in/out readout under the timeline and the loop range.
     void updateInOut();
     void setFullScreenMode(bool on);
@@ -169,6 +177,8 @@ private:
     PlaybackController *m_playback = nullptr;
     AudioWaveform *m_wave = nullptr;
     QAction *m_playAction = nullptr;
+    QAction *m_muteAction = nullptr;
+    QMenu *m_editMenu = nullptr;         // Edit; Preferences… goes at its bottom on Linux/Windows
     QDoubleSpinBox *m_offsetMs = nullptr; // in the Source panel's Audio section
     QLabel *m_playState = nullptr;
     SourcePanel *m_sourcePanel = nullptr;
@@ -211,6 +221,7 @@ private:
     QToolBar *m_transport = nullptr;
     QToolBar *m_timelineBar = nullptr;
     QToolButton *m_timeLabel = nullptr; // the timecode; click: Go to
+    QAction *m_timeAction = nullptr;    // its place in the transport bar (hidden without a capture)
     QLabel *m_offsetLabel = nullptr;
     QLabel *m_inOutLabel = nullptr;
     QToolButton *m_errorButton = nullptr;
@@ -225,8 +236,8 @@ private:
     QByteArray m_preFullScreenState;
     QRect m_preFullScreenRect;
     bool m_preFullScreenMaximized = false;
-    QLabel *m_frameLabel = nullptr;
-    ElidedLabel *m_infoLabel = nullptr;
+    QLabel *m_frameLabel = nullptr;     // frame number, sync, bPSNR: the line under the picture
+    QWidget *m_pictureInfo = nullptr;   // that line's strip
     QLabel *m_bufferLabel = nullptr;
     QTimer m_seekTimer;
     quint64 m_pendingSeek = 0;

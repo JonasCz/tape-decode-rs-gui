@@ -108,11 +108,11 @@ void TestExportDialog::optionsBoundToSettings()
     model.setExternalDisabled(QStringLiteral("export_chapters"), QString());
     QVERIFY(chapters->isEnabled());
 
-    // "More export settings…"
+    // "More Export Settings…"
     QSignalSpy more(&d, &ExportDialog::moreSettingsRequested);
     QPushButton *moreButton = nullptr;
     for (QPushButton *b : d.findChildren<QPushButton *>())
-        if (b->text().startsWith(QStringLiteral("More export settings")))
+        if (b->text().startsWith(QStringLiteral("More Export Settings")))
             moreButton = b;
     QVERIFY(moreButton);
     moreButton->click();

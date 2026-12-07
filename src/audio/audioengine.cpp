@@ -164,7 +164,7 @@ bool AudioEngine::start()
     m_format = fmt;
     m_sink = new QAudioSink(dev, fmt, this);
     m_sink->setBufferSize(int(fmt.bytesForDuration(400000)));
-    m_sink->setVolume(m_volume);
+    m_sink->setVolume(m_userMuted ? 0.0 : m_volume);
     m_device = m_sink->start();
     m_renderer.reset();
     ensureRenderer(track);
@@ -205,7 +205,14 @@ void AudioEngine::setVolume(double v)
 {
     m_volume = v;
     if (m_sink)
-        m_sink->setVolume(v);
+        m_sink->setVolume(m_userMuted ? 0.0 : v);
+}
+
+void AudioEngine::setUserMuted(bool muted)
+{
+    m_userMuted = muted;
+    if (m_sink)
+        m_sink->setVolume(muted ? 0.0 : m_volume);
 }
 
 void AudioEngine::pushFrame(const FramePtr &frame)

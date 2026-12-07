@@ -75,7 +75,7 @@ void setFormRowVisible(QFormLayout *form, QWidget *field, bool visible)
 
 ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
 {
-    setWindowTitle(tr("Queue export"));
+    setWindowTitle(tr("Export"));
     setModal(false);
     auto *v = new QVBoxLayout(this);
     auto *form = new QFormLayout;
@@ -117,7 +117,7 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     checks->addWidget(m_lumaOnly);
     checks->addWidget(m_chapters);
     checks->addStretch();
-    auto *more = new QPushButton(tr("More export settings…"));
+    auto *more = new QPushButton(tr("More Export Settings…"));
     more->setToolTip(tr("Show all export and audio options in the settings panel"));
     checks->addWidget(more);
     optForm->addRow(checks);
@@ -193,14 +193,14 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     v->addStretch(0);
 
     auto *buttons = new QHBoxLayout;
-    m_queueAdd = new QPushButton(tr("Add to job queue file"));
+    m_queueAdd = new QPushButton(tr("Add to Job Queue File"));
     m_queueAdd->setToolTip(tr("Append this export to the job queue file; run it later from the Jobs window or with tape-decode-gui --run-queue"));
-    m_addToQueue = new QPushButton(tr("Add to export queue"));
+    m_addToQueue = new QPushButton(tr("Add to Export Queue"));
     m_addToQueue->setToolTip(tr("Queue this range and output file in this window; Start runs the queue one export after the other"));
     m_start = new QPushButton(tr("Start"));
     m_start->setToolTip(tr("Run the queued exports (or this one, if nothing is queued) now"));
     m_start->setDefault(true);
-    m_cancel = new QPushButton(tr("Cancel export"));
+    m_cancel = new QPushButton(tr("Cancel Export"));
     m_cancel->setEnabled(false);
     auto *close = new QPushButton(tr("Close"));
     buttons->addWidget(m_queueAdd);
@@ -551,7 +551,7 @@ bool ExportDialog::addToQueue()
     QStringList cmd;
     QString err;
     if (!prepareExport(m_ctx, m_ctx.range, output, trackEnabled(), &s, &cmd, &err)) {
-        QMessageBox::warning(this, tr("Add to export queue"), tr("Cannot export: %1").arg(err));
+        QMessageBox::warning(this, tr("Add to Export Queue"), tr("Cannot export: %1").arg(err));
         return false;
     }
     const int dup = queueIndexOf(s.outputPath);
@@ -559,7 +559,7 @@ bool ExportDialog::addToQueue()
         // Same output as a queued export: rename (our suggestion) or ask.
         const QString alt = uniquePath(s.outputPath);
         if (!m_autoOutput) {
-            QMessageBox box(QMessageBox::Warning, tr("Add to export queue"),
+            QMessageBox box(QMessageBox::Warning, tr("Add to Export Queue"),
                             tr("Export %1 in the queue already writes %2.").arg(dup + 1).arg(QDir::toNativeSeparators(s.outputPath)),
                             QMessageBox::NoButton, this);
             box.setInformativeText(tr("Two exports cannot write the same file. Add this one as %1 instead?")
@@ -576,7 +576,7 @@ bool ExportDialog::addToQueue()
             }
         }
         if (!prepareExport(m_ctx, m_ctx.range, alt, trackEnabled(), &s, &cmd, &err)) {
-            QMessageBox::warning(this, tr("Add to export queue"), tr("Cannot export: %1").arg(err));
+            QMessageBox::warning(this, tr("Add to Export Queue"), tr("Cannot export: %1").arg(err));
             return false;
         }
         m_status->setText(tr("Output renamed to %1: the queue already writes %2.")

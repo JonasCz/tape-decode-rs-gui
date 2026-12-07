@@ -1,7 +1,12 @@
 #include "widgets/videoview.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QFutureWatcher>
+#include <QLabel>
 #include <QMouseEvent>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QPainter>
 #include <QWheelEvent>
@@ -28,6 +33,128 @@ VideoView::VideoView(QWidget *parent) : QWidget(parent)
     setFocusPolicy(Qt::ClickFocus);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     connect(&m_scaleWatcher, &QFutureWatcher<QImage>::finished, this, &VideoView::onScaled);
+
+    // Empty state: drawn on the dark picture background, so its colours are fixed.
+    m_emptyPanel = new QWidget(this);
+    m_emptyPanel->setObjectName(QStringLiteral("emptyPanel"));
+    m_emptyPanel->setStyleSheet(QStringLiteral(
+        "#emptyPanel QLabel { color: #9a9a9a; }"
+        "#emptyPanel QLabel#emptyTitle { color: #e6e6e6; }"
+        "#emptyPanel QLabel#recentHeading { color: #9a9a9a; font-weight: bold; }"
+        "#emptyPanel QPushButton#openButton { color: white; background: #2f6fd0; border: 1px solid #3c7de0;"
+        "  border-radius: 6px; padding: 7px 22px; }"
+        "#emptyPanel QPushButton#openButton:hover { background: #3a7ce0; }"
+        "#emptyPanel QPushButton#openButton:pressed { background: #285fb3; }"
+        "#emptyPanel QPushButton#openButton:focus { border: 1px solid #a9c8ff; }"
+        "#emptyPanel QPushButton#recentItem { background: transparent; border: 1px solid transparent; border-radius: 5px;"
+        "  text-align: left; padding: 0; }"
+        "#emptyPanel QPushButton#recentItem:hover { background: #333333; }"
+        "#emptyPanel QPushButton#recentItem:focus { border: 1px solid #4a7fd0; }"
+        "#emptyPanel QLabel#recentName { color: #dcdcdc; }"
+        "#emptyPanel QLabel#recentDir { color: #8c8c8c; }"));
+    auto *l = new QVBoxLayout(m_emptyPanel);
+    l->setContentsMargins(0, 0, 0, 0);
+    l->setSpacing(10);
+    auto *title = new QLabel(tr("No capture open"));
+    title->setObjectName(QStringLiteral("emptyTitle"));
+    QFont tf = title->font();
+    tf.setPointSizeF(tf.pointSizeF() * 1.5);
+    title->setFont(tf);
+    title->setAlignment(Qt::AlignCenter);
+    l->addWidget(title);
+    auto *open = new QPushButton(tr("Open RF Capture…"));
+    open->setObjectName(QStringLiteral("openButton"));
+    open->setCursor(Qt::PointingHandCursor);
+    QFont of = open->font();
+    of.setPointSizeF(of.pointSizeF() * 1.1);
+    open->setFont(of);
+    connect(open, &QPushButton::clicked, this, &VideoView::emptyClicked);
+    auto *openRow = new QHBoxLayout;
+    openRow->addStretch();
+    openRow->addWidget(open);
+    openRow->addStretch();
+    l->addLayout(openRow);
+    auto *hint = new QLabel(tr("or drop an RF capture or project file here"));
+    hint->setAlignment(Qt::AlignCenter);
+    l->addWidget(hint);
+    m_recentBox = new QWidget;
+    auto *rl = new QVBoxLayout(m_recentBox);
+    rl->setContentsMargins(0, 14, 0, 0);
+    rl->setSpacing(2);
+    l->addWidget(m_recentBox);
+    m_recentBox->hide();
+    updateEmptyPanel();
+}
+
+void VideoView::setEmptyState(bool empty)
+{
+    if (m_empty == empty)
+        return;
+    m_empty = empty;
+    updateEmptyPanel();
+    update();
+}
+
+void VideoView::setRecentFiles(const QStringList &files)
+{
+    auto *l = static_cast<QVBoxLayout *>(m_recentBox->layout());
+    while (QLayoutItem *item = l->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+    if (!files.isEmpty()) {
+        auto *heading = new QLabel(tr("Recent"));
+        heading->setObjectName(QStringLiteral("recentHeading"));
+        heading->setContentsMargins(9, 0, 0, 2);
+        l->addWidget(heading);
+    }
+    for (const QString &f : files) {
+        const QFileInfo fi(f);
+        auto *b = new QPushButton;
+        b->setObjectName(QStringLiteral("recentItem"));
+        b->setCursor(Qt::PointingHandCursor);
+        b->setToolTip(QDir::toNativeSeparators(f));
+        b->setAccessibleName(tr("Open Recent: %1").arg(fi.fileName()));
+        b->setAccessibleDescription(QDir::toNativeSeparators(f));
+        auto *bl = new QHBoxLayout(b);
+        bl->setContentsMargins(8, 4, 8, 4);
+        bl->setSpacing(16);
+        auto *name = new QLabel(fi.fileName());
+        name->setObjectName(QStringLiteral("recentName"));
+        auto *dir = new QLabel;
+        dir->setObjectName(QStringLiteral("recentDir"));
+        const QString d = QDir::toNativeSeparators(fi.absolutePath());
+        dir->setText(dir->fontMetrics().elidedText(d, Qt::ElideMiddle, 240));
+        for (QLabel *lab : {name, dir})
+            lab->setAttribute(Qt::WA_TransparentForMouseEvents);
+        bl->addWidget(name);
+        bl->addStretch(1);
+        bl->addWidget(dir);
+        b->setMinimumHeight(name->sizeHint().height() + 10);
+        b->setMinimumWidth(bl->sizeHint().width());
+        connect(b, &QPushButton::clicked, this, [this, f] { emit recentFileClicked(f); });
+        l->addWidget(b);
+    }
+    m_recentBox->setVisible(!files.isEmpty());
+    updateEmptyPanel();
+}
+
+void VideoView::updateEmptyPanel()
+{
+    const bool show = m_empty && m_image.isNull() && m_message.isEmpty();
+    m_emptyPanel->setVisible(show);
+    if (!show)
+        return;
+    const QSize hint = m_emptyPanel->sizeHint();
+    const int w = std::min(std::max(hint.width(), 420), std::max(200, width() - 40));
+    const int h = std::min(hint.height(), std::max(100, height() - 20));
+    m_emptyPanel->setGeometry((width() - w) / 2, std::max(10, (height() - h) / 2 - 20), w, h);
+}
+
+void VideoView::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateEmptyPanel();
 }
 
 VideoView::~VideoView()
@@ -78,6 +205,7 @@ void VideoView::setFrame(const FramePtr &frame, const QImage &image, const Video
     m_image = image;
     m_params = params;
     m_layoutDirty = true;
+    updateEmptyPanel();
     update();
 }
 
@@ -86,6 +214,7 @@ void VideoView::clearFrame()
     m_frame.reset();
     m_image = QImage();
     m_layoutDirty = true;
+    updateEmptyPanel();
     update();
 }
 
@@ -145,6 +274,7 @@ void VideoView::setMessage(const QString &message, const QString &action)
         m_actionRect = QRect();
         unsetCursor();
     }
+    updateEmptyPanel();
     update();
 }
 
@@ -357,14 +487,6 @@ void VideoView::paintEvent(QPaintEvent *)
             p.setPen(Qt::white);
             p.drawText(r, Qt::AlignCenter, badge);
         }
-    } else if (m_message.isEmpty()) {
-        p.setPen(QColor(150, 150, 150));
-        QFont f = font();
-        f.setPointSizeF(f.pointSizeF() * 1.25);
-        p.setFont(f);
-        p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
-                   tr("Click to open an RF capture\nor drop a capture or project file here"));
-        p.setFont(font());
     }
 
     m_actionRect = QRect();
@@ -397,7 +519,7 @@ void VideoView::paintEvent(QPaintEvent *)
     }
     if (m_busy) {
         p.setPen(QColor(200, 200, 200));
-        p.drawText(rect().adjusted(8, 8, -8, -8), Qt::AlignTop | Qt::AlignRight, tr("decoding…"));
+        p.drawText(rect().adjusted(8, 8, -8, -8), Qt::AlignTop | Qt::AlignRight, tr("Decoding…"));
     }
 }
 

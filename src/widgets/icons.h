@@ -20,4 +20,12 @@ QIcon nextMarker();
 QIcon loop();         // loop in/out
 QIcon reset();        // counter-clockwise arrow: revert to the default
 QIcon warning();      // last error (transport bar)
+QIcon play();         // ▶
+QIcon pause();        // ❚❚
+QIcon volume();       // speaker with sound waves (audio on)
+QIcon muted();        // speaker with a cross (audio muted)
+QIcon sidebarLeft();  // window with a left panel (Decode Settings)
+QIcon sidebarRight(); // window with a right panel (Scopes)
+QIcon panelBottom();  // window with a bottom panel (Timeline)
+QIcon legend();       // circled "i": what the colours mean
 } // namespace icons
