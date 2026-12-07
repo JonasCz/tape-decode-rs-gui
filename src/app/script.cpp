@@ -1,6 +1,8 @@
 #include "app/script.h"
 
 #include <QAction>
+#include <QDialog>
+#include <QJsonObject>
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -112,12 +114,13 @@ void addOptions(QCommandLineParser &p)
         {"frame-png", "Save the displayed frame image.", "png"},
         {"quit", "Quit after the scripted steps."},
         {"selftest", "Open the sample slice from $TDGUI_SAMPLE_DIR, seek and check rendering; exit 0 on success."},
+        {"show-preferences", "Open the Preferences dialog and save its screenshot to this file.", "png"},
     });
 }
 
 bool wanted(const QCommandLineParser &p)
 {
-    return p.isSet("open") || p.isSet("choose") || p.isSet("selftest") || p.isSet("screenshot");
+    return p.isSet("open") || p.isSet("choose") || p.isSet("selftest") || p.isSet("screenshot") || p.isSet("show-preferences");
 }
 
 static int fail(const QString &msg)
@@ -126,14 +129,27 @@ static int fail(const QString &msg)
     return 2;
 }
 
+static bool showPreferences(MainWindow *w, const QString &png)
+{
+    w->showPreferences();
+    waitUntil([] { return false; }, 400);
+    QDialog *d = nullptr;
+    for (QDialog *c : w->findChildren<QDialog *>())
+        if (c->isVisible() && c->windowTitle() == QObject::tr("Preferences"))
+            d = c;
+    return d && d->grab().save(png);
+}
+
 int run(MainWindow *w, const QCommandLineParser &p)
 {
     QTextStream out(stdout);
     if (!p.isSet("open") && !p.isSet("choose") && !p.isSet("selftest")) {
         // Nothing to open: the empty window.
         waitUntil([] { return false; }, p.isSet("wait") ? p.value("wait").toInt() : 300);
-        if (!w->grab().save(p.value("screenshot")))
+        if (p.isSet("screenshot") && !w->grab().save(p.value("screenshot")))
             return fail(QStringLiteral("cannot save %1").arg(p.value("screenshot")));
+        if (p.isSet("show-preferences") && !showPreferences(w, p.value("show-preferences")))
+            return fail(QStringLiteral("cannot save %1").arg(p.value("show-preferences")));
         return p.isSet("quit") ? 0 : -1;
     }
     OpenRequest req;
@@ -187,8 +203,12 @@ int run(MainWindow *w, const QCommandLineParser &p)
         req.hifi << h;
     }
 
-    if (p.isSet("set"))
-        w->settings()->setValues(QJsonDocument::fromJson(p.value("set").toUtf8()).object());
+    if (p.isSet("set")) {
+        // One by one: machine-level keys (threads, ffmpeg path) apply too.
+        const QJsonObject set = QJsonDocument::fromJson(p.value("set").toUtf8()).object();
+        for (auto it = set.begin(); it != set.end(); ++it)
+            w->settings()->setValue(it.key(), it.value());
+    }
     PreviewEngine *e = w->engine();
     QElapsedTimer timer;
     timer.start();
@@ -431,6 +451,8 @@ int run(MainWindow *w, const QCommandLineParser &p)
         if (!d.grab().save(p.value("show-audio-tracks")))
             return fail(QStringLiteral("cannot save %1").arg(p.value("show-audio-tracks")));
     }
+    if (p.isSet("show-preferences") && !showPreferences(w, p.value("show-preferences")))
+        return fail(QStringLiteral("cannot save %1").arg(p.value("show-preferences")));
     if (p.isSet("frame-png")) {
         if (!w->view()->composedImage().save(p.value("frame-png")))
             return fail(QStringLiteral("cannot save %1").arg(p.value("frame-png")));

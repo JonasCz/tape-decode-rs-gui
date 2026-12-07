@@ -1,44 +1,133 @@
-// Tape profiles as the user picks them: the built-in tape-decode profiles plus
-// user profiles (a base profile and changed settings, saved from the current
-// options; the same .tdpreset files as Settings ▸ Save preset). Also the
-// type-to-filter profile combo box of the Source panel.
+// Tape profiles and presets.
+//
+// Tape profiles are tape-decode's built-in profiles ("PAL_VHS_LP") or a
+// profile file. The GUI shows a built-in ID as a System ("PAL") and a Format
+// ("VHS (LP)"): describe() parses any ID, unknown ones included.
+//
+// A preset is a base tape profile plus changed settings, saved as a
+// .tdpreset file in presetDir() (the former "user profiles" and exported
+// settings files are presets too). PresetController runs the Preset combo
+// of the Decode Settings dock and the Preset menu.
 #pragma once
 
 #include <QJsonObject>
+#include <QObject>
 #include <QString>
 #include <QVector>
 
+class QAction;
 class QComboBox;
+class QMenu;
+class QWidget;
+class SettingsModel;
 
 namespace profiles {
 
-struct UserProfile
+// --- Tape profiles ---
+
+struct TapeInfo
+{
+    QString id;         // e.g. "PAL_VHS_LP"
+    QString system;     // display: "PAL", "PAL-M", "405-line", ...
+    QString format;     // display: "VHS (LP)", "U-matic (High Band)", ...
+    QString family;     // the format without its speed: "VHS", "Hi8", ...
+    int systemRank = 0; // list order
+    int formatRank = 0;
+    bool known = false; // system and format both recognised
+};
+
+// A path rather than a built-in name (Custom Profile File…).
+bool isProfileFile(const QString &key);
+TapeInfo describe(const QString &id);
+// "PAL VHS (LP)"; a profile file: its file name.
+QString tapeDisplayName(const QString &key);
+// Systems of `ids` in display order.
+QStringList systems(const QStringList &ids);
+// The profiles of one system in display order.
+QVector<TapeInfo> formats(const QString &system, const QStringList &ids);
+// The profile for `system` closest to `currentId`'s format: the same format,
+// else the same family, else VHS, else the first. *note says what changed
+// when the format could not be kept (empty otherwise).
+QString pickForSystem(const QString &system, const QString &currentId, const QStringList &ids, QString *note = nullptr);
+
+// --- Presets ---
+
+struct Preset
 {
     QString name;          // shown in the list; the file's base name
-    QString base;          // built-in profile name or profile file path
-    QJsonObject settings;  // SettingsModel::allValues()
+    QString base;          // tape profile: built-in name or profile file path (may be empty)
+    QJsonObject settings;  // SettingsModel::presetValues()
     QString path;          // the .tdpreset file
 };
 
-// Key of a user profile in a combo box ("user:<name>"); built-ins are their name.
-QString userKey(const QString &name);
-bool isUserKey(const QString &key);
-
 QString presetDir();
-QVector<UserProfile> userProfiles();
-bool findUserProfile(const QString &key, UserProfile *out);
-bool savePreset(const QString &path, const UserProfile &p, QString *error);
-bool loadPreset(const QString &path, UserProfile *out, QString *error);
-// Saves into presetDir() as <name>.tdpreset.
-bool saveUserProfile(UserProfile p, QString *error);
+QVector<Preset> presets();
+bool findPreset(const QString &name, Preset *out);
+QString presetPath(const QString &name); // presetDir()/<name>.tdpreset (unsafe characters replaced)
+bool savePresetFile(const QString &path, const Preset &p, QString *error);
+bool loadPresetFile(const QString &path, Preset *out, QString *error);
+// Former QSettings "profile/last" values: "user:<name>" was a user profile,
+// now the preset <name>. Empty for other keys.
+QString legacyPresetName(const QString &key);
 
-// Make `combo` an editable, type-to-filter list of the built-in and user
-// profiles (typing filters by substring; a profile file path can be typed).
-void setupCombo(QComboBox *combo);
-// Re-reads the user profiles, keeping the selection.
-void refillCombo(QComboBox *combo);
-// The selected entry's key: a built-in name, userKey(name), or the typed text.
-QString currentKey(const QComboBox *combo);
-void selectKey(QComboBox *combo, const QString &key);
+class PresetController : public QObject
+{
+    Q_OBJECT
+public:
+    PresetController(SettingsModel *model, QWidget *window);
+
+    // Default, the saved presets, Load Preset from File…
+    QComboBox *combo() const { return m_combo; }
+    // Save Preset, Save Preset As…, Delete Preset…, Revert to Saved, Reset All
+    // to Defaults, Load Preset from File…, Export Preset to File…, Show
+    // Presets Folder.
+    void populateMenu(QMenu *menu) const;
+    QAction *resetAllAction() const { return m_resetAll; }
+
+    // The selected preset: empty = Default.
+    QString currentName() const { return m_name; }
+    // "Default", "<name>", with " (Modified)" when the settings or the tape
+    // profile differ from it.
+    QString displayName() const;
+    bool isModified() const;
+    // The tape profile in use (for "Modified" and as the base of a saved preset).
+    void setTapeProfile(const QString &key);
+    // The preset selected last time (QSettings "preset/last"; former user
+    // profiles migrate from "profile/last"). Applies nothing.
+    void restore(const QString &legacyProfileKey = QString());
+
+    // Menu actions (also usable from scripts and tests).
+    void selectPreset(const QString &name); // applies it (empty = Default: Reset All)
+    void savePreset();
+    void savePresetAs();
+    void deletePreset();
+    void revertToSaved();
+    void resetAllToDefaults();
+    void loadFromFile();
+    void exportToFile();
+    void showFolder();
+
+signals:
+    void tapeProfileRequested(const QString &key); // a preset's base profile
+    void message(const QString &text);              // a transient status message
+    void stateChanged();                             // name or Modified changed
+
+private:
+    void refill();
+    void updateState();
+    QJsonObject normalized(const QJsonObject &settings) const;
+    void setCurrent(const QString &name);
+    bool writeCurrent(const QString &path, const QString &name, QString *error);
+
+    SettingsModel *m_model;
+    QWidget *m_window;
+    QComboBox *m_combo = nullptr;
+    QString m_name;
+    Preset m_saved; // the selected preset as saved (Default: empty)
+    QString m_tape;
+    bool m_modified = false;
+    QAction *m_save = nullptr, *m_saveAs = nullptr, *m_delete = nullptr, *m_revert = nullptr, *m_resetAll = nullptr,
+            *m_load = nullptr, *m_export = nullptr, *m_folder = nullptr;
+};
 
 } // namespace profiles

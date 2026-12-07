@@ -56,6 +56,8 @@
 #include <QTextBrowser>
 #include <functional>
 #include "app/profiles.h"
+#include "settings/preferencesdialog.h"
+#include "settings/rowlayout.h"
 #include <QCompleter>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -154,13 +156,39 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     QSettings s;
     // Remember everything: the last tape profile and settings (the scope view: ScopesPanel).
     m_restoring = true;
-    m_settings->setValues(QJsonDocument::fromJson(s.value(QStringLiteral("settings/last")).toByteArray()).object());
+    // Machine-level settings (Preferences) come from "preferences/machine"
+    // only (once migrated from "settings/last"); projects and presets do not
+    // change them.
+    m_settings->setMachineValuesLocked(true);
+    const QJsonObject last = QJsonDocument::fromJson(s.value(QStringLiteral("settings/last")).toByteArray()).object();
+    QJsonObject machine = QJsonDocument::fromJson(s.value(QStringLiteral("preferences/machine")).toByteArray()).object();
+    if (!s.contains(QStringLiteral("preferences/machine")))
+        for (auto it = last.begin(); it != last.end(); ++it)
+            if (m_settings->isMachine(it.key()))
+                machine.insert(it.key(), it.value());
+    for (auto it = machine.begin(); it != machine.end(); ++it)
+        if (m_settings->isMachine(it.key()))
+            m_settings->setValue(it.key(), it.value());
+    m_settings->setValues(last);
     m_restoring = false;
     m_playback->setBufferSeconds(m_settings->value(QStringLiteral("playback_buffer_seconds")).toDouble());
-    m_profileKey = s.value(QStringLiteral("profile/last"), s.value(QStringLiteral("open/profile"), QStringLiteral("PAL_VHS"))).toString();
-    profiles::UserProfile up;
-    m_open.profile = profiles::findUserProfile(m_profileKey, &up) ? up.base : m_profileKey;
-    profiles::selectKey(m_profileCombo, m_profileKey);
+    // The tape profile ("profile/tape"; formerly "profile/last", which could
+    // name a user profile, now a preset) and the preset.
+    const QString legacyProfile = s.value(QStringLiteral("profile/last")).toString();
+    QString tape = s.value(QStringLiteral("profile/tape")).toString();
+    if (tape.isEmpty()) {
+        profiles::Preset legacyPreset;
+        if (profiles::findPreset(profiles::legacyPresetName(legacyProfile), &legacyPreset))
+            tape = legacyPreset.base;
+        else if (profiles::legacyPresetName(legacyProfile).isEmpty())
+            tape = legacyProfile;
+    }
+    if (tape.isEmpty())
+        tape = s.value(QStringLiteral("open/profile"), QStringLiteral("PAL_VHS")).toString();
+    m_open.profile = tape;
+    m_sourcePanel->setTapeProfile(tape);
+    m_presets->setTapeProfile(tape);
+    m_presets->restore(legacyProfile);
     updateProfileDefaults();
     updateExportChoices();
     m_rememberTimer.setSingleShot(true);
@@ -174,7 +202,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_view->setFocus(); // not the settings filter: keys are commands
     if (!restoreState(s.value(QStringLiteral("window/state")).toByteArray())) {
         resize(1500, 950);
-        resizeDocks({m_settingsDock, m_scopesDock}, {320, 360}, Qt::Horizontal);
+        resizeDocks({m_settingsDock, m_scopesDock}, {370, 360}, Qt::Horizontal);
     }
     // The panels cannot float any more (no title bars): put back any that a
     // saved layout from an older version had floating.
@@ -261,61 +289,39 @@ void MainWindow::buildUi()
         if (t >= 0)
             m_audio->setOffset(t, ms / 1000.0);
     });
-    m_profileCombo = new QComboBox;
-    profiles::setupCombo(m_profileCombo);
-    auto *profileMenuButton = new QToolButton;
-    profileMenuButton->setText(tr("⋯"));
-    profileMenuButton->setToolTip(tr("Save the current settings as a user profile, reset to the profile defaults"));
-    profileMenuButton->setPopupMode(QToolButton::InstantPopup);
-    auto *profileMenu = new QMenu(profileMenuButton);
-    // The same actions as in the Settings menu.
-    m_saveProfileAction = new QAction(tr("Save current settings as user profile…"), this);
-    connect(m_saveProfileAction, &QAction::triggered, this, &MainWindow::saveUserProfile);
-    m_deleteProfileAction = new QAction(tr("Delete this user profile…"), this);
-    m_resetSettingsAction = new QAction(tr("Reset all settings to the profile defaults"), this);
-    connect(m_resetSettingsAction, &QAction::triggered, this, [this] { m_settings->resetAll(); });
-    profileMenu->addAction(m_saveProfileAction);
-    profileMenu->addAction(m_deleteProfileAction);
-    connect(m_deleteProfileAction, &QAction::triggered, this, [this] {
-        profiles::UserProfile up;
-        if (!profiles::findUserProfile(m_profileKey, &up))
-            return;
-        if (QMessageBox::question(this, tr("Delete user profile"), tr("Delete the user profile “%1”?").arg(up.name)) != QMessageBox::Yes)
-            return;
-        QFile::remove(up.path);
-        m_profileKey = up.base;
-        profiles::refillCombo(m_profileCombo);
-        profiles::selectKey(m_profileCombo, m_profileKey);
-        QSettings().setValue(QStringLiteral("profile/last"), m_profileKey);
-        updateWindowTitle();
-    });
-    connect(profileMenu, &QMenu::aboutToShow, this, [this] { m_deleteProfileAction->setEnabled(profiles::isUserKey(m_profileKey)); });
-    profileMenu->addSeparator();
-    profileMenu->addAction(m_resetSettingsAction);
-    profileMenuButton->setMenu(profileMenu);
-    profileMenuButton->setAutoRaise(true);
-    profileMenuButton->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
-    m_sourcePanel->setProfileWidgets(m_profileCombo, profileMenuButton);
+    // The Preset row (combo + ▾ menu), the Source panel's System/Format and Preferences.
+    m_presets = new profiles::PresetController(m_settings, this);
+    auto *presetMenuButton = rowlayout::accessoryButton();
+    presetMenuButton->setArrowType(Qt::DownArrow);
+    presetMenuButton->setToolTip(tr("Save, delete, revert, load and export presets"));
+    presetMenuButton->setAccessibleName(tr("Preset actions"));
+    presetMenuButton->setPopupMode(QToolButton::InstantPopup);
+    presetMenuButton->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
+    auto *presetMenu = new QMenu(presetMenuButton);
+    m_presets->populateMenu(presetMenu);
+    presetMenuButton->setMenu(presetMenu);
+    m_sourcePanel->setPresetWidgets(m_presets->combo(), presetMenuButton);
     m_settingsPanel->setHeader(m_sourcePanel);
+    // Reset All in the filter row: the Preset menu's action, as an icon.
+    auto *resetAll = new QAction(icons::revert(), tr("Reset All to Defaults…"), this);
+    resetAll->setToolTip(m_presets->resetAllAction()->toolTip());
+    resetAll->setEnabled(m_presets->resetAllAction()->isEnabled());
+    connect(resetAll, &QAction::triggered, m_presets, &profiles::PresetController::resetAllToDefaults);
+    connect(m_presets->resetAllAction(), &QAction::enabledChanged, resetAll, &QAction::setEnabled);
+    m_settingsPanel->addFilterAction(resetAll);
     m_settingsDock->setWidget(m_settingsPanel);
-    connect(m_profileCombo, &QComboBox::activated, this, [this] { selectProfile(profiles::currentKey(m_profileCombo)); });
-    connect(m_profileCombo->lineEdit(), &QLineEdit::returnPressed, this, [this] { selectProfile(profiles::currentKey(m_profileCombo)); });
-    auto *revert = new QAction(m_profileCombo->lineEdit());
-    revert->setShortcut(Qt::Key_Escape);
-    revert->setShortcutContext(Qt::WidgetShortcut);
-    m_profileCombo->lineEdit()->addAction(revert);
-    connect(revert, &QAction::triggered, this, [this] { profiles::selectKey(m_profileCombo, m_profileKey); });
-    connect(m_profileCombo->lineEdit(), &QLineEdit::editingFinished, this, [this] {
-        if (profiles::currentKey(m_profileCombo) != m_profileKey && !m_profileCombo->lineEdit()->hasFocus())
-            selectProfile(profiles::currentKey(m_profileCombo)); // reverts unless it names a profile
-    });
-    connect(m_profileCombo->completer(), qOverload<const QString &>(&QCompleter::activated), this,
-            [this](const QString &text) {
-                const int i = m_profileCombo->findText(text);
-                if (i >= 0)
-                    m_profileCombo->setCurrentIndex(i);
-                selectProfile(profiles::currentKey(m_profileCombo));
-            });
+    connect(m_sourcePanel, &SourcePanel::tapeProfileChosen, this, &MainWindow::selectProfile);
+    connect(m_presets, &profiles::PresetController::tapeProfileRequested, this, &MainWindow::selectProfile);
+    connect(m_presets, &profiles::PresetController::message, this, [this](const QString &text) { showStatus(text, 5000); });
+    connect(m_presets, &profiles::PresetController::stateChanged, this, &MainWindow::updateWindowTitle);
+    m_preferencesAction = new QAction(tr("Preferences…"), this);
+    m_preferencesAction->setMenuRole(QAction::PreferencesRole);
+    QList<QKeySequence> prefKeys = QKeySequence::keyBindings(QKeySequence::Preferences);
+    if (prefKeys.isEmpty())
+        prefKeys << QKeySequence(Qt::CTRL | Qt::Key_Comma);
+    m_preferencesAction->setShortcuts(prefKeys);
+    m_preferencesAction->setToolTip(tr("Settings of this computer: threads, buffers, the ffmpeg executable"));
+    connect(m_preferencesAction, &QAction::triggered, this, &MainWindow::showPreferences);
     connect(m_settings, &SettingsModel::valueChanged, this, &MainWindow::onSettingChanged);
     m_respecTimer.setSingleShot(true);
     m_respecTimer.setInterval(350);
@@ -513,6 +519,8 @@ void MainWindow::buildMenus()
                                 tr("Save the displayed frame at full resolution as a PNG image"), false, [this] { saveFrameDialog(); });
     m_frameActions << copyFrameAct << saveFrameAct;
     m_editMenu->addActions({copyFrameAct, saveFrameAct});
+    m_editMenu->addSeparator();
+    m_editMenu->addAction(m_preferencesAction); // macOS: moves to the application menu (PreferencesRole)
 
     // --- Playback and navigation (keys as in DaVinci Resolve / VirtualDub where they exist) ---
     auto here = [this] { return m_frame ? m_frame->begin : m_timeline->playhead(); };
@@ -741,15 +749,8 @@ void MainWindow::buildMenus()
 
     QMenu *view = menuBar()->addMenu(tr("&View"));
 
-    QMenu *settingsMenu = menuBar()->addMenu(tr("&Settings"));
-    // The same actions as the profile row's ⋯ menu.
-    settingsMenu->addAction(m_saveProfileAction);
-    settingsMenu->addAction(m_deleteProfileAction);
-    settingsMenu->addAction(m_resetSettingsAction);
-    connect(settingsMenu, &QMenu::aboutToShow, this, [this] { m_deleteProfileAction->setEnabled(profiles::isUserKey(m_profileKey)); });
-    settingsMenu->addSeparator();
-    settingsMenu->addAction(tr("&Export settings to file…"), this, &MainWindow::savePreset);
-    settingsMenu->addAction(tr("&Import settings from file…"), this, &MainWindow::loadPreset);
+    QMenu *presetMenu = menuBar()->addMenu(tr("P&reset"));
+    m_presets->populateMenu(presetMenu);
 
     // View options are remembered (QSettings "view/<key>").
     auto group = [this, view](const QString &key, const QString &title, const QStringList &names, int current, auto apply) {
@@ -1073,22 +1074,17 @@ void MainWindow::updateAudioFields()
 
 void MainWindow::selectProfile(const QString &key)
 {
-    profiles::UserProfile up;
-    // Only a listed profile or an existing profile file: text typed to filter
-    // the list and then abandoned puts the current profile back.
-    if (key.isEmpty() || (!td::profileNames().contains(key) && !profiles::findUserProfile(key, &up) && !QFileInfo(key).isFile())) {
-        profiles::selectKey(m_profileCombo, m_profileKey);
+    // A built-in profile or an existing profile file.
+    if (key.isEmpty() || (!td::profileNames().contains(key) && !QFileInfo(key).isFile())) {
+        m_sourcePanel->setTapeProfile(m_open.profile);
+        if (!key.isEmpty())
+            reportError(tr("No such tape profile: %1").arg(key));
         return;
     }
-    if (profiles::findUserProfile(key, &up)) {
-        m_settings->resetAll();
-        m_settings->setValues(up.settings);
-        m_open.profile = up.base;
-    } else {
-        m_open.profile = key;
-    }
-    m_profileKey = key;
-    QSettings().setValue(QStringLiteral("profile/last"), key);
+    m_open.profile = key;
+    QSettings().setValue(QStringLiteral("profile/tape"), key);
+    m_sourcePanel->setTapeProfile(key);
+    m_presets->setTapeProfile(key);
     updateProfileDefaults();
     updateWindowTitle();
     updateSourceState(); // the settings panel's command line names the profile
@@ -1096,35 +1092,16 @@ void MainWindow::selectProfile(const QString &key)
     m_respecTimer.stop(); // already applied
 }
 
-void MainWindow::saveUserProfile()
+void MainWindow::showPreferences()
 {
-    profiles::UserProfile current;
-    const bool isUser = profiles::findUserProfile(m_profileKey, &current);
-    bool ok = false;
-    const QString name = QInputDialog::getText(this, tr("Save user profile"),
-        tr("Save the current settings as a user profile based on %1.\nName:").arg(m_open.profile), QLineEdit::Normal,
-        isUser ? current.name : tr("%1 (custom)").arg(QFileInfo(m_open.profile).completeBaseName()), &ok).trimmed();
-    if (!ok || name.isEmpty())
-        return;
-    profiles::UserProfile existing;
-    if (profiles::findUserProfile(profiles::userKey(name), &existing)
-        && QMessageBox::question(this, tr("Save user profile"), tr("Replace the user profile “%1”?").arg(name)) != QMessageBox::Yes)
-        return;
-    profiles::UserProfile p;
-    p.name = name;
-    p.base = m_open.profile;
-    p.settings = m_settings->allValues();
-    QString err;
-    if (!profiles::saveUserProfile(p, &err)) {
-        QMessageBox::warning(this, tr("Save user profile"), err);
+    if (auto *open = findChild<PreferencesDialog *>()) {
+        open->raise();
+        open->activateWindow();
         return;
     }
-    m_profileKey = profiles::userKey(name);
-    profiles::refillCombo(m_profileCombo);
-    profiles::selectKey(m_profileCombo, m_profileKey);
-    QSettings().setValue(QStringLiteral("profile/last"), m_profileKey);
-    updateWindowTitle();
-    showStatus(tr("Saved user profile “%1”").arg(name), 5000);
+    auto *d = new PreferencesDialog(m_settings, this);
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->open();
 }
 
 void MainWindow::updateProfileDefaults()
@@ -1161,7 +1138,9 @@ void MainWindow::updateExportChoices()
 
 void MainWindow::rememberSettings()
 {
-    QSettings().setValue(QStringLiteral("settings/last"), QJsonDocument(m_settings->allValues()).toJson(QJsonDocument::Compact));
+    QSettings s;
+    s.setValue(QStringLiteral("settings/last"), QJsonDocument(m_settings->presetValues()).toJson(QJsonDocument::Compact));
+    s.setValue(QStringLiteral("preferences/machine"), QJsonDocument(m_settings->machineValues()).toJson(QJsonDocument::Compact));
 }
 
 void MainWindow::addAudioTrackDialog()
@@ -1309,12 +1288,11 @@ void MainWindow::updateSourceState()
 
 QString MainWindow::profileDisplayName() const
 {
-    profiles::UserProfile up;
-    if (profiles::findUserProfile(m_profileKey, &up))
-        return up.name;
-    if (QFileInfo(m_profileKey).isFile())
-        return QFileInfo(m_profileKey).completeBaseName();
-    return m_profileKey.isEmpty() ? m_open.profile : m_profileKey;
+    // "PAL VHS (LP)", with the preset when one is selected.
+    const QString tape = profiles::tapeDisplayName(m_open.profile);
+    if (m_presets && !m_presets->currentName().isEmpty())
+        return QStringLiteral("%1 · %2").arg(tape, m_presets->displayName());
+    return tape;
 }
 
 void MainWindow::updateWindowTitle()
@@ -1797,13 +1775,9 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
         return false;
     }
     m_open = request;
-    {
-        // Keep a selected user profile shown when it is the one being opened.
-        profiles::UserProfile up;
-        if (!(profiles::findUserProfile(m_profileKey, &up) && up.base == request.profile))
-            m_profileKey = request.profile;
-        profiles::selectKey(m_profileCombo, m_profileKey);
-    }
+    m_open.optionsJson = options; // what the spec was built with ("Applied: …" compares against it)
+    m_sourcePanel->setTapeProfile(request.profile);
+    m_presets->setTapeProfile(request.profile);
     updateProfileDefaults();
     m_frame.reset();
     m_view->clearFrame();
@@ -2121,7 +2095,6 @@ void MainWindow::rebuildSpec()
 
 void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
 {
-    m_open.optionsJson = options;
     const VideoParams p = spec->videoParams();
     m_settings->setContext(p.colorSystem, p.colorSystem.toUpper() != QLatin1String("MONOCHROME"));
     updateProfileDefaults();
@@ -2129,9 +2102,20 @@ void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
     m_playback->stop();
     m_playback->setFrameRate(p.fieldRate > 0 ? p.fieldRate / 2 : 25);
     m_audio->setVideo(m_open.rfHz, p.fieldRate, p.rfSamplesPerField, p.is525);
+    // "Applied: Sharpness = 10, Chroma AFC = Off" (what changed), or the tape profile.
+    const QJsonObject before = QJsonDocument::fromJson(m_open.optionsJson).object();
+    const bool profileChanged = m_engine->spec() && m_engine->spec()->profile() != spec->profile();
     m_engine->setSpec(spec);
     updateRenderer();
-    showStatus(tr("Decoder settings applied: %1").arg(QString::fromUtf8(options)), 5000);
+    QStringList applied;
+    if (profileChanged)
+        applied << tr("Tape profile = %1").arg(profiles::tapeDisplayName(m_open.profile));
+    const QString changes = m_settings->changeSummary(before, QJsonDocument::fromJson(options).object());
+    if (!changes.isEmpty())
+        applied << changes;
+    const QString status = applied.isEmpty() ? tr("Decoder settings applied") : tr("Applied: %1").arg(applied.join(QStringLiteral(", ")));
+    showStatus(status, 5000, QString::fromUtf8(options));
+    m_open.optionsJson = options;
 }
 
 void MainWindow::applyPreviewThreads()
@@ -2230,45 +2214,6 @@ void MainWindow::showExport(bool chooseFile)
         return;
     s.setValue(QStringLiteral("export/dir"), QFileInfo(f).absolutePath());
     quickexport::run(this, ctx, f, [this](bool running) { setExporting(running); });
-}
-
-void MainWindow::savePreset()
-{
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/presets");
-    QDir().mkpath(dir);
-    const QString f = QFileDialog::getSaveFileName(this, tr("Save preset"), dir, tr("Presets (*.tdpreset)"));
-    if (f.isEmpty())
-        return;
-    QJsonObject o{{"tdpreset", 1}, {"profile", m_open.profile}, {"settings", m_settings->allValues()}};
-    QFile out(f.endsWith(QLatin1String(".tdpreset")) ? f : f + QStringLiteral(".tdpreset"));
-    if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(o).toJson()) < 0)
-        QMessageBox::warning(this, tr("Save preset"), out.errorString());
-}
-
-void MainWindow::loadPreset()
-{
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/presets");
-    const QString f = QFileDialog::getOpenFileName(this, tr("Load preset"), dir, tr("Presets (*.tdpreset)"));
-    if (f.isEmpty())
-        return;
-    QFile in(f);
-    if (!in.open(QIODevice::ReadOnly)) {
-        QMessageBox::warning(this, tr("Load preset"), in.errorString());
-        return;
-    }
-    const QJsonObject o = QJsonDocument::fromJson(in.readAll()).object();
-    if (o.value("tdpreset").toInt() != 1) {
-        QMessageBox::warning(this, tr("Load preset"), tr("Not a preset file."));
-        return;
-    }
-    m_settings->resetAll();
-    m_settings->setValues(o.value("settings").toObject());
-    const QString profile = o.value("profile").toString();
-    if (!profile.isEmpty() && profile != m_open.profile && m_engine->source()) {
-        m_open.profile = profile;
-        m_profileCombo->setCurrentText(profile);
-        rebuildSpec();
-    }
 }
 
 void MainWindow::updateSourceModes(const VideoParams &p)

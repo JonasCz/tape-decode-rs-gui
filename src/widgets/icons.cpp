@@ -330,4 +330,34 @@ QIcon legend()
     });
 }
 
+// --- Decode Settings dock ---
+
+QIcon revert()
+{
+    // an undo arrow: a half loop over the top, its head at the lower left
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(QPen(fg, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath path(QPointF(12.5, 12.5));
+        path.cubicTo(QPointF(14.5, 7.5), QPointF(11, 4.5), QPointF(8, 4.5));
+        path.lineTo(QPointF(5.5, 4.5));
+        p.drawPath(path);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawPolygon(QPolygonF({QPointF(2, 4.5), QPointF(6.2, 1.6), QPointF(6.2, 7.4)}));
+    });
+}
+
+QIcon copy()
+{
+    // two overlapping sheets
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(QPen(fg, 1.3));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(2.5, 2.5, 8, 9), 1.2, 1.2);
+        p.setBrush(QApplication::palette().color(QPalette::Base));
+        p.drawRoundedRect(QRectF(5.5, 5, 8, 9), 1.2, 1.2);
+    });
+}
+
 } // namespace icons

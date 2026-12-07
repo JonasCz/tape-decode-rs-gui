@@ -1,32 +1,34 @@
 [
  {
   "key": "preview_luma_only",
-  "label": "Luma only (faster)",
+  "label": "Luma-only preview",
   "group": "preview",
   "type": "bool",
   "default": false,
   "consumer": "preview",
-  "help": "Preview without chroma decoding. Never applied to export."
+  "help": "Preview without chroma decoding: faster, for finding a spot or checking sync. Never applied to the export (that is Export Video ▸ Luma-only export)."
  },
  {
   "key": "preview_chroma_2d",
-  "label": "2D chroma decoder (faster)",
+  "label": "2D chroma in preview",
   "group": "preview",
   "type": "bool",
   "default": false,
   "consumer": "preview",
-  "help": "Use the 2D variant of the selected chroma decoder in the preview. Never applied to export."
+  "help": "Use the 2D variant of the selected chroma decoder in the preview: faster than the 3D decoders. Never applied to the export."
  },
  {
   "key": "preview_cache_frames",
-  "label": "Read-ahead frames",
+  "label": "Frames decoded ahead",
   "group": "preview",
   "type": "int",
   "default": 50,
   "min": 4,
   "max": 500,
   "consumer": "preview",
-  "help": "How many frames the preview decodes ahead of the current frame."
+  "help": "How many frames the preview decodes and keeps ahead of the shown frame while paused or stepping: a cache for stepping and scrubbing. Playback uses Buffer before playing instead.",
+  "scope": "machine",
+  "unit": "frames"
  },
  {
   "key": "preview_threads",
@@ -37,11 +39,12 @@
   "min": 0,
   "max": 64,
   "consumer": "preview",
-  "help": "Decoder sessions working on the preview in parallel: one decodes from the playhead, the others decode staggered segments ahead of it, and idle ones render (chroma decode, dropout correction) frames ahead. 0 = number of CPU cores minus one. The export has its own setting (Export decode threads)."
+  "help": "Decoder sessions working on the preview in parallel: one decodes from the playhead, the others decode staggered segments ahead of it, and idle ones render (chroma decode, dropout correction) frames ahead. Auto (0) = the number of CPU cores minus one. The export has its own setting (Export decode threads).",
+  "scope": "machine"
  },
  {
   "key": "playback_buffer_seconds",
-  "label": "Playback buffer",
+  "label": "Buffer before playing",
   "group": "preview",
   "type": "int",
   "default": 15,
@@ -49,18 +52,21 @@
   "max": 120,
   "unit": "s",
   "consumer": "preview",
-  "help": "Ensure this many seconds of video are available for playback. Play first decodes ahead until this many seconds can play without running dry (fewer frames when decoding is nearly fast enough: it keeps decoding while playing), then plays in real time with audio. If decoding cannot keep up after that, playback continues in slow motion: every frame is shown as it arrives and the audio is muted until it catches up. 0 = start at once (slow motion whenever decoding is slower than real time). The frames held take memory (several MB each), more the slower decoding is."
+  "help": "Ensure this many seconds of video are available for playback. Play first decodes ahead until this many seconds can play without running dry (fewer frames when decoding is nearly fast enough: it keeps decoding while playing), then plays in real time with audio. If decoding cannot keep up after that, playback continues in slow motion: every frame is shown as it arrives and the audio is muted until it catches up. 0 = start at once (slow motion whenever decoding is slower than real time). The frames held take memory (several MB each), more the slower decoding is.",
+  "scope": "machine"
  },
  {
   "key": "preview_converge_fields",
-  "label": "Converge fields",
+  "label": "Seek refinement",
   "group": "preview",
   "type": "int",
   "default": 4,
   "min": 0,
   "max": 50,
   "consumer": "preview",
-  "help": "Two-stage seek: the picture is shown from a decoder started 2 fields before the target, then re-decoded from this many fields earlier and replaced if the output differs (0 = off)."
+  "help": "Two-stage seek: the picture is shown from a decoder started 2 fields before the target, then re-decoded from this many fields earlier and replaced if the output differs (0 = off).",
+  "scope": "machine",
+  "unit": "fields"
  },
  {
   "key": "chroma_decoder",
@@ -85,7 +91,7 @@
    "secam-predemod"
   ],
   "choice_labels": {
-   "auto": "auto (system default)",
+   "auto": "Auto (system default)",
    "pal2d": "PAL 2D",
    "transform2d": "PAL Transform 2D",
    "transform3d": "PAL Transform 3D",
@@ -115,7 +121,16 @@
    "ntsc1d",
    "ntsc2d",
    "ntsc3d"
-  ]
+  ],
+  "choice_labels": {
+   "mono": "Mono",
+   "pal2d": "PAL 2D",
+   "transform2d": "PAL Transform 2D",
+   "transform3d": "PAL Transform 3D",
+   "ntsc1d": "NTSC 1D comb",
+   "ntsc2d": "NTSC 2D comb",
+   "ntsc3d": "NTSC 3D comb"
+  }
  },
  {
   "key": "chroma_gain",
@@ -222,18 +237,24 @@
    "auto",
    "red",
    "blue"
-  ]
+  ],
+  "choice_labels": {
+   "auto": "Auto",
+   "red": "Red",
+   "blue": "Blue"
+  }
  },
  {
   "key": "pad",
-  "label": "Padding",
+  "label": "Pad to multiple of",
   "group": "framing",
   "type": "int",
   "default": 8,
   "consumer": "chroma",
   "help": "Pad the output frame to a multiple of this many pixels; 1 = none. (--pad)",
   "min": 1,
-  "max": 32
+  "max": 32,
+  "unit": "px"
  },
  {
   "key": "full_frame",
@@ -279,7 +300,7 @@
  },
  {
   "key": "dropout_corrector",
-  "label": "Corrector",
+  "label": "Dropout corrector",
   "group": "dropout_correction",
   "type": "enum",
   "default": "tbc",
@@ -307,7 +328,13 @@
    "luma",
    "chroma",
    "combined"
-  ]
+  ],
+  "choice_labels": {
+   "none": "None",
+   "luma": "Luma",
+   "chroma": "Chroma",
+   "combined": "Combined"
+  }
  },
  {
   "key": "dropout_overcorrect",
@@ -321,11 +348,16 @@
    "auto",
    "off",
    "on"
-  ]
+  ],
+  "choice_labels": {
+   "auto": "Auto",
+   "off": "Off",
+   "on": "On"
+  }
  },
  {
   "key": "dropout_in_preview",
-  "label": "Apply in preview",
+  "label": "Correct in preview",
   "group": "dropout_correction",
   "type": "bool",
   "default": true,
@@ -334,7 +366,7 @@
  },
  {
   "key": "export_profile",
-  "label": "Profile",
+  "label": "Export profile",
   "group": "export",
   "type": "enum",
   "default": "ffv1",
@@ -373,11 +405,19 @@
    "quicksync",
    "amf",
    "videotoolbox"
-  ]
+  ],
+  "choice_labels": {
+   "none": "None",
+   "vaapi": "VA-API",
+   "nvenc": "NVENC",
+   "quicksync": "Quick Sync",
+   "amf": "AMF",
+   "videotoolbox": "VideoToolbox"
+  }
  },
  {
   "key": "export_luma_only",
-  "label": "Luma only",
+  "label": "Luma-only export",
   "group": "export",
   "type": "bool",
   "default": false,
@@ -386,7 +426,7 @@
  },
  {
   "key": "export_luma_4fsc",
-  "label": "Raw 4fsc luma",
+  "label": "Raw 4fsc luma export",
   "group": "export",
   "type": "bool",
   "default": false,
@@ -405,7 +445,12 @@
    "tff",
    "bff",
    "progressive"
-  ]
+  ],
+  "choice_labels": {
+   "tff": "Top field first",
+   "bff": "Bottom field first",
+   "progressive": "Progressive"
+  }
  },
  {
   "key": "export_anamorphic",
@@ -428,7 +473,12 @@
    "auto",
    "16",
    "0"
-  ]
+  ],
+  "choice_labels": {
+   "auto": "Auto",
+   "16": "16",
+   "0": "0"
+  }
  },
  {
   "key": "export_extra_filters",
@@ -477,7 +527,7 @@
  },
  {
   "key": "export_min_free_gb",
-  "label": "Pause below free space",
+  "label": "Pause export below",
   "group": "export",
   "type": "float",
   "default": 10,
@@ -486,7 +536,8 @@
   "step": 1,
   "unit": "GB",
   "consumer": "export",
-  "help": "While exporting, the free space of the output disk is checked every few seconds. At or below this many GB the export pauses (ffmpeg is kept waiting, nothing is lost) and resumes by itself once more than this + 1 GB is free again; Cancel still works while paused. 0 = never pause."
+  "help": "While exporting, the free space of the output disk is checked every few seconds. At or below this many GB the export pauses (ffmpeg is kept waiting, nothing is lost) and resumes by itself once more than this + 1 GB is free again; Cancel still works while paused. 0 = never pause.",
+  "scope": "machine"
  },
  {
   "key": "export_no_signal",
@@ -500,8 +551,8 @@
    "skip"
   ],
   "choice_labels": {
-   "black": "black frames (keep length and audio)",
-   "skip": "skip"
+   "black": "Black frames (keep length and audio)",
+   "skip": "Skip"
   },
   "help": "Where the range has no fields (before the decoder first locks on, or a gap), insert black frames at nominal spacing with the sidecar audio of that time, or leave the stretch out. Once it has locked, tape-decode free-runs through dropouts, so this mostly affects the start of a capture."
  },
@@ -521,20 +572,23 @@
   "type": "int",
   "default": 4,
   "consumer": "export",
-  "help": "tape-decode multithreaded decode workers used by the export (0 = serial). The preview uses Preview quality > Preview decode threads.",
+  "help": "tape-decode multithreaded decode workers used by the export (0 = serial). The preview uses Preview decode threads.",
   "min": 0,
-  "max": 64
+  "max": 64,
+  "scope": "machine"
  },
  {
   "key": "export_mt_distance",
-  "label": "MT distance (fields)",
+  "label": "Decode worker spacing",
   "group": "export",
   "type": "int",
   "default": 30,
   "consumer": "export",
   "help": "Fields between the start offsets of the decode workers. (--mt-distance-size)",
   "min": 4,
-  "max": 1000
+  "max": 1000,
+  "scope": "machine",
+  "unit": "fields"
  },
  {
   "key": "export_chroma_threads",
@@ -545,7 +599,8 @@
   "consumer": "export",
   "help": "Parallel chroma decoder instances.",
   "min": 1,
-  "max": 64
+  "max": 64,
+  "scope": "machine"
  },
  {
   "key": "export_ffmpeg_threads",
@@ -556,7 +611,8 @@
   "consumer": "export",
   "help": "Threads ffmpeg uses; 0 = ffmpeg's default. (ffmpeg -threads)",
   "min": 0,
-  "max": 64
+  "max": 64,
+  "scope": "machine"
  },
  {
   "key": "export_ffmpeg_path",
@@ -565,11 +621,12 @@
   "type": "string",
   "default": "",
   "consumer": "export",
-  "help": "Path to ffmpeg. Empty = TDGUI_FFMPEG, the bundled ffmpeg next to the application (macOS: ../Resources/bin), then PATH."
+  "help": "Path to ffmpeg. Empty = TDGUI_FFMPEG, the bundled ffmpeg next to the application (macOS: ../Resources/bin), then PATH.",
+  "scope": "machine"
  },
  {
   "key": "audio_rate",
-  "label": "Output rate",
+  "label": "Sample rate",
   "group": "audio",
   "type": "int",
   "default": 48000,
@@ -581,7 +638,7 @@
  },
  {
   "key": "audio_bits",
-  "label": "PCM bits (pipe)",
+  "label": "PCM bit depth",
   "group": "audio",
   "type": "enum",
   "default": "24",
@@ -591,7 +648,12 @@
    "16",
    "24",
    "32"
-  ]
+  ],
+  "choice_labels": {
+   "16": "16-bit",
+   "24": "24-bit",
+   "32": "32-bit"
+  }
  },
  {
   "key": "audio_profile",
@@ -607,6 +669,13 @@
    "pcm_16",
    "pcm_24",
    "aac"
-  ]
+  ],
+  "choice_labels": {
+   "auto": "Auto (export profile's)",
+   "flac": "FLAC",
+   "pcm_16": "PCM 16-bit",
+   "pcm_24": "PCM 24-bit",
+   "aac": "AAC"
+  }
  }
 ]
