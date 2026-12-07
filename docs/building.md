@@ -129,6 +129,9 @@ xvfb-run -a -s '-screen 0 1920x1080x24' build/linux-x86_64/cmake/src/tape-decode
 xvfb-run -a timeout 5 tape-decode-gui; test $? -eq 124      # starts and keeps running
 ```
 
+A synthetic PAL VHS capture for these checks can be generated with `tests/tools/synth/gen_synth_pal_vhs.py`
+(see its README).
+
 `--selftest` (plan section 11) opens `$TDGUI_SAMPLE_DIR/slice_10s_3s.s16`, seeks, steps and checks the
 rendered picture (exit code 77 = skipped when the sample is missing); add `--screenshot out.png` for a
 screenshot, so a change to the GUI can be verified without a display. ctest runs it as `gui_selftest` with
