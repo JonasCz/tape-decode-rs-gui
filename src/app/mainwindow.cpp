@@ -71,6 +71,7 @@
 #include <QTime>
 #include <QTreeWidget>
 #include <QWidgetAction>
+#include <QtConcurrent/QtConcurrentRun>
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
@@ -106,8 +107,21 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_autoSaveTimer.setSingleShot(true);
     m_autoSaveTimer.setInterval(2000);
     connect(&m_autoSaveTimer, &QTimer::timeout, this, [this] {
-        if (!m_projectPath.isEmpty() && m_engine->source())
-            saveProject(m_projectPath);
+        if (m_projectPath.isEmpty() || !m_engine->source())
+            return;
+        if (m_autoSaveWatcher.isRunning()) {
+            m_autoSaveTimer.start(); // try again after the save in progress
+            return;
+        }
+        // The field index (JSON of every decoded field) is serialised and the
+        // file written on a worker thread: the UI does not stall on it.
+        Project p = currentProject(false);
+        FieldIndex *index = m_engine->index();
+        const QString path = m_projectPath;
+        m_autoSaveWatcher.setFuture(QtConcurrent::run([p, index, path]() mutable {
+            p.fieldIndex = index->toJson();
+            return p.save(path, nullptr);
+        }));
     });
     connect(m_settings, &SettingsModel::valueChanged, this, &MainWindow::scheduleAutoSave);
     connect(m_timeline, &Timeline::inOutChanged, this, &MainWindow::scheduleAutoSave);
@@ -147,8 +161,11 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     profiles::selectKey(m_profileCombo, m_profileKey);
     updateProfileDefaults();
     updateExportChoices();
+    m_rememberTimer.setSingleShot(true);
+    m_rememberTimer.setInterval(300);
+    connect(&m_rememberTimer, &QTimer::timeout, this, &MainWindow::rememberSettings);
     connect(m_settings, &SettingsModel::valueChanged, this, [this](const QString &key) {
-        rememberSettings();
+        m_rememberTimer.start(); // a spin box held down: one write, not one per step
         if (key == QLatin1String("export_profile"))
             updateExportChoices();
     });
@@ -159,7 +176,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     }
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow()
+{
+    m_autoSaveWatcher.waitForFinished(); // it reads the engine's field index
+}
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
@@ -167,6 +187,11 @@ void MainWindow::closeEvent(QCloseEvent *event)
         setFullScreenMode(false); // save the normal layout
     QSettings s;
     s.setValue(QStringLiteral("window/state"), saveState());
+    if (m_rememberTimer.isActive()) {
+        m_rememberTimer.stop();
+        rememberSettings();
+    }
+    m_autoSaveWatcher.waitForFinished();
     if (!m_projectPath.isEmpty() && m_engine->source())
         saveProject(m_projectPath);
     m_playback->stop();
@@ -250,6 +275,22 @@ void MainWindow::buildUi()
     m_respecTimer.setSingleShot(true);
     m_respecTimer.setInterval(350);
     connect(&m_respecTimer, &QTimer::timeout, this, &MainWindow::rebuildSpec);
+    connect(&m_specWatcher, &QFutureWatcher<SpecJob>::finished, this, [this] {
+        const SpecJob job = m_specWatcher.result();
+        if (m_specPending) {
+            // Settings changed while building: this spec is outdated.
+            m_specPending = false;
+            rebuildSpec();
+            return;
+        }
+        if (job.source != m_engine->source() || job.profile != m_open.profile)
+            return; // another capture or profile meanwhile
+        if (!job.spec) {
+            reportError(tr("Invalid decoder settings: %1").arg(job.error));
+            return;
+        }
+        applySpec(job.spec, job.options);
+    });
     addDockWidget(Qt::LeftDockWidgetArea, m_settingsDock);
 
     m_scopesDock = new QDockWidget(tr("Scopes"), this);
@@ -273,6 +314,8 @@ void MainWindow::buildUi()
         m_scopeTabs->setCurrentWidget(m_lineScope);
     });
     connect(m_scopeTabs, &QTabWidget::currentChanged, this, [this] { updateScopes(); });
+    m_scopeTimer.setSingleShot(true);
+    connect(&m_scopeTimer, &QTimer::timeout, this, &MainWindow::updateScopes);
     addDockWidget(Qt::RightDockWidgetArea, m_scopesDock);
 
     m_timelineDock = new QDockWidget(tr("Timeline"), this);
@@ -1600,7 +1643,7 @@ void MainWindow::scheduleAutoSave()
         m_autoSaveTimer.start();
 }
 
-Project MainWindow::currentProject() const
+Project MainWindow::currentProject(bool withIndex) const
 {
     Project p;
     p.rfPath = m_open.path;
@@ -1616,7 +1659,8 @@ Project MainWindow::currentProject() const
     p.out = m_timeline->outPoint();
     p.markers = m_timeline->markers();
     p.playhead = m_frame ? m_frame->begin : m_timeline->playhead();
-    p.fieldIndex = m_engine->index()->toJson();
+    if (withIndex)
+        p.fieldIndex = m_engine->index()->toJson();
     return p;
 }
 
@@ -1732,7 +1776,14 @@ void MainWindow::onFrame(const FramePtr &frame, const QImage &image)
     m_image = image;
     for (QAction *a : std::as_const(m_frameActions))
         a->setEnabled(!image.isNull());
-    updateScopes();
+    // Scopes follow playback at up to ~15 Hz (the last frame always shows).
+    constexpr int kScopeIntervalMs = 66;
+    const bool playing = m_playback->state() == PlaybackController::State::Playing;
+    const qint64 sinceScopes = m_scopeClock.isValid() ? m_scopeClock.elapsed() : kScopeIntervalMs;
+    if (!playing || sinceScopes >= kScopeIntervalMs)
+        updateScopes();
+    else if (!m_scopeTimer.isActive())
+        m_scopeTimer.start(int(kScopeIntervalMs - sinceScopes));
     SampleRange ns;
     if (m_engine->index()->isNoSignal(m_engine->wantedSample(), &ns) && frame && frame->begin > m_engine->wantedSample()) {
         m_view->setMessage(tr("No valid fields found from %1 until %2 in %3")
@@ -1806,6 +1857,8 @@ void MainWindow::updateTimeLabel()
 
 void MainWindow::updateScopes()
 {
+    m_scopeTimer.stop();
+    m_scopeClock.start();
     ScopeInput in;
     in.frame = m_frame;
     in.rgb = m_image;
@@ -1840,13 +1893,22 @@ void MainWindow::rebuildSpec()
     td::SourcePtr source = m_engine->source();
     if (!source)
         return;
-    const QByteArray options = QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
-    QString err;
-    td::SpecPtr spec = td::Spec::create(source, m_open.profile, options, &err);
-    if (!spec) {
-        reportError(tr("Invalid decoder settings: %1").arg(err));
+    if (m_specWatcher.isRunning()) {
+        m_specPending = true; // rebuilt with the newest settings when it ends
         return;
     }
+    SpecJob job;
+    job.source = source;
+    job.profile = m_open.profile;
+    job.options = QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
+    m_specWatcher.setFuture(QtConcurrent::run([job]() mutable {
+        job.spec = td::Spec::create(job.source, job.profile, job.options, &job.error);
+        return job;
+    }));
+}
+
+void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
+{
     m_open.optionsJson = options;
     const VideoParams p = spec->videoParams();
     m_settings->setContext(p.colorSystem, p.colorSystem.toUpper() != QLatin1String("MONOCHROME"));

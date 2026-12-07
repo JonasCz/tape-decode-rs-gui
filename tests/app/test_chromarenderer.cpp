@@ -2,6 +2,7 @@
 // threads: concurrent renders must equal serial ones (synthetic PAL fields).
 #include <QTest>
 
+#include <QElapsedTimer>
 #include <QRandomGenerator>
 
 #include <thread>
@@ -124,6 +125,39 @@ private slots:
                 for (int i = 0; i < frames.size(); ++i)
                     QVERIFY2(got[t][r * frames.size() + i] == expected[i],
                              qPrintable(QStringLiteral("thread %1 round %2 frame %3").arg(t).arg(r).arg(i)));
+    }
+
+    // A render whose settings version is no longer the live one stops early
+    // and returns no picture (the preview's latest-wins coalescing).
+    void supersededRenderIsAbandoned()
+    {
+        const VideoParams vp = palParams();
+        const QVector<FramePtr> frames = makeFrames(vp, 5);
+        ChromaOptions opts;
+        opts.decoder = QStringLiteral("transform3d");
+        ChromaRenderer r(opts, QStringLiteral("none"), DropoutCorrectorOptions {});
+        auto live = std::make_shared<std::atomic<int>>(1);
+        RenderSettings rs;
+        rs.version = 1;
+        rs.liveVersion = live;
+        QVERIFY(!rs.superseded());
+        QVERIFY(!r.render(frames, 2, vp, rs).isNull());
+        live->store(2);
+        QVERIFY(rs.superseded());
+        QElapsedTimer t;
+        t.start();
+        QVERIFY(r.render(frames, 2, vp, rs).isNull());
+        QVERIFY(t.elapsed() < 50);
+        // Luma / chroma needs of the views.
+        QVERIFY(r.needsChroma(rs));
+        rs.source = RenderSettings::Source::LumaOnly;
+        QVERIFY(!r.needsChroma(rs));
+        rs.source = RenderSettings::Source::ChromaOnly;
+        QVERIFY(r.needsChroma(rs));
+        ChromaOptions bw = opts;
+        bw.blackAndWhite = true;
+        rs.source = RenderSettings::Source::Decoded;
+        QVERIFY(!ChromaRenderer(bw, QStringLiteral("none"), DropoutCorrectorOptions {}).needsChroma(rs));
     }
 };
 

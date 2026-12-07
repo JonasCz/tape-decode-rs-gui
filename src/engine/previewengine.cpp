@@ -1,6 +1,8 @@
 #include "engine/previewengine.h"
 
 #include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
 #include <QThread>
 
@@ -27,6 +29,7 @@ constexpr double kSegmentFields = 40.0;
 PreviewEngine::PreviewEngine(QObject *parent) : QObject(parent)
 {
     m_renderer = std::make_shared<RawRenderer>();
+    m_settings.liveVersion = m_liveVersion;
     qRegisterMetaType<FramePtr>("FramePtr");
 }
 
@@ -47,15 +50,57 @@ void PreviewEngine::stopHelpers()
         if (t.joinable())
             t.join();
     m_helpers.clear();
+    m_helperDone.clear();
+    for (Retired &r : m_retired)
+        if (r.thread.joinable())
+            r.thread.join();
+    m_retired.clear();
     std::lock_guard<std::mutex> lock(m_mutex);
     m_helpersStop = false;
 }
 
 void PreviewEngine::startHelpers()
 {
+    quint64 gen;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        gen = m_poolGen;
+    }
     for (int i = 1; i < m_threads; ++i) {
-        m_helpers.emplace_back([this] { helperLoop(); });
-        m_helpers.emplace_back([this] { renderLoop(); });
+        for (int kind = 0; kind < 2; ++kind) {
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            m_helpers.emplace_back([this, gen, kind, done] {
+                if (kind == 0)
+                    helperLoop(gen);
+                else
+                    renderLoop(gen);
+                done->store(true);
+            });
+            m_helperDone.push_back(done);
+        }
+    }
+}
+
+void PreviewEngine::retireHelpers()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        ++m_poolGen;
+    }
+    m_cv.notify_all();
+    for (size_t i = 0; i < m_helpers.size(); ++i)
+        m_retired.push_back({std::move(m_helpers[i]), m_helperDone[i]});
+    m_helpers.clear();
+    m_helperDone.clear();
+    // Join the retired threads that have exited already (never blocks long:
+    // a done thread is past its loop).
+    for (auto it = m_retired.begin(); it != m_retired.end();) {
+        if (it->done->load()) {
+            it->thread.join();
+            it = m_retired.erase(it);
+        } else {
+            ++it;
+        }
     }
 }
 
@@ -64,11 +109,12 @@ void PreviewEngine::setDecodeThreads(int threads)
     threads = std::clamp(threads, 1, 64);
     if (threads == m_threads)
         return;
-    // Stopping the helpers abandons their unfinished segments (m_segGen), and
-    // the main run may have handed over to them already: restart decoding
-    // right after the frames already buffered, so the new thread count
-    // takes effect now and no gap is left behind.
-    stopHelpers();
+    // The old helpers are retired without waiting for them (they abandon
+    // their unfinished segments via m_segGen), and the main run may have
+    // handed over to them already: restart decoding right after the frames
+    // already buffered, so the new thread count takes effect now and no gap
+    // is left behind.
+    retireHelpers();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_threads = threads;
@@ -85,7 +131,7 @@ void PreviewEngine::setDecodeThreads(int threads)
         }
     }
     m_cv.notify_all();
-    if (m_source && m_spec)
+    if (m_source && m_spec && m_thread.joinable())
         startHelpers();
 }
 
@@ -127,6 +173,9 @@ void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
         std::lock_guard<std::mutex> lock(m_mutex);
         m_source = std::move(source);
         m_spec = std::move(spec);
+        ++m_decodeGen;
+        m_decodeGenNow = m_decodeGen;
+        m_lumaDecode = m_renderer && m_spec && m_spec->videoParams().hasChroma && !m_renderer->needsChroma(m_settings);
         m_cache.clear();
         m_current.reset();
         m_currentImage = QImage();
@@ -144,13 +193,86 @@ void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
 
 void PreviewEngine::setSpec(td::SpecPtr spec)
 {
-    quint64 pos;
+    if (!m_thread.joinable()) {
+        // Nothing decoding yet (no input or no spec before).
+        quint64 pos;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            pos = m_current ? m_current->begin : m_want;
+        }
+        setInput(m_source, std::move(spec));
+        seek(pos);
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        pos = m_current ? m_current->begin : m_want;
+        m_spec = std::move(spec);
+        m_lumaDecode = m_spec && m_spec->videoParams().hasChroma && m_renderer && !m_renderer->needsChroma(m_settings);
+        restartDecodeLocked();
     }
-    setInput(m_source, std::move(spec));
-    seek(pos);
+    // Field positions may differ with the new settings.
+    const VideoParams p = videoParams();
+    m_index.clear(m_source ? m_source->lengthSamples() : 0, p.rfSamplesPerField);
+    m_cv.notify_all();
+}
+
+void PreviewEngine::restartDecodeLocked()
+{
+    ++m_decodeGen;
+    m_decodeGenNow = m_decodeGen;
+    const quint64 pos = m_current ? m_current->begin : m_want;
+    m_cache.clear();
+    m_convPending = false;
+    m_want = pos;
+    ++m_wantSerial;
+    m_atEnd = false;
+    bumpVersionLocked(); // renders of the old decode are of no use
+    if (m_source && m_spec)
+        startJobLocked(pos);
+}
+
+void PreviewEngine::bumpVersionLocked()
+{
+    ++m_settings.version;
+    m_settings.liveVersion = m_liveVersion;
+    m_liveVersion->store(m_settings.version);
+    ++m_wantSerial; // re-render and re-deliver the current frame
+}
+
+void PreviewEngine::updateDecodeModeLocked()
+{
+    const bool luma = m_spec && m_spec->videoParams().hasChroma && m_renderer && !m_renderer->needsChroma(m_settings);
+    if (luma == m_lumaDecode)
+        return;
+    m_lumaDecode = luma;
+    // Frames decoded without chroma must not be rendered in colour (and the
+    // other way round there is nothing to gain from keeping them): decode
+    // again with the other spec.
+    if (m_thread.joinable())
+        restartDecodeLocked();
+}
+
+bool PreviewEngine::decodingLumaOnly() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_lumaDecode;
+}
+
+td::SpecPtr PreviewEngine::sessionSpec(const td::SpecPtr &spec, bool lumaOnly)
+{
+    if (!lumaOnly || !spec)
+        return spec;
+    std::lock_guard<std::mutex> lock(m_lumaSpecMutex);
+    if (m_lumaSpecFor != spec) {
+        QJsonObject o = QJsonDocument::fromJson(spec->optionsJson()).object();
+        o.insert(QStringLiteral("skip_chroma"), true);
+        QString err;
+        m_lumaSpec = td::Spec::create(m_source, spec->profile(), QJsonDocument(o).toJson(QJsonDocument::Compact), &err);
+        m_lumaSpecFor = spec;
+        if (!m_lumaSpec)
+            qWarning("preview: no luma-only decoder spec (%s); decoding chroma too", qPrintable(err));
+    }
+    return m_lumaSpec ? m_lumaSpec : spec;
 }
 
 void PreviewEngine::setRenderer(std::shared_ptr<FrameRenderer> renderer)
@@ -158,9 +280,9 @@ void PreviewEngine::setRenderer(std::shared_ptr<FrameRenderer> renderer)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_renderer = std::move(renderer);
-        ++m_settings.version;
+        bumpVersionLocked();
         m_deliveredSerial = 0; // force re-delivery of the current frame
-        ++m_wantSerial;
+        updateDecodeModeLocked();
     }
     m_cv.notify_all();
 }
@@ -169,10 +291,11 @@ void PreviewEngine::setRenderSettings(const RenderSettings &settings)
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        const int version = m_settings.version + 1;
+        const int version = m_settings.version;
         m_settings = settings;
         m_settings.version = version;
-        ++m_wantSerial;
+        bumpVersionLocked();
+        updateDecodeModeLocked();
     }
     m_cv.notify_all();
 }
@@ -325,10 +448,20 @@ FramePtr PreviewEngine::nextContiguousLocked(const FramePtr &frame) const
     if (it != m_cache.end())
         return it->second.frame;
     // Tolerate frames from another run that start within a quarter field.
-    const quint64 tol = quint64(std::max(1.0, videoParams().rfSamplesPerField / 4));
+    const double spf = videoParams().rfSamplesPerField;
+    const quint64 tol = quint64(std::max(1.0, spf / 4));
     it = m_cache.lower_bound(frame->end > tol ? frame->end - tol : 0);
     if (it != m_cache.end() && it->first <= frame->end + tol && it->first > frame->begin)
         return it->second.frame;
+    // Another run (a segment helper) may pair the fields the other way round
+    // when its fresh decoder disagrees on the field order: its frames then
+    // start one field later. Continue there (one field skipped) rather than
+    // stall the read-ahead and playback at the segment boundary.
+    if (it != m_cache.end() && it->second.frame->runId != frame->runId) {
+        const quint64 skip = frame->end + quint64(spf);
+        if (it->first + tol >= skip && it->first <= skip + tol)
+            return it->second.frame;
+    }
     return nullptr;
 }
 
@@ -340,9 +473,14 @@ FramePtr PreviewEngine::prevContiguousLocked(const FramePtr &frame) const
     if (it == m_cache.begin())
         return nullptr;
     --it;
-    const quint64 tol = quint64(std::max(1.0, videoParams().rfSamplesPerField / 4));
+    const double spf = videoParams().rfSamplesPerField;
+    const quint64 tol = quint64(std::max(1.0, spf / 4));
     const FramePtr &prev = it->second.frame;
     if (prev->end + tol >= frame->begin && prev->end <= frame->begin + tol)
+        return prev;
+    // One field apart across runs with opposite field pairing (see nextContiguousLocked()).
+    const quint64 prevEnd = prev->end + quint64(spf);
+    if (prev->runId != frame->runId && prevEnd + tol >= frame->begin && prevEnd <= frame->begin + tol)
         return prev;
     return nullptr;
 }
@@ -666,12 +804,16 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
     td::SpecPtr spec;
     td::CancelPtr cancel = std::make_shared<td::Cancel>();
     quint64 runId;
+    quint64 decodeGen;
+    bool lumaOnly;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (jobGen != m_jobGen || m_stop)
             return;
         source = m_source;
         spec = m_spec;
+        decodeGen = m_decodeGen;
+        lumaOnly = m_lumaDecode;
         m_cancel = cancel;
         runId = ++m_runId;
         m_runActive = true;
@@ -688,7 +830,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
     QString error;
     QElapsedTimer openTimer;
     openTimer.start();
-    std::unique_ptr<td::Session> session = td::Session::open(source, spec, start, &error);
+    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), start, &error);
     static const bool debugTiming = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
     if (debugTiming)
         qDebug("run %llu: open at %llu (target %llu) took %lld ms", runId, start, target, openTimer.elapsed());
@@ -717,6 +859,8 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
         FramePtr done = openFrame;
         openFrame.reset();
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_decodeGen != decodeGen)
+            return; // decoded with an older spec / decode mode
         if (!firstFrameSeen && m_jobGen == jobGen) {
             // No signal before the first frame: hand over to the helpers only
             // a few fields after the first frame actually found.
@@ -832,6 +976,8 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
                     this, [this, from, to] { emit noSignal(from, to, false); }, Qt::QueuedConnection);
             }
             lastProgress = field->fileLoc;
+            if (m_decodeGenNow != decodeGen)
+                break; // an older spec's output: dropped (the loop ends at the next check)
             FieldSummary s;
             s.fileLoc = field->fileLoc;
             s.isFirstField = field->isFirstField;
@@ -850,7 +996,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen)
                     // Show a seek result as soon as its two fields exist: insert
                     // it now with an estimated end (refined by finalize()).
                     std::lock_guard<std::mutex> lock(m_mutex);
-                    if (m_deliveredSerial != m_wantSerial && m_jobGen == jobGen && !reachedBoundary) {
+                    if (m_deliveredSerial != m_wantSerial && m_jobGen == jobGen && m_decodeGen == decodeGen && !reachedBoundary) {
                         auto early = std::make_shared<Frame>(*openFrame);
                         early->end = field->fileLoc + (field->fileLoc - early->begin);
                         early->runId = runId;
@@ -934,12 +1080,12 @@ bool PreviewEngine::helperWorkLocked() const
     return m_segNext < horizon && aheadLocked() < m_readAhead;
 }
 
-void PreviewEngine::helperLoop()
+void PreviewEngine::helperLoop(quint64 poolGen)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     for (;;) {
-        m_cv.wait(lock, [this] { return m_helpersStop || m_stop || helperWorkLocked(); });
-        if (m_helpersStop || m_stop)
+        m_cv.wait(lock, [this, poolGen] { return m_helpersStop || m_stop || m_poolGen != poolGen || helperWorkLocked(); });
+        if (m_helpersStop || m_stop || m_poolGen != poolGen)
             return;
         const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
         const quint64 segStart = m_segNext;
@@ -955,14 +1101,14 @@ void PreviewEngine::helperLoop()
     }
 }
 
-void PreviewEngine::renderLoop()
+void PreviewEngine::renderLoop(quint64 poolGen)
 {
     // Renders frames ahead of the playhead in parallel with the worker. Waits
     // while a seek/settings change is not delivered yet: the worker renders
     // the wanted frame first (serviceWant), and frames after the old current
     // one are probably not wanted any more.
     std::unique_lock<std::mutex> lock(m_mutex);
-    while (!m_stop && !m_helpersStop) {
+    while (!m_stop && !m_helpersStop && m_poolGen == poolGen) {
         if (!m_paused && m_deliveredSerial == m_wantSerial && renderAheadLocked(lock, 1))
             continue;
         m_cv.wait(lock);
@@ -974,10 +1120,14 @@ void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segG
     td::SourcePtr source;
     td::SpecPtr spec;
     quint64 runId;
+    bool lumaOnly;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (segGen != m_segGen)
+            return;
         source = m_source;
         spec = m_spec;
+        lumaOnly = m_lumaDecode;
         runId = ++m_segRunId;
     }
     if (!source || !spec)
@@ -985,7 +1135,7 @@ void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segG
     const double spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
     const quint64 start = segStart > quint64(kWarmupFields * spf) ? segStart - quint64(kWarmupFields * spf) : 0;
     QString error;
-    std::unique_ptr<td::Session> session = td::Session::open(source, spec, start, &error);
+    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), start, &error);
     if (!session)
         return;
     td::Cancel cancel;
@@ -1031,6 +1181,11 @@ void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segG
         td::DecodeChunk chunk = session->next(4, quint64(kNoSignalFields * spf), &cancel);
         if (chunk.error)
             return;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (segGen != m_segGen)
+                return; // superseded (seek, spec change): drop the chunk
+        }
         for (const FieldPtr &field : chunk.fields) {
             FieldSummary s;
             s.fileLoc = field->fileLoc;
@@ -1130,19 +1285,21 @@ void PreviewEngine::convergeRange(quint64 from, quint64 to, quint64 gen)
     td::SourcePtr source;
     td::SpecPtr spec;
     quint64 runId;
+    bool lumaOnly;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (gen != m_jobGen || m_stop)
             return;
         source = m_source;
         spec = m_spec;
+        lumaOnly = m_lumaDecode;
         runId = ++m_segRunId;
     }
     if (!source || !spec)
         return;
     const double spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
     QString error;
-    std::unique_ptr<td::Session> session = td::Session::open(source, spec, from, &error);
+    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), from, &error);
     if (!session)
         return;
     td::Cancel cancel;

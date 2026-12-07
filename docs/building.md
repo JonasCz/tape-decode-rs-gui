@@ -132,6 +132,9 @@ xvfb-run -a timeout 5 tape-decode-gui; test $? -eq 124      # starts and keeps r
 `--selftest` (plan section 11) opens `$TDGUI_SAMPLE_DIR/slice_10s_3s.s16`, seeks, steps and checks the
 rendered picture (exit code 77 = skipped when the sample is missing); add `--screenshot out.png` for a
 screenshot, so a change to the GUI can be verified without a display. ctest runs it as `gui_selftest` with
-`QT_QPA_PLATFORM=offscreen`. In CI, `build.yml` runs ctest when **Run the ctest suite** is ticked. For a screenshot of the
+`QT_QPA_PLATFORM=offscreen`. `test_previewengine` (read-ahead across segment helpers, latest-wins settings
+changes, non-blocking spec/thread changes, luma-only decode) runs when `$TDGUI_SYNTH_SAMPLE` names the
+synthetic PAL VHS capture (u8, 20 MHz; skipped otherwise); `test_uiperf` prints the paint/render timings
+of the scopes, video view, timeline and chroma renderer ("PERF" lines). In CI, `build.yml` runs ctest when **Run the ctest suite** is ticked. For a screenshot of the
 virtual screen, `xvfb-run -a sh -c 'app & sleep 3; import -window root shot.png'` (ImageMagick) works too.
 On Windows, `build.ps1` runs ctest with `QT_QPA_PLATFORM=offscreen`; on macOS the runner's desktop session is used.

@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QString>
 
+#include <atomic>
 #include <memory>
 
 #include "engine/fielddata.h"
@@ -33,6 +34,11 @@ struct RenderSettings
     Source source = Source::Decoded;
     bool lumaOnlyDecode = false; // no chroma TBC exists (linked setting)
     int version = 0;             // bumped whenever anything affecting rendering changes
+    // The version currently wanted (set by the preview engine; may be null).
+    // A render of an older version is not used: renderers stop early when
+    // superseded() turns true and return a null image.
+    std::shared_ptr<const std::atomic<int>> liveVersion;
+    bool superseded() const { return liveVersion && liveVersion->load(std::memory_order_relaxed) != version; }
 };
 
 class FrameRenderer
@@ -46,6 +52,12 @@ public:
     // window[target] is the frame to render; neighbours may be null when unknown.
     virtual QImage render(const QVector<FramePtr> &window, int target, const VideoParams &params,
                           const RenderSettings &settings) = 0;
+    // Whether rendering with these settings reads the chroma TBC planes. When
+    // not, the preview decodes without chroma output (faster).
+    virtual bool needsChroma(const RenderSettings &settings) const
+    {
+        return settings.source != RenderSettings::Source::LumaOnly;
+    }
 };
 
 // Grey rendering of the raw TBC planes (composite/luma or chroma); no chroma decode.

@@ -26,6 +26,9 @@ public:
     QImage render(const QVector<FramePtr> &window, int target, const VideoParams &params,
                   const RenderSettings &settings) override;
     QString lastError() const;
+    // Composite / luma views and a luma-only (black and white, mono) decode
+    // do not read the chroma TBC.
+    bool needsChroma(const RenderSettings &settings) const override;
 
 private:
     // One ChromaStage and its configuration state; used by one render() at a time.

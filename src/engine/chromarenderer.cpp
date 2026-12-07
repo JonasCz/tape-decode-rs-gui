@@ -74,11 +74,21 @@ bool ChromaRenderer::ensureConfigured(Slot &slot, const VideoParams &params)
     return slot.configured;
 }
 
+bool ChromaRenderer::needsChroma(const RenderSettings &settings) const
+{
+    if (settings.source != RenderSettings::Source::Decoded)
+        return m_raw.needsChroma(settings);
+    return !(m_options.blackAndWhite || m_options.decoder == QLatin1String("mono"));
+}
+
 QImage ChromaRenderer::render(const QVector<FramePtr> &window, int target, const VideoParams &params,
                               const RenderSettings &settings)
 {
     if (settings.source != RenderSettings::Source::Decoded)
         return m_raw.render(window, target, params, settings);
+    // A superseded render (newer settings or renderer) stops between stages.
+    if (settings.superseded())
+        return {};
     std::unique_ptr<Slot> slot = acquireSlot();
     struct Release
     {
@@ -88,6 +98,8 @@ QImage ChromaRenderer::render(const QVector<FramePtr> &window, int target, const
     } release{ this, slot };
     if (!ensureConfigured(*slot, params))
         return m_raw.render(window, target, params, settings);
+    if (settings.superseded())
+        return {};
     ChromaStage &stage = slot->stage;
     const int behind = stage.getLookBehind(), ahead = stage.getLookAhead();
     // Build the field list: frames target-behind .. target+ahead, two entries each.
@@ -106,6 +118,8 @@ QImage ChromaRenderer::render(const QVector<FramePtr> &window, int target, const
             b = fixed.second;
         }
         fields << a << b;
+        if (settings.superseded())
+            return {};
     }
     QVector<ComponentFrame> out;
     QString err;
@@ -114,5 +128,7 @@ QImage ChromaRenderer::render(const QVector<FramePtr> &window, int target, const
         m_error = err;
         return m_raw.render(window, target, params, settings);
     }
+    if (settings.superseded())
+        return {};
     return stage.toImage(out[0], false);
 }

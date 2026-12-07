@@ -3,6 +3,7 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QElapsedTimer>
+#include <QFutureWatcher>
 #include <QTimer>
 
 #include "engine/frame.h"
@@ -62,7 +63,8 @@ public:
     bool openCapture(const OpenRequest &request, QString *error = nullptr);
     bool openProject(const QString &path, QString *error = nullptr);
     bool saveProject(const QString &path, QString *error = nullptr);
-    Project currentProject() const;
+    // withIndex = false leaves fieldIndex empty (serialising it is slow).
+    Project currentProject(bool withIndex = true) const;
     ExportDialog *exportDialog();
     // chooseFile = true: Export (ask for the file, then run it with a progress
     // dialog); false: Queue export (the full export window; scripts use it).
@@ -102,7 +104,11 @@ private:
     void updateTimeLabel();
     void requestSeek(quint64 sample);
     void updateScopes();
+    // Builds the decoder spec for the current settings on a worker thread
+    // (td::Spec::create takes ~50 ms) and applies it when done; a rebuild
+    // requested meanwhile supersedes the running one (its result is dropped).
     void rebuildSpec();
+    void applySpec(const td::SpecPtr &spec, const QByteArray &options);
     void updateRenderer();
     void updateSourceModes(const VideoParams &p);
     void applyPreviewThreads();
@@ -157,6 +163,20 @@ private:
     SettingsPanel *m_settingsPanel = nullptr;
     QComboBox *m_profileCombo = nullptr;
     QTimer m_respecTimer;
+    struct SpecJob
+    {
+        td::SourcePtr source;
+        td::SpecPtr spec;
+        QString profile;
+        QByteArray options;
+        QString error;
+    };
+    QFutureWatcher<SpecJob> m_specWatcher;
+    bool m_specPending = false;   // rebuildSpec() called while one was running
+    QTimer m_rememberTimer;       // coalesces "settings/last" writes
+    QTimer m_scopeTimer;          // limits scope updates during playback
+    QElapsedTimer m_scopeClock;
+    QFutureWatcher<bool> m_autoSaveWatcher;
     QTimer m_autoSaveTimer;
     QActionGroup *m_sourceGroup = nullptr;
     BackgroundIndexer *m_indexer = nullptr;

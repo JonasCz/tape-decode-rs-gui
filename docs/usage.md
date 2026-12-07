@@ -147,8 +147,12 @@ Some settings disable or hide others, with the reason shown as a tooltip:
 
 | Setting kind | Effect |
 |---|---|
-| RF/demod, Sync/TBC, Chroma (decode), Dropout detection, Decode output (decoder options) | The decoder is rebuilt (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the status bar shows the options applied; an invalid combination is reported there and the old decoder stays. |
+| RF/demod, Sync/TBC, Chroma (decode), Dropout detection, Decode output (decoder options) | The decoder is rebuilt in the background (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the status bar shows the options applied; an invalid combination is reported there and the old decoder stays. |
 | Chroma decoder, Framing, Dropout correction, *Preview quality* luma-only / 2D | Only the chroma stage re-runs on the cached fields: near-instant. |
+
+Settings never block the window: decoders are built and frames rendered on worker threads. When a value
+changes again before its picture is ready (a spin box held down), the render of the older value is abandoned
+and the newest value's picture is shown first.
 | Frames decoded ahead, preview threads | Applied immediately to the read-ahead and worker count. |
 | Export and Audio groups | Used when the export is started. |
 
@@ -171,6 +175,10 @@ Choose what is shown in the **View** menu:
 
 Toggles: *Aspect-ratio correction* (on), *Dropout overlay* (on; RF-detected dropouts), *Active-area guides*
 (off), *Quality graph on timeline* (on).
+
+With *Source ▸ Composite / luma only* (and with the *Luma only* preview setting) the preview neither decodes
+the chroma TBC nor runs the chroma decoder, so it decodes faster (about 30 % less decode time for a VHS
+capture). Switching back to a colour view decodes the cached frames again with chroma.
 
 **Zoom.** `Ctrl+0` or *Zoom to fit*; *Zoom 1:1*; `Ctrl` + mouse wheel zooms the picture (10% to 800%).
 
@@ -195,7 +203,8 @@ name is the capture name plus the timecode (`capture_00-01-02.120.png`); the fol
 
 ![Vectorscope](images/vectorscope.jpg)
 
-Only the visible scope tab is updated.
+Only the visible scope tab is updated; during playback at most about 15 times a second (the frame playback
+stops on is always shown). The waveform and vectorscope are computed on a worker thread.
 
 ### Status and time display
 
@@ -583,9 +592,11 @@ window stays open afterwards. A missing frame or timeout prints `script: ...` on
 | `--show-jobs <png>` | Open the Jobs window (on the `--enqueue` queue) and save a screenshot |
 | `--settle <ms>` | Wait after seeking, before stepping |
 | `--preview-seconds <n>` | Run "Preview N seconds"; reports start delay and frames shown |
-| `--play-mode <mode>`, `--play-seconds <n>` | Press Play in `slow`, `drop` or `buffer` mode for n seconds of wall-clock time |
+| `--play-mode <mode>`, `--play-seconds <n>` | Press Play in `slow`, `drop` or `buffer` mode for n seconds of wall-clock time; reports frames shown and the longest event-loop stall |
 | `--export <path>` | Export the in/out range (or everything) with the current settings; prints progress and a summary |
-| `--scope <n>` | Show scope tab 0 (waveform), 1 (line scope) or 2 (vectorscope) |
+| `--scope <n>` | Show scope tab 0 (waveform), 1 (line scope) or 2 (vectorscope); applied before `--play-seconds` too |
+| `--settings-burst <key:v1,v2,...>`, `--burst-interval <ms>` | Set a setting to each value in turn (default every 30 ms); reports the longest synchronous change, the longest event-loop stall and when the last value's picture is shown |
+| `--repaint-bench <n>` | Repaint the whole window n times (as on window activation) and report the time |
 | `--wait <ms>` | Wait before screenshots (default 300) |
 | `--show-export <png>` | Open the export dialog and save its screenshot |
 | `--show-audio-tracks <png>` | Open the audio tracks dialog and save its screenshot |

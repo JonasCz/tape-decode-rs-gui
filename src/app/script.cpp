@@ -96,6 +96,7 @@ void addOptions(QCommandLineParser &p)
         {"settings-burst", "Change a setting through the values in turn (key:v1,v2,...) and report the UI-thread "
                            "stalls and the time until the last value's frame is shown.", "spec"},
         {"burst-interval", "Milliseconds between --settings-burst changes (default 30).", "ms"},
+        {"repaint-bench", "Repaint the whole main window N times (as on window activation) and report the time.", "n"},
         {"enqueue", "Add an export job for the in/out range (or everything) to this .tdjobs queue file.", "queue"},
         {"output", "Output file for --enqueue.", "path"},
         {"export", "Export the in/out range (or everything) to this file and report.", "path"},
@@ -368,6 +369,19 @@ int run(MainWindow *w, const QCommandLineParser &p)
     const int waitMs = p.isSet("wait") ? p.value("wait").toInt() : 300;
     waitUntil([] { return false; }, waitMs);
 
+    if (p.isSet("repaint-bench")) {
+        const int n = std::max(1, p.value("repaint-bench").toInt());
+        QElapsedTimer t;
+        t.start();
+        qint64 worst = 0, last = 0;
+        for (int i = 0; i < n; ++i) {
+            w->repaint(); // synchronous, children included
+            worst = std::max(worst, t.elapsed() - last);
+            last = t.elapsed();
+        }
+        out << "repaint: whole window " << double(t.elapsed()) / n << " ms average, " << worst << " ms worst (" << n
+            << " repaints)\n" << Qt::flush;
+    }
     if (p.isSet("index-seconds")) {
         QAction *a = nullptr;
         for (QAction *act : w->findChildren<QAction *>())
