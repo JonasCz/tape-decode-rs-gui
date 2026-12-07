@@ -8,6 +8,8 @@
 #include <QScreen>
 #include <QTabWidget>
 #include <QThread>
+#include <QTimer>
+#include <QJsonValue>
 #include <QTextStream>
 
 #include "app/audiotracksdialog.h"
@@ -45,6 +47,26 @@ template <typename F> bool waitUntil(F cond, int timeoutMs)
     return true;
 }
 
+// Event-loop stalls while alive: the longest gap between ticks of a 1 ms
+// timer (waitUntil() itself sleeps up to ~5 ms between event batches).
+struct StallMeter
+{
+    QElapsedTimer clock;
+    QTimer ticker;
+    qint64 last = 0, maxGap = 0;
+    StallMeter()
+    {
+        clock.start();
+        ticker.setInterval(1);
+        QObject::connect(&ticker, &QTimer::timeout, [this] {
+            const qint64 now = clock.elapsed();
+            maxGap = std::max(maxGap, now - last);
+            last = now;
+        });
+        ticker.start();
+    }
+};
+
 void addOptions(QCommandLineParser &p)
 {
     p.addOptions({
@@ -71,6 +93,9 @@ void addOptions(QCommandLineParser &p)
         {"preview-seconds", "Run 'Preview N seconds' and report timings.", "n"},
         {"play-mode", "slow | drop | buffer (for --play-seconds)", "mode"},
         {"play-seconds", "Press Play for N seconds of wall-clock time.", "n"},
+        {"settings-burst", "Change a setting through the values in turn (key:v1,v2,...) and report the UI-thread "
+                           "stalls and the time until the last value's frame is shown.", "spec"},
+        {"burst-interval", "Milliseconds between --settings-burst changes (default 30).", "ms"},
         {"enqueue", "Add an export job for the in/out range (or everything) to this .tdjobs queue file.", "queue"},
         {"output", "Output file for --enqueue.", "path"},
         {"export", "Export the in/out range (or everything) to this file and report.", "path"},
@@ -220,8 +245,42 @@ int run(MainWindow *w, const QCommandLineParser &p)
             return fail(QStringLiteral("step %1 timed out").arg(i));
         out << "step: frame at " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n" << Qt::flush;
     }
+    if (p.isSet("settings-burst")) {
+        const QString spec = p.value("settings-burst");
+        const QString key = spec.section(QLatin1Char(':'), 0, 0);
+        const QStringList values = spec.section(QLatin1Char(':'), 1).split(QLatin1Char(','), Qt::SkipEmptyParts);
+        const int interval = p.isSet("burst-interval") ? p.value("burst-interval").toInt() : 30;
+        StallMeter stalls;
+        int shown = 0;
+        auto conn = QObject::connect(e, &PreviewEngine::frameChanged, [&shown] { ++shown; });
+        qint64 maxSet = 0;
+        for (const QString &v : values) {
+            bool isNum = false;
+            const double d = v.toDouble(&isNum);
+            const QJsonValue jv = isNum ? QJsonValue(d) : v == QLatin1String("true") ? QJsonValue(true)
+                : v == QLatin1String("false")                                         ? QJsonValue(false)
+                                                                                      : QJsonValue(v);
+            QElapsedTimer c;
+            c.start();
+            w->settings()->setValue(key, jv);
+            maxSet = std::max(maxSet, c.elapsed());
+            waitUntil([] { return false; }, interval);
+        }
+        timer.restart();
+        const SettingDef *def = w->settings()->def(key);
+        if (def && def->consumer == QLatin1String("decoder"))
+            waitUntil([] { return false; }, 400); // past the decoder-settings debounce
+        const bool ok = waitUntil([&] { return e->waitForFrame(0); }, 60000);
+        QObject::disconnect(conn);
+        out << "settings burst " << key << " x" << values.size() << ": setValue max " << maxSet << " ms, event loop max stall "
+            << stalls.maxGap << " ms, " << shown << " frames shown, last value's frame " << (ok ? "after " : "not shown after ")
+            << timer.elapsed() << " ms since the last change\n" << Qt::flush;
+    }
     if (p.isSet("preview-seconds") || p.isSet("play-seconds")) {
+        if (p.isSet("scope"))
+            w->scopeTabs()->setCurrentIndex(p.value("scope").toInt());
         PlaybackController *pc = w->playback();
+        StallMeter stalls;
         int shown = 0;
         auto conn = QObject::connect(e, &PreviewEngine::frameChanged, [&shown] { ++shown; });
         QElapsedTimer t;
@@ -256,7 +315,8 @@ int run(MainWindow *w, const QCommandLineParser &p)
         QObject::disconnect(conn2);
         QObject::disconnect(conn3);
         out << "playback: started after " << startedAt << " ms, " << shown << " frames shown in "
-            << (t.elapsed() - std::max<qint64>(0, startedAt)) << " ms (decode " << e->framesPerSecond() << " fps)\n";
+            << (t.elapsed() - std::max<qint64>(0, startedAt)) << " ms (decode " << e->framesPerSecond() << " fps), event loop max stall "
+            << stalls.maxGap << " ms\n";
     }
     if (p.isSet("enqueue")) {
         ExportRange r;
