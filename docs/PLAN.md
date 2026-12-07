@@ -815,8 +815,8 @@ These mirror the conventions of `JonasCz/MarvinCapture` (`.github/workflows/buil
     `ubuntu-22.04`, `ubuntu-22.04-arm`.
   - The YAML only picks runners, restores and saves caches, and hands the
     installers on. **All logic lives in scripts** that also work locally.
-  - A lightweight `ci.yml` (push/PR: Linux build + tests, under the
-    virtual display) is acceptable in addition.
+  - No push/PR workflow: a `ci.yml` (Linux build + tests on push/PR) was
+    tried and removed; tests run in `build.yml` with `run_tests`.
 - **Scripts:**
   - `scripts/install-deps.sh [--tests]` (macOS: Homebrew; Linux: apt) and
     `scripts/install-deps.ps1 -Arch <x64|arm64> -Msys2 <root>` (MSYS2
@@ -908,7 +908,7 @@ Recorded during implementation; upstream divergences themselves are in
   no sample data). Per-run performance tracking in CI is not implemented.
 - **Platforms.** Linux packaging was verified end to end (the `.deb` installs
   and passes `--selftest`); the tree builds against Qt 6.2.4 (the 22.04
-  baseline). macOS and Windows scripts and both workflows are lint-checked but
+  baseline). macOS and Windows scripts and the workflow are lint-checked but
   have not run.
 
 ### HiFi decode (L1, after v0.1)

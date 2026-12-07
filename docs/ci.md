@@ -1,11 +1,8 @@
 # CI builds (GitHub Actions)
 
-Two workflows:
-
-* `.github/workflows/ci.yml` runs on every push and pull request to `main`: a Linux build (Ubuntu 22.04,
-  Qt 6.2) and the ctest suite under `xvfb-run`.
-* `.github/workflows/build.yml` builds the installers. It only runs when started by hand:
-  **Actions > Build > Run workflow** (on `main` or any branch).
+One workflow: `.github/workflows/build.yml` builds the installers. It only runs when started by hand:
+**Actions > Build > Run workflow** (on `main` or any branch). Nothing runs on push or pull request; tick
+**Run the ctest suite** to run the tests in CI.
 
 `build.yml` runs the same scripts as a local build ([building.md](building.md)), so a local run does the same thing;
 the YAML only picks the runners, restores and saves the caches, and passes the installers on:
