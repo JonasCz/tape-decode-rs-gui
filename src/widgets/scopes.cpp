@@ -9,6 +9,8 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QSettings>
+#include <QShowEvent>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -53,6 +55,15 @@ const quint16 *lineSamples(const ScopeInput &in, int frameLine, bool chroma, con
     return plane.constData() + size_t(fieldLine) * in.params.fieldWidth;
 }
 
+QString emptyText(const ScopeInput &in)
+{
+    if (!in.params.isValid())
+        return QCoreApplication::translate("Scopes", "Open an RF capture to see the scopes");
+    if (!in.frame)
+        return QCoreApplication::translate("Scopes", "Waiting for the first decoded frame…");
+    return {};
+}
+
 } // namespace scopes
 
 namespace {
@@ -63,23 +74,86 @@ QColor phosphor(double density)
     return QColor::fromRgbF(float(0.25 * d), float(0.3 + 0.7 * d), float(0.25 * d));
 }
 
-// Draw IRE graticule; returns y for an IRE value.
-void drawIreGraticule(QPainter &p, const QRectF &r, double lo, double hi, bool labels)
+// All scopes: one near-black background, light grey scale text.
+const QColor kScopeBg(10, 11, 10);
+const QColor kScaleText(205, 205, 205);
+
+// The scale labels' font: a little smaller than the widget's, never tiny.
+QFont scaleFont(const QFont &base)
 {
-    QFont f = p.font();
-    f.setPointSizeF(std::max(6.0, f.pointSizeF() * 0.8));
+    QFont f = base;
+    f.setPointSizeF(std::max(7.5, base.pointSizeF() * 0.85));
+    return f;
+}
+
+// Left margin for the IRE labels and the row above the plot for the unit.
+int scaleMargin(const QFont &base)
+{
+    return QFontMetrics(scaleFont(base)).horizontalAdvance(QStringLiteral("\u221240")) + 8;
+}
+int scaleTop(const QFont &base)
+{
+    return int(std::ceil(QFontMetrics(scaleFont(base)).height() * 1.5));
+}
+
+// IRE graticule: a line every 10 IRE, labelled every 20 IRE, 0 and 100
+// brighter; the unit above the labels.
+void drawIreGraticule(QPainter &p, const QRectF &r, double lo, double hi)
+{
+    p.save();
+    const QFont f = scaleFont(p.font());
     p.setFont(f);
+    const qreal lh = QFontMetricsF(f).height();
     for (int ire = int(std::ceil(lo / 10)) * 10; ire <= hi; ire += 10) {
-        const double y = r.bottom() - (ire - lo) / (hi - lo) * r.height();
-        const bool major = ire == 0 || ire == 100 || ire == -40 || ire == 50;
-        p.setPen(QPen(major ? QColor(150, 150, 150, 160) : QColor(110, 110, 110, 90), 1, major ? Qt::SolidLine : Qt::DotLine));
+        const double y = std::round(r.bottom() - (ire - lo) / (hi - lo) * r.height()) + 0.5;
+        const bool key = ire == 0 || ire == 100;
+        const bool labelled = ire % 20 == 0;
+        p.setPen(QPen(key ? QColor(150, 150, 150) : labelled ? QColor(90, 90, 90) : QColor(64, 64, 64), 1,
+                      key || labelled ? Qt::SolidLine : Qt::DotLine));
         p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
-        if (labels && (ire % 20 == 0 || major)) {
-            p.setPen(QColor(170, 170, 170));
-            p.drawText(QPointF(r.left() + 2, y - 2), QString::number(ire));
+        if (labelled) {
+            p.setPen(kScaleText);
+            const QString text = ire < 0 ? QStringLiteral("\u2212") + QString::number(-ire) : QString::number(ire);
+            p.drawText(QRectF(0, y - lh / 2, r.left() - 5, lh), Qt::AlignRight | Qt::AlignVCenter, text);
         }
     }
+    p.setPen(kScaleText);
+    p.drawText(QRectF(0, 1, r.left() - 5, lh), Qt::AlignRight | Qt::AlignTop, QStringLiteral("IRE"));
+    p.restore();
 }
+
+// A short message over a scope (empty states), on a dark backdrop so that it
+// reads over a trace or the graticule.
+void drawScopeMessage(QPainter &p, const QRectF &area, const QString &text, Qt::Alignment where = Qt::AlignCenter)
+{
+    p.save();
+    const QFontMetricsF fm(p.font());
+    const QRectF inner = area.adjusted(12, 8, -12, -8);
+    QRectF box = fm.boundingRect(inner, Qt::AlignCenter | Qt::TextWordWrap, text).adjusted(-10, -5, 10, 5);
+    if (where & Qt::AlignBottom)
+        box.moveBottom(inner.bottom());
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, 200));
+    p.drawRoundedRect(box, 4, 4);
+    p.setPen(kScaleText);
+    p.drawText(box, Qt::AlignCenter | Qt::TextWordWrap, text);
+    p.restore();
+}
+
+// A controls row above a scope.
+QWidget *makeBar(QHBoxLayout **layout)
+{
+    auto *bar = new QWidget;
+    auto *h = new QHBoxLayout(bar);
+    h->setContentsMargins(6, 3, 6, 3);
+    h->setSpacing(6);
+    *layout = h;
+    return bar;
+}
+
+// Line scope trace colours (also in its legend).
+constexpr QRgb kLumaTrace = 0xff78e678, kChromaTrace = 0xffe678e6, kCompositeTrace = 0xfff0f078;
 
 } // namespace
 
@@ -139,10 +213,17 @@ private:
 
 WaveformScope::WaveformScope(QWidget *parent) : QWidget(parent), m_async(std::make_unique<AsyncTrace>(this))
 {
-    setMinimumSize(240, 160);
+    setMinimumSize(120, 80);
+    setAccessibleName(tr("Waveform monitor"));
 }
 
 WaveformScope::~WaveformScope() = default;
+
+QRect WaveformScope::plotRect() const
+{
+    const int left = scaleMargin(font()), top = scaleTop(font());
+    return QRect(left, top, std::max(16, width() - left - 6), std::max(16, height() - top - 6));
+}
 
 void WaveformScope::setInput(const ScopeInput &in)
 {
@@ -230,7 +311,7 @@ QImage WaveformScope::renderTrace(const ScopeInput &m_in, Mode mode, bool fullLi
         }
     }
     QImage img(W, H, QImage::Format_RGB32);
-    img.fill(QColor(12, 14, 12));
+    img.fill(kScopeBg);
     auto maxOf = [](const QVector<quint32> &h) { quint32 m = 1; for (quint32 v : h) m = std::max(m, v); return m; };
     auto paint = [&](const QVector<quint32> &h, int chan) {
         const double norm = std::log1p(double(maxOf(h)) * 0.25);
@@ -261,8 +342,7 @@ QImage WaveformScope::renderTrace(const ScopeInput &m_in, Mode mode, bool fullLi
 
 void WaveformScope::rebuild()
 {
-    m_async->request([in = m_in, mode = m_mode, full = m_fullLine,
-                      size = QSize(std::max(64, width() - 30), std::max(64, height() - 8))] {
+    m_async->request([in = m_in, mode = m_mode, full = m_fullLine, size = plotRect().size()] {
         return renderTrace(in, mode, full, size);
     });
 }
@@ -270,33 +350,39 @@ void WaveformScope::rebuild()
 void WaveformScope::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), QColor(8, 8, 8));
-    const QRectF r(28, 4, width() - 30, height() - 8);
-    if (!m_async->image().isNull())
+    p.fillRect(rect(), kScopeBg);
+    const QRectF r = plotRect();
+    if (!m_async->image().isNull() && m_in.frame)
         p.drawImage(r, m_async->image());
-    // Without a frame the graticule is only a faint outline.
-    p.setOpacity(m_in.frame ? 1.0 : 0.3);
-    drawIreGraticule(p, r, kWfmLo, kWfmHi, true);
-    p.setOpacity(1.0);
-    if (!m_in.frame) {
-        p.setPen(Qt::gray);
-        p.drawText(rect(), Qt::AlignCenter, tr("No frame"));
-    }
+    drawIreGraticule(p, r, kWfmLo, kWfmHi);
+    const QString empty = scopes::emptyText(m_in);
+    if (!empty.isEmpty())
+        drawScopeMessage(p, r, empty);
 }
 
 WaveformPanel::WaveformPanel(QWidget *parent) : QWidget(parent)
 {
     auto *v = new QVBoxLayout(this);
-    v->setContentsMargins(2, 2, 2, 2);
-    auto *bar = new QHBoxLayout;
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(0);
+    QHBoxLayout *bar;
+    v->addWidget(makeBar(&bar));
     auto *mode = new QComboBox;
-    mode->addItems({tr("Luma (Y TBC)"), tr("Composite (Y+C)"), tr("RGB parade")});
+    mode->addItem(tr("Luma"));
+    mode->setItemData(0, tr("Y: the luma samples of the time-base corrected signal"), Qt::ToolTipRole);
+    mode->addItem(tr("Composite (Luma + Chroma)"));
+    mode->setItemData(1, tr("Y+C: luma plus the chroma samples, the composite video signal"), Qt::ToolTipRole);
+    mode->addItem(tr("RGB Parade"));
+    mode->setItemData(2, tr("R, G and B of the decoded picture side by side (0–100 on the scale)"), Qt::ToolTipRole);
+    mode->setToolTip(tr("The signal the waveform monitor plots against the IRE scale"));
+    auto *label = new QLabel(tr("Signal"));
+    label->setBuddy(mode);
     auto *full = new QCheckBox(tr("Full line"));
-    bar->addWidget(new QLabel(tr("Signal:")));
+    full->setToolTip(tr("Plot the whole line including sync and colour burst, not only the active picture"));
+    bar->addWidget(label);
     bar->addWidget(mode);
     bar->addWidget(full);
     bar->addStretch();
-    v->addLayout(bar);
     m_scope = new WaveformScope;
     v->addWidget(m_scope, 1);
     connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), this,
@@ -308,8 +394,9 @@ WaveformPanel::WaveformPanel(QWidget *parent) : QWidget(parent)
 
 LineScope::LineScope(QWidget *parent) : QWidget(parent)
 {
-    setMinimumSize(240, 160);
+    setMinimumSize(120, 80);
     setMouseTracking(true);
+    setAccessibleName(tr("Line scope"));
 }
 
 void LineScope::setInput(const ScopeInput &in)
@@ -342,11 +429,13 @@ void LineScope::mouseMoveEvent(QMouseEvent *e)
     update(); // the cached trace is only blitted again
 }
 
-static constexpr double kLineLo = -50, kLineHi = 120;
+static constexpr double kLineLo = -50, kLineHi = 130;
 
 QRectF LineScope::plotRect() const
 {
-    return QRectF(28, 4, width() - 32, height() - 22);
+    const int left = scaleMargin(font()), top = scaleTop(font());
+    const int labelRow = QFontMetrics(font()).height() + 6;
+    return QRectF(left, top, std::max(16, width() - left - 6), std::max(16, height() - top - labelRow));
 }
 
 void LineScope::rebuildTrace(const QRectF &r)
@@ -391,28 +480,26 @@ void LineScope::rebuildTrace(const QRectF &r)
         }
     };
     if (m_showY)
-        trace([&](int x) { return scopes::ire(vp, y[x]); }, qRgb(120, 230, 120));
+        trace([&](int x) { return scopes::ire(vp, y[x]); }, kLumaTrace);
     if (c && m_showC)
-        trace([&](int x) { return scopes::ire(vp, double(c[x]) - 32768.0 + cBase); }, qRgb(230, 120, 230));
+        trace([&](int x) { return scopes::ire(vp, double(c[x]) - 32768.0 + cBase); }, kChromaTrace);
     if (c && m_showComposite)
-        trace([&](int x) { return scopes::ire(vp, double(y[x]) + double(c[x]) - 32768.0); }, qRgb(240, 240, 120));
+        trace([&](int x) { return scopes::ire(vp, double(y[x]) + double(c[x]) - 32768.0); }, kCompositeTrace);
 }
 
 void LineScope::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), QColor(8, 8, 8));
+    p.fillRect(rect(), kScopeBg);
     const VideoParams &vp = m_in.params;
     const QRectF r = plotRect();
     const double lo = kLineLo, hi = kLineHi;
     const FieldData *field = nullptr;
     const quint16 *y = scopes::lineSamples(m_in, m_line, false, &field);
-    p.setOpacity(y ? 1.0 : 0.3);
-    drawIreGraticule(p, r, lo, hi, true);
-    p.setOpacity(1.0);
+    drawIreGraticule(p, r, lo, hi);
     if (!y) {
-        p.setPen(Qt::gray);
-        p.drawText(rect(), Qt::AlignCenter, tr("No line data"));
+        const QString empty = scopes::emptyText(m_in);
+        drawScopeMessage(p, r, empty.isEmpty() ? tr("Click a line in the picture to inspect it") : empty);
         return;
     }
     const int W = vp.fieldWidth;
@@ -435,41 +522,68 @@ void LineScope::paintEvent(QPaintEvent *)
         rebuildTrace(r);
     if (!m_trace.isNull())
         p.drawImage(r.topLeft(), m_trace);
-    p.setPen(QColor(180, 180, 180));
+    p.setPen(kScaleText);
     QString label = tr("Frame line %1 (field %2, line %3)").arg(m_line + 1).arg(m_line % 2 == 0 ? 1 : 2).arg(m_line / 2 + 1);
     if (m_hoverX >= r.left() && m_hoverX <= r.right()) {
         const int x = int((m_hoverX - r.left()) / r.width() * (W - 1));
         label += tr("   x=%1  Y=%2 IRE").arg(x).arg(scopes::ire(vp, y[x]), 0, 'f', 1);
         p.setPen(QPen(QColor(255, 255, 255, 80)));
         p.drawLine(QPointF(m_hoverX, r.top()), QPointF(m_hoverX, r.bottom()));
-        p.setPen(QColor(180, 180, 180));
+        p.setPen(kScaleText);
     }
-    p.drawText(QPointF(r.left(), height() - 5), label);
+    p.drawText(QRectF(r.left(), r.bottom(), r.width(), height() - r.bottom()), Qt::AlignLeft | Qt::AlignVCenter, label);
+    // Legend of the shown traces, right-aligned in the row above the plot.
+    p.setFont(scaleFont(font()));
+    const QFontMetricsF fm(p.font());
+    const bool c = scopes::lineSamples(m_in, m_line, true) != nullptr;
+    double lx = r.right();
+    const struct { bool shown; QRgb color; QString name; } legend[] = {
+        {m_showComposite && c, kCompositeTrace, tr("Composite")}, {m_showC && c, kChromaTrace, tr("Chroma")},
+        {m_showY, kLumaTrace, tr("Luma")}};
+    for (const auto &e : legend) {
+        if (!e.shown)
+            continue;
+        const double tw = fm.horizontalAdvance(e.name);
+        lx -= tw;
+        p.setPen(kScaleText);
+        p.drawText(QRectF(lx, 1, tw, fm.height()), Qt::AlignLeft | Qt::AlignTop, e.name);
+        lx -= 16;
+        p.fillRect(QRectF(lx, 1 + fm.height() / 2 - 1.5, 12, 3), QColor(e.color));
+        lx -= 12;
+    }
 }
 
 LineScopePanel::LineScopePanel(QWidget *parent) : QWidget(parent)
 {
     auto *v = new QVBoxLayout(this);
-    v->setContentsMargins(2, 2, 2, 2);
-    auto *bar = new QHBoxLayout;
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(0);
+    QHBoxLayout *bar;
+    v->addWidget(makeBar(&bar));
     m_lineSpin = new QSpinBox;
-    m_lineSpin->setRange(1, 700);
-    m_lineSpin->setValue(101);
-    auto *y = new QCheckBox(tr("Y"));
+    m_lineSpin->setRange(0, 700);
+    m_lineSpin->setSpecialValueText(tr("None"));
+    m_lineSpin->setValue(0);
+    m_lineSpin->setToolTip(tr("Frame line shown (1 = the first line of the first field); click a line in the picture to pick it"));
+    auto *label = new QLabel(tr("Line"));
+    label->setBuddy(m_lineSpin);
+    auto *y = new QCheckBox(tr("Luma"));
+    y->setToolTip(tr("Y: the luma samples (green trace)"));
     y->setChecked(true);
-    auto *c = new QCheckBox(tr("C"));
+    auto *c = new QCheckBox(tr("Chroma"));
+    c->setToolTip(tr("C: the chroma samples, around blanking level (magenta trace)"));
     c->setChecked(true);
-    auto *comp = new QCheckBox(tr("Y+C"));
-    bar->addWidget(new QLabel(tr("Line:")));
+    auto *comp = new QCheckBox(tr("Composite"));
+    comp->setToolTip(tr("Y+C: luma plus chroma, the composite video signal (yellow trace)"));
+    bar->addWidget(label);
     bar->addWidget(m_lineSpin);
+    bar->addSpacing(4);
     bar->addWidget(y);
     bar->addWidget(c);
     bar->addWidget(comp);
     bar->addStretch();
-    v->addLayout(bar);
     m_scope = new LineScope;
     v->addWidget(m_scope, 1);
-    m_scope->m_line = 100; // (the trace is still dirty)
     connect(m_lineSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int v) { m_scope->setLine(v - 1); });
     connect(m_scope, &LineScope::lineChanged, this, [this](int l) {
         QSignalBlocker b(m_lineSpin);
@@ -496,10 +610,16 @@ void LineScopePanel::setLine(int frameLine)
 
 Vectorscope::Vectorscope(QWidget *parent) : QWidget(parent), m_async(std::make_unique<AsyncTrace>(this))
 {
-    setMinimumSize(200, 200);
+    setMinimumSize(100, 100);
+    setAccessibleName(tr("Vectorscope"));
 }
 
 Vectorscope::~Vectorscope() = default;
+
+int Vectorscope::side() const
+{
+    return std::max(64, std::min(width(), height()) - 8);
+}
 
 void Vectorscope::setInput(const ScopeInput &in)
 {
@@ -514,8 +634,7 @@ void Vectorscope::waitForTrace()
 
 void Vectorscope::rebuild()
 {
-    const int side = std::max(64, std::min(width(), height()) - 8);
-    m_async->request([in = m_in, gain = m_gain, side] { return renderTrace(in, gain, side); });
+    m_async->request([in = m_in, gain = m_gain, side = side()] { return renderTrace(in, gain, side); });
     update(); // graticule (gain) now; the trace when computed
 }
 
@@ -532,6 +651,9 @@ QImage Vectorscope::renderTrace(const ScopeInput &in, double gain, int side)
     const QImage rgb = rgb888 ? in.rgb : in.rgb.convertToFormat(QImage::Format_RGB888);
     // U and V are linear in R, G, B: per-channel tables in pixels.
     const double half = side / 2.0;
+    // A picture without colour puts (almost) every pixel in the centre.
+    const double greyR2 = std::pow(0.03 * scale / gain, 2);
+    qint64 pixels = 0, coloured = 0;
     float uR[256], uG[256], uB[256], vR[256], vG[256], vB[256];
     for (int i = 0; i < 256; ++i) {
         const double c = i / 255.0;
@@ -547,8 +669,11 @@ QImage Vectorscope::renderTrace(const ScopeInput &in, double gain, int side)
         const uchar *row = rgb.constScanLine(line);
         for (int x = x0; x < x1; ++x) {
             const uchar R = row[x * 3], G = row[x * 3 + 1], B = row[x * 3 + 2];
-            const int px = int(half + double(uR[R] + uG[G] + uB[B]));
-            const int py = int(half + double(vR[R] + vG[G] + vB[B]));
+            const double du = double(uR[R] + uG[G] + uB[B]), dv = double(vR[R] + vG[G] + vB[B]);
+            ++pixels;
+            coloured += du * du + dv * dv > greyR2;
+            const int px = int(half + du);
+            const int py = int(half + dv);
             if (px >= 0 && px < side && py >= 0 && py < side)
                 hist[py * side + px]++;
         }
@@ -558,28 +683,29 @@ QImage Vectorscope::renderTrace(const ScopeInput &in, double gain, int side)
         mx = std::max(mx, v);
     const double norm = std::log1p(double(mx) * 0.2);
     QImage trace(side, side, QImage::Format_RGB32);
-    trace.fill(QColor(10, 12, 10));
+    trace.fill(kScopeBg);
     QRgb *bits = reinterpret_cast<QRgb *>(trace.bits());
     for (int i = 0; i < hist.size(); ++i)
         if (hist[i])
             bits[i] = phosphor(0.3 + std::log1p(double(hist[i])) / norm).rgb();
+    trace.setText(QStringLiteral("colour"), coloured * 1000 >= pixels ? QStringLiteral("1") : QStringLiteral("0"));
     return trace;
 }
 
 void Vectorscope::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), QColor(8, 8, 8));
-    const int side = std::max(64, std::min(width(), height()) - 8);
+    p.fillRect(rect(), kScopeBg);
+    const int side = this->side();
     const QRectF r((width() - side) / 2.0, (height() - side) / 2.0, side, side);
     const QImage &trace = m_async->image();
-    if (!trace.isNull() && trace.width() == side)
+    const bool hasTrace = !trace.isNull() && trace.width() == side && !m_in.rgb.isNull();
+    if (hasTrace)
         p.drawImage(r.topLeft(), trace);
     const QPointF c = r.center();
     const double scale = side / 2.0 / 0.5 * 0.9 * m_gain;
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.setOpacity(m_in.rgb.isNull() ? 0.3 : 1.0); // faint without a picture
-    p.setPen(QPen(QColor(120, 120, 120, 160), 1));
+    p.setPen(QPen(QColor(110, 110, 110), 1));
     p.drawEllipse(c, side * 0.45, side * 0.45);
     p.drawLine(QPointF(r.left(), c.y()), QPointF(r.right(), c.y()));
     p.drawLine(QPointF(c.x(), r.top()), QPointF(c.x(), r.bottom()));
@@ -587,40 +713,193 @@ void Vectorscope::paintEvent(QPaintEvent *)
     struct Target { const char *name; double r, g, b; };
     const Target targets[] = {{"R", .75, 0, 0}, {"Mg", .75, 0, .75}, {"B", 0, 0, .75},
                               {"Cy", 0, .75, .75}, {"G", 0, .75, 0}, {"Yl", .75, .75, 0}};
-    QFont f = p.font();
-    f.setPointSizeF(std::max(6.0, f.pointSizeF() * 0.85));
-    p.setFont(f);
+    const QFont normal = p.font();
+    p.setFont(scaleFont(normal));
     for (const Target &t : targets) {
         const double Y = 0.299 * t.r + 0.587 * t.g + 0.114 * t.b;
         const double U = 0.492 * (t.b - Y), V = 0.877 * (t.r - Y);
         const QPointF pt(c.x() + U * scale, c.y() - V * scale);
-        p.setPen(QPen(QColor(220, 180, 80, 200), 1));
+        p.setPen(QPen(QColor(225, 185, 85), 1));
         p.drawRect(QRectF(pt.x() - 5, pt.y() - 5, 10, 10));
         p.drawText(pt + QPointF(7, -6), QString::fromLatin1(t.name));
     }
     // PAL burst / NTSC burst reference angle (U axis at 180°).
-    p.setPen(QPen(QColor(200, 200, 200, 90), 1, Qt::DashLine));
+    p.setPen(QPen(QColor(200, 200, 200, 110), 1, Qt::DashLine));
     p.drawLine(c, QPointF(c.x() - side * 0.2, c.y()));
-    p.setOpacity(1.0);
-    if (m_in.rgb.isNull()) {
-        p.setPen(Qt::gray);
-        p.drawText(rect(), Qt::AlignCenter, tr("No decoded picture"));
-    }
+    p.setFont(normal);
+    QString empty = scopes::emptyText(m_in);
+    if (empty.isEmpty() && m_in.rgb.isNull())
+        empty = scopes::emptyText(ScopeInput{nullptr, {}, m_in.params});
+    if (!empty.isEmpty())
+        drawScopeMessage(p, r, empty);
+    else if (hasTrace && trace.text(QStringLiteral("colour")) == QLatin1String("0"))
+        drawScopeMessage(p, QRectF(rect()), tr("No colour in this picture"), Qt::AlignBottom);
 }
 
 VectorscopePanel::VectorscopePanel(QWidget *parent) : QWidget(parent)
 {
     auto *v = new QVBoxLayout(this);
-    v->setContentsMargins(2, 2, 2, 2);
-    auto *bar = new QHBoxLayout;
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(0);
+    QHBoxLayout *bar;
+    m_bar = makeBar(&bar);
+    v->addWidget(m_bar);
     auto *gain = new QComboBox;
-    gain->addItems({QStringLiteral("×1"), QStringLiteral("×2"), QStringLiteral("×5")});
-    bar->addWidget(new QLabel(tr("Gain:")));
+    gain->addItems({QStringLiteral("1×"), QStringLiteral("2×"), QStringLiteral("5×")});
+    gain->setToolTip(tr("Magnify the colour: weak colour is easier to see (the targets move out with it)"));
+    auto *label = new QLabel(tr("Gain"));
+    label->setBuddy(gain);
+    bar->addWidget(label);
     bar->addWidget(gain);
     bar->addStretch();
-    v->addLayout(bar);
     m_scope = new Vectorscope;
     v->addWidget(m_scope, 1);
     connect(gain, qOverload<int>(&QComboBox::currentIndexChanged), this,
             [this](int i) { m_scope->setGain(i == 0 ? 1 : i == 1 ? 2 : 5); });
+}
+
+int VectorscopePanel::controlsHeight() const
+{
+    return m_bar->sizeHint().height();
+}
+
+// --- Scopes dock --------------------------------------------------------------
+
+namespace {
+const char *const kViewKeys[ScopesPanel::kViewCount] = {"waveform", "line", "vectorscope", "waveform+vectorscope"};
+const char *const kViewSetting = "view/scopes";
+} // namespace
+
+ScopesPanel::ScopesPanel(QWidget *parent) : QWidget(parent)
+{
+    auto *v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(0);
+    auto *top = new QHBoxLayout;
+    top->setContentsMargins(6, 4, 6, 1);
+    m_viewCombo = new QComboBox;
+    m_viewCombo->setToolTip(tr("Which scopes to show"));
+    m_viewCombo->setAccessibleName(tr("Scope view"));
+    m_viewCombo->addItem(tr("Waveform + Vectorscope"), int(View::WaveformAndVectorscope));
+    m_viewCombo->addItem(tr("Waveform"), int(View::Waveform));
+    m_viewCombo->addItem(tr("Line Scope"), int(View::LineScope));
+    m_viewCombo->addItem(tr("Vectorscope"), int(View::Vectorscope));
+    top->addWidget(m_viewCombo);
+    top->addStretch();
+    v->addLayout(top);
+    // The panels are placed by layoutScopes(), not by a layout: the
+    // vectorscope stays square next to a stretching waveform.
+    m_area = new QWidget;
+    m_area->setMinimumSize(200, 220);
+    m_area->installEventFilter(this);
+    m_waveform = new WaveformPanel(m_area);
+    m_lineScope = new LineScopePanel(m_area);
+    m_vectorscope = new VectorscopePanel(m_area);
+    v->addWidget(m_area, 1);
+
+    const QString key = QSettings().value(QLatin1String(kViewSetting)).toString();
+    for (int i = 0; i < kViewCount; ++i)
+        if (key == QLatin1String(kViewKeys[i]))
+            m_view = View(i);
+    m_viewCombo->setCurrentIndex(m_viewCombo->findData(int(m_view)));
+    layoutScopes();
+    // Only a choice made here is remembered (not one made by a script).
+    connect(m_viewCombo, &QComboBox::activated, this, [this](int i) {
+        setView(View(m_viewCombo->itemData(i).toInt()));
+        QSettings().setValue(QLatin1String(kViewSetting), QLatin1String(kViewKeys[int(m_view)]));
+    });
+}
+
+void ScopesPanel::setView(View v)
+{
+    if (int(v) < 0 || int(v) >= kViewCount || v == m_view)
+        return;
+    m_view = v;
+    {
+        QSignalBlocker b(m_viewCombo);
+        m_viewCombo->setCurrentIndex(m_viewCombo->findData(int(v)));
+    }
+    layoutScopes();
+    feedShown();
+    emit viewChanged(v);
+}
+
+void ScopesPanel::setInput(const ScopeInput &in)
+{
+    m_in = in;
+    m_fed[0] = m_fed[1] = m_fed[2] = false;
+    feedShown();
+}
+
+void ScopesPanel::showLine(int frameLine)
+{
+    m_lineScope->setLine(frameLine);
+    if (m_view != View::LineScope) {
+        setView(View::LineScope);
+        QSettings().setValue(QLatin1String(kViewSetting), QLatin1String(kViewKeys[int(m_view)]));
+    }
+}
+
+void ScopesPanel::feedShown()
+{
+    if (!isVisible())
+        return; // fed when shown
+    const bool shown[3] = {m_view == View::Waveform || m_view == View::WaveformAndVectorscope, m_view == View::LineScope,
+                           m_view == View::Vectorscope || m_view == View::WaveformAndVectorscope};
+    if (shown[0] && !m_fed[0])
+        m_waveform->setInput(m_in);
+    if (shown[1] && !m_fed[1])
+        m_lineScope->setInput(m_in);
+    if (shown[2] && !m_fed[2])
+        m_vectorscope->setInput(m_in);
+    for (int i = 0; i < 3; ++i)
+        m_fed[i] = m_fed[i] || shown[i];
+}
+
+void ScopesPanel::showEvent(QShowEvent *e)
+{
+    QWidget::showEvent(e);
+    feedShown();
+}
+
+bool ScopesPanel::eventFilter(QObject *o, QEvent *e)
+{
+    if (o == m_area && e->type() == QEvent::Resize)
+        layoutScopes();
+    return QWidget::eventFilter(o, e);
+}
+
+void ScopesPanel::layoutScopes()
+{
+    const int w = m_area->width(), h = m_area->height();
+    m_waveform->setVisible(m_view == View::Waveform || m_view == View::WaveformAndVectorscope);
+    m_lineScope->setVisible(m_view == View::LineScope);
+    m_vectorscope->setVisible(m_view == View::Vectorscope || m_view == View::WaveformAndVectorscope);
+    switch (m_view) {
+    case View::Waveform:
+        m_waveform->setGeometry(0, 0, w, h);
+        break;
+    case View::LineScope:
+        m_lineScope->setGeometry(0, 0, w, h);
+        break;
+    case View::Vectorscope:
+        m_vectorscope->setGeometry(0, 0, w, h);
+        break;
+    case View::WaveformAndVectorscope: {
+        const int bar = m_vectorscope->controlsHeight();
+        if (w > 1.6 * h) {
+            // Wide dock: side by side, the vectorscope as wide as it is high.
+            const int vw = std::min(std::max(h - bar, 120), w / 2);
+            m_waveform->setGeometry(0, 0, w - vw, h);
+            m_vectorscope->setGeometry(w - vw, 0, vw, h);
+        } else {
+            // Stacked: a square vectorscope under the waveform, which keeps
+            // at least 45 % of the height.
+            const int vh = std::min(w + bar, h * 55 / 100);
+            m_waveform->setGeometry(0, 0, w, h - vh);
+            m_vectorscope->setGeometry(0, h - vh, w, vh);
+        }
+        break;
+    }
+    }
 }

@@ -26,6 +26,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
+    bool event(QEvent *) override; // tooltips: meters, waveform
 
 private:
     AudioEngine *m_audio;
@@ -38,5 +39,11 @@ private:
     // Repaints while an on-demand source (HiFi) is still decoding the window:
     // painting never blocks, it shows what is decoded so far.
     QTimer m_poll;
+    QVector<float> m_meterPeaks; // last shown on the meters (for the tooltip)
     double rfRate() const;
+    // Layout: level meters on the left, a header row (L/R captions, track
+    // label) above the waveform lanes.
+    int meterWidth() const;
+    int headerHeight() const;
+    QRect waveArea() const;
 };

@@ -27,6 +27,7 @@
 #include "settings/settingsmodel.h"
 #include "audio/audioengine.h"
 #include <QJsonDocument>
+#include "widgets/scopes.h"
 #include "widgets/timeline.h"
 #include "widgets/videoview.h"
 
@@ -89,7 +90,8 @@ void addOptions(QCommandLineParser &p)
         {"picture", "frame | split | first | second | stretched", "mode"},
         {"source", "decoded | luma | chroma", "mode"},
         {"range", "active | full", "mode"},
-        {"scope", "Show scope tab by index.", "n"},
+        {"scope", "Scope view: 0 waveform, 1 line scope, 2 vectorscope, 3 waveform + vectorscope.", "n"},
+        {"scope-line", "Show this frame line (1-based) in the line scope (as a click on the picture).", "n"},
         {"in", "Set the in point (RF sample).", "sample"},
         {"out", "Set the out point (RF sample).", "sample"},
         {"play-seconds", "Press Play for N seconds of wall-clock time and report timings.", "n"},
@@ -310,7 +312,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
         w->settings()->setValue(QStringLiteral("playback_buffer_seconds"), p.value("play-buffer").toInt());
     if (p.isSet("play-seconds")) {
         if (p.isSet("scope"))
-            w->scopeTabs()->setCurrentIndex(p.value("scope").toInt());
+            w->scopes()->setView(ScopesPanel::View(p.value("scope").toInt()));
         PlaybackController *pc = w->playback();
         StallMeter stalls;
         int shown = 0;
@@ -389,7 +391,9 @@ int run(MainWindow *w, const QCommandLineParser &p)
         }
     }
     if (p.isSet("scope"))
-        w->scopeTabs()->setCurrentIndex(p.value("scope").toInt());
+        w->scopes()->setView(ScopesPanel::View(p.value("scope").toInt()));
+    if (p.isSet("scope-line"))
+        w->scopes()->showLine(p.value("scope-line").toInt() - 1);
     const int waitMs = p.isSet("wait") ? p.value("wait").toInt() : 300;
     waitUntil([] { return false; }, waitMs);
 

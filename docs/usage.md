@@ -220,7 +220,7 @@ capture). Switching back to a colour view decodes the cached frames again with c
 **Zoom.** `Ctrl+0` or *Zoom to fit*; *Zoom 1:1*; `Ctrl` + mouse wheel zooms the picture (10% to 800%).
 
 **Line selection.** In the *Woven Frame* picture, click (or click and drag) on the picture to pick a frame
-line. The *Line scope* tab opens and shows that line.
+line. The Scopes dock switches to *Line Scope* and shows that line.
 
 **Full screen.** *View ▸ Full Screen* (`F11`) shows only the picture; `Esc` or `F11` returns to the previous
 layout (panels as they were). The keyboard shortcuts keep working in full screen.
@@ -232,15 +232,21 @@ name is the capture name plus the timecode (`capture_00-01-02.120.png`); the fol
 
 ### Scopes
 
-| Tab | Shows |
+The menu at the top of the Scopes dock chooses the view (remembered):
+
+| View | Shows |
 |---|---|
-| Waveform | Waveform monitor of the active lines of the frame. Signal: Luma (Y TBC), Composite (Y+C) or RGB parade; *Full line* option. IRE graticule. |
-| Line scope | One line: the Y, C and Y+C traces (checkboxes), with the IRE value under the cursor. Set by clicking the picture. |
-| Vectorscope | UV vectorscope of the decoded picture, gain x1, x2, x5, with colour targets. |
+| Waveform + Vectorscope (default) | Both at once: the waveform on top, a square vectorscope below it (side by side when the dock is wide). |
+| Waveform | Waveform monitor of the active lines of the frame. *Signal*: Luma (Y), Composite (Luma + Chroma, Y+C) or RGB Parade; *Full line* includes sync and burst. IRE scale (lines every 10 IRE, labelled every 20). |
+| Line Scope | One line: the Luma (Y), Chroma (C) and Composite (Y+C) traces (checkboxes, legend at the top right), with the IRE value under the cursor. Pick the line by clicking the picture, or type it in *Line*. |
+| Vectorscope | UV vectorscope of the decoded picture, *Gain* 1×, 2×, 5×, with 75 % colour-bar targets. Says "No colour in this picture" for a black-and-white picture. |
 
 ![Vectorscope](images/vectorscope.jpg)
 
-Only the visible scope tab is updated; during playback at most about 15 times a second (the frame playback
+Without data the scopes say what to do: *Open an RF capture to see the scopes*, *Waiting for the first decoded
+frame…*, or (line scope) *Click a line in the picture to inspect it*.
+
+Only the shown scopes are updated; during playback at most about 15 times a second (the frame playback
 stops on is always shown). The waveform and vectorscope are computed on a worker thread.
 
 ### Status and time display
@@ -270,8 +276,9 @@ name shows that name; the auto-saved project shows the capture's file name).
 
 ## Timeline
 
-The timeline always shows the whole RF file, in samples, and shows a time ruler, the playhead, in/out handles, markers
-and the coverage strip.
+The timeline always shows the whole RF file, in samples, and shows a time ruler (`m:ss` labels, with tenths or
+hundredths when zoomed in on a short capture; `h:mm:ss` from one hour), the playhead, in/out handles, markers
+and the coverage strip. With no capture open it is empty.
 
 | Action | Result |
 |---|---|
@@ -377,7 +384,10 @@ skipped.
 - **Multiple tracks**: all enabled tracks are exported as separate audio streams with their title and
   language. Playback uses the first enabled track.
 - The **audio waveform** above the timeline shows the aligned audio of the monitored track around the playhead
-  (4 s window, one lane per channel) with in/out markers and peak meters (playback peaks while playing).
+  (4 s window, one lane per channel) with in/out markers. Its header names the track, its sample rate and
+  (when not zero) its offset. The level meters on its left (L and R, segmented, scale 0 to −60 dBFS with ticks
+  at 0, −12, −24 and −48; green, amber above −12, red above −3) show the current frame's peak, or the playback
+  peaks while playing; hover them for the values.
 - Audio mutes while video is behind and while paused; the output device is the system default.
 
 ### HiFi RF tracks
@@ -638,7 +648,8 @@ window stays open afterwards. A missing frame or timeout prints `script: ...` on
 | `--settle <ms>` | Wait after seeking, before stepping |
 | `--play-seconds <n>`, `--play-buffer <s>` | Press Play for n seconds of wall-clock time (with a playback buffer of s seconds); reports the buffering, start delay, frames shown, slow-motion phases and the longest event-loop stall |
 | `--export <path>` | Export the in/out range (or everything) with the current settings; prints progress and a summary |
-| `--scope <n>` | Show scope tab 0 (waveform), 1 (line scope) or 2 (vectorscope); applied before `--play-seconds` too |
+| `--scope <n>` | Scope view 0 (Waveform), 1 (Line Scope), 2 (Vectorscope) or 3 (Waveform + Vectorscope); applied before `--play-seconds` too |
+| `--scope-line <n>` | Show frame line n (1-based) in the Line Scope, as a click on the picture does |
 | `--settings-burst <key:v1,v2,...>`, `--burst-interval <ms>` | Set a setting to each value in turn (default every 30 ms); reports the longest synchronous change, the longest event-loop stall and when the last value's picture is shown |
 | `--repaint-bench <n>` | Repaint the whole window n times (as on window activation) and report the time |
 | `--wait <ms>` | Wait before screenshots (default 300) |

@@ -152,9 +152,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(m_timeline, &Timeline::markersChanged, this, &MainWindow::updateExportChoices);
 
     QSettings s;
-    // Remember everything: the last tape profile and settings, the scope tab.
-    m_scopeTabs->setCurrentIndex(s.value(QStringLiteral("view/scopeTab"), 0).toInt());
-    connect(m_scopeTabs, &QTabWidget::currentChanged, this, [](int i) { QSettings().setValue(QStringLiteral("view/scopeTab"), i); });
+    // Remember everything: the last tape profile and settings (the scope view: ScopesPanel).
     m_restoring = true;
     m_settings->setValues(QJsonDocument::fromJson(s.value(QStringLiteral("settings/last")).toByteArray()).object());
     m_restoring = false;
@@ -342,25 +340,9 @@ void MainWindow::buildUi()
 
     m_scopesDock = new QDockWidget(tr("Scopes"), this);
     m_scopesDock->setObjectName(QStringLiteral("scopesDock"));
-    m_scopeTabs = new QTabWidget;
-    m_waveform = new WaveformPanel;
-    m_lineScope = new LineScopePanel;
-    m_vectorscope = new VectorscopePanel;
-    m_scopeTabs->addTab(m_waveform, tr("Waveform"));
-    m_scopeTabs->addTab(m_lineScope, tr("Line scope"));
-    m_scopeTabs->addTab(m_vectorscope, tr("Vectorscope"));
-    // A margin above the tabs: on macOS the centred tab bar otherwise runs
-    // into the dock's title bar buttons.
-    auto *scopesBox = new QWidget;
-    auto *sl = new QVBoxLayout(scopesBox);
-    sl->setContentsMargins(2, 8, 2, 2);
-    sl->addWidget(m_scopeTabs);
-    m_scopesDock->setWidget(scopesBox);
-    connect(m_view, &VideoView::frameLineClicked, this, [this](int line) {
-        m_lineScope->setLine(line);
-        m_scopeTabs->setCurrentWidget(m_lineScope);
-    });
-    connect(m_scopeTabs, &QTabWidget::currentChanged, this, [this] { updateScopes(); });
+    m_scopes = new ScopesPanel; // feeds the scopes of its view as they are shown
+    m_scopesDock->setWidget(m_scopes);
+    connect(m_view, &VideoView::frameLineClicked, m_scopes, &ScopesPanel::showLine);
     m_scopeTimer.setSingleShot(true);
     connect(&m_scopeTimer, &QTimer::timeout, this, &MainWindow::updateScopes);
     // No line marker on the picture while the scopes are hidden.
@@ -2098,14 +2080,7 @@ void MainWindow::updateScopes()
     in.frame = m_frame;
     in.rgb = m_image;
     in.params = m_engine->videoParams();
-    // Only the visible scope is fed; the others catch up when shown.
-    QWidget *w = m_scopeTabs->currentWidget();
-    if (w == m_waveform)
-        m_waveform->setInput(in);
-    else if (w == m_lineScope)
-        m_lineScope->setInput(in);
-    else if (w == m_vectorscope)
-        m_vectorscope->setInput(in);
+    m_scopes->setInput(in); // only the shown scopes compute; the others catch up when shown
 }
 
 void MainWindow::onSettingChanged(const QString &key, const QString &consumer)

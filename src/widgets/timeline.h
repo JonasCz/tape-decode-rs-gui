@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include <QElapsedTimer>
+#include <QPalette>
 #include <QPixmap>
 #include <QVector>
 #include <QWidget>
@@ -51,8 +52,9 @@ public:
     };
     void setCommandActions(const CommandActions &actions) { m_commands = actions; }
 
-    // The coverage strip's look for `kind` (also used by the legend).
-    static void paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage kind);
+    // The coverage strip's look for `kind` (also used by the legend); "not
+    // decoded yet" is a flat tone of `pal` (light or dark mode).
+    static void paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage kind, const QPalette &pal = QPalette());
     // A small widget explaining the coverage strip colours.
     static QWidget *createLegend(QWidget *parent = nullptr);
 
