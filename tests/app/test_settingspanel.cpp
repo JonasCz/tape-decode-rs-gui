@@ -1,5 +1,6 @@
 // Settings panel: changed count, "Changed only" filter, copy text / command line.
 #include <QtTest>
+#include <QToolButton>
 
 #include "settings/settingsmodel.h"
 #include "settings/settingspanel.h"
@@ -23,6 +24,25 @@ private slots:
         QCOMPARE(text.count(QLatin1Char('\n')), 1);
         m.reset(QStringLiteral("sharpness"));
         QCOMPARE(p.changedCount(), 1);
+    }
+    void resetButtons()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        SettingsPanel p(&m);
+        const QString key = QStringLiteral("sharpness");
+        QToolButton *reset = nullptr;
+        for (QToolButton *b : p.findChildren<QToolButton *>())
+            if (b->property("tdgui_key").toString() == key)
+                reset = b;
+        QVERIFY(reset);
+        QVERIFY(!reset->isEnabled()); // at the default
+        m.setValue(key, 20);
+        QVERIFY(reset->isEnabled());
+        reset->click();
+        QVERIFY(m.isDefault(key));
+        QVERIFY(!reset->isEnabled());
+        QCOMPARE(p.changedCount(), 0);
     }
     void commandLine()
     {

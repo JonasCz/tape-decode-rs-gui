@@ -30,7 +30,6 @@
 #include "jobs/jobswindow.h"
 #include "audio/audioengine.h"
 #include "engine/playback.h"
-#include "engine/indexer.h"
 #include "engine/chromarenderer.h"
 #include "settings/stageoptions.h"
 #include "settings/settingsmodel.h"
@@ -78,7 +77,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_engine = new PreviewEngine(this);
     m_audio = new AudioEngine(this);
     m_playback = new PlaybackController(m_engine, m_audio, this);
-    m_indexer = new BackgroundIndexer(m_engine->index(), this);
     buildUi();
     buildMenus();
     applyPreviewThreads();
@@ -170,7 +168,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (!m_projectPath.isEmpty() && m_engine->source())
         saveProject(m_projectPath);
     m_playback->stop();
-    m_indexer->stop();
     QMainWindow::closeEvent(event);
 }
 
@@ -273,6 +270,8 @@ void MainWindow::buildUi()
         m_scopeTabs->setCurrentWidget(m_lineScope);
     });
     connect(m_scopeTabs, &QTabWidget::currentChanged, this, [this] { updateScopes(); });
+    // No line marker on the picture while the scopes are hidden.
+    connect(m_scopesDock, &QDockWidget::visibilityChanged, m_view, &VideoView::setLineMarkerVisible);
     addDockWidget(Qt::RightDockWidgetArea, m_scopesDock);
 
     m_timelineDock = new QDockWidget(tr("Timeline"), this);
@@ -410,6 +409,7 @@ void MainWindow::buildMenus()
     file->addSeparator();
     QAction *quit = file->addAction(tr("&Quit"), qApp, &QApplication::closeAllWindows);
     quit->setShortcut(QKeySequence::Quit);
+    quit->setMenuRole(QAction::QuitRole); // macOS: moves to the application menu
 
     // --- Playback and navigation (keys as in DaVinci Resolve / VirtualDub where they exist) ---
     auto here = [this] { return m_frame ? m_frame->begin : m_timeline->playhead(); };
@@ -663,14 +663,14 @@ void MainWindow::buildMenus()
             apply(current);
         return g;
     };
-    group(QStringLiteral("picture"), tr("Picture"), {tr("Frame (woven)"), tr("Split fields"), tr("First field"), tr("Second field"), tr("Stretched field")}, 0,
+    group(QStringLiteral("picture"), tr("Preview fields"), {tr("Frame (woven)"), tr("Split fields"), tr("First field"), tr("Second field"), tr("Stretched field")}, 0,
           [this](int i) { m_view->setPicture(VideoView::Picture(i)); });
-    m_sourceGroup = group(QStringLiteral("source"), tr("Source"), {tr("Decoded (luma + chroma)"), tr("Composite / luma only"), tr("Chroma only")}, 0, [this](int i) {
+    m_sourceGroup = group(QStringLiteral("source"), tr("Preview chroma"), {tr("Decoded (luma + chroma)"), tr("Composite / luma only"), tr("Chroma only")}, 0, [this](int i) {
         RenderSettings s = m_engine->renderSettings();
         s.source = RenderSettings::Source(i);
         m_engine->setRenderSettings(s);
     });
-    group(QStringLiteral("range"), tr("Range"), {tr("Active area"), tr("Full 4fsc frame")}, 0,
+    group(QStringLiteral("range"), tr("Preview frame"), {tr("Active"), tr("Full")}, 0,
           [this](int i) { m_view->setRange(VideoView::Range(i)); });
     view->addSeparator();
     auto toggle = [this, view](const QString &key, const QString &title, bool on, auto apply) {
@@ -703,39 +703,7 @@ void MainWindow::buildMenus()
     m_frameActions << copyFrameAct << saveFrameAct;
     view->addActions({copyFrameAct, saveFrameAct});
     view->addSeparator();
-    view->addAction(act(none, tr("Timeline: zoom in"), {Qt::CTRL | Qt::Key_Equal, Qt::CTRL | Qt::Key_Plus}, tr("Zoom the timeline in"), true,
-                        [this] { m_timeline->zoomBy(0.5, m_timeline->playhead()); }));
-    view->addAction(act(none, tr("Timeline: zoom out"), {Qt::CTRL | Qt::Key_Minus}, tr("Zoom the timeline out"), true,
-                        [this] { m_timeline->zoomBy(2.0, m_timeline->playhead()); }));
-    QAction *zoomFit = act(none, tr("Timeline: zoom to fit"), {Qt::SHIFT | Qt::Key_Z}, tr("Show the whole capture on the timeline"), true,
-                           [this] { m_timeline->zoomToFit(); });
-    QAction *zoomIo = act(none, tr("Timeline: zoom to in/out"), {Qt::SHIFT | Qt::ALT | Qt::Key_Z}, tr("Show the in/out range on the timeline"),
-                          true, [this] { m_timeline->zoomToInOut(); });
-    view->addActions({zoomFit, zoomIo});
-    m_timeline->setCommandActions({setIn, setOut, clearIo, marker, removeMarker, zoomFit, zoomIo});
-    view->addSeparator();
-    m_indexAction = view->addAction(tr("Index whole capture"));
-    m_sourceActions << m_indexAction;
-    m_indexAction->setCheckable(true);
-    m_indexAction->setToolTip(tr("Decode the whole file at low priority to fill the coverage strip and quality graph (costs a full decode)"));
-    connect(m_indexAction, &QAction::toggled, this, [this](bool on) {
-        if (on && m_engine->source() && m_engine->spec())
-            m_indexer->start(m_engine->source(), m_engine->spec(), 0);
-        else
-            m_indexer->stop();
-    });
-    connect(m_indexer, &BackgroundIndexer::progress, this, [this](double f) {
-        m_indexAction->setText(tr("Index whole capture (%1 %)").arg(f * 100, 0, 'f', 1));
-    });
-    connect(m_indexer, &BackgroundIndexer::finished, this, [this](bool completed) {
-        if (completed) {
-            m_indexAction->setText(tr("Index whole capture (done)"));
-            statusBar()->showMessage(tr("Background indexing finished"), 5000);
-        }
-        QSignalBlocker b(m_indexAction);
-        m_indexAction->setChecked(false);
-        scheduleAutoSave();
-    });
+    m_timeline->setCommandActions({setIn, setOut, clearIo, marker, removeMarker});
     view->addSeparator();
     view->addAction(m_settingsDock->toggleViewAction());
     view->addAction(m_scopesDock->toggleViewAction());
@@ -767,8 +735,8 @@ void MainWindow::buildMenus()
                "<p>License: GPL-3.0-or-later. Source: "
                "<a href='https://github.com/JonasCz/tape-decode-rs-gui'>github.com/JonasCz/tape-decode-rs-gui</a></p>")
                 .arg(QStringLiteral(TDGUI_VERSION), td::coreVersion()));
-    });
-    help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
+    })->setMenuRole(QAction::AboutRole);
+    help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt)->setMenuRole(QAction::AboutQtRole);
 
     // Every menu action also on the window: its shortcut works while the menu
     // bar is hidden (full screen).
@@ -1008,7 +976,6 @@ void MainWindow::closeCapture()
     if (!m_projectPath.isEmpty())
         saveProject(m_projectPath);
     m_playback->stop();
-    m_indexer->stop();
     m_engine->setInput(nullptr, nullptr);
     m_audio->clearTracks();
     m_frame.reset();
@@ -1351,15 +1318,11 @@ void MainWindow::showShortcuts()
         row(section(tr("Full screen")), QIcon(), m_exitFullScreenAction->text(),
             m_exitFullScreenAction->shortcut().toString(QKeySequence::NativeText) + QStringLiteral(", ")
                 + m_fullScreenAction->shortcut().toString(QKeySequence::NativeText));
-    const QString wheel = tr("Wheel");
     const QString ctrl = QKeySequence(Qt::CTRL).toString(QKeySequence::NativeText);
-    const QString shift = QKeySequence(Qt::SHIFT).toString(QKeySequence::NativeText);
     QTreeWidgetItem *tl = section(tr("Mouse: timeline"));
     row(tl, QIcon(), tr("Seek (scrub while dragging)"), tr("Click or drag"));
-    row(tl, QIcon(), tr("Zoom around the pointer"), wheel);
-    row(tl, QIcon(), tr("Pan"), tr("%1wheel, middle-drag, %1drag").arg(shift));
     row(tl, QIcon(), tr("Move the in or out point"), tr("Drag its handle in the ruler"));
-    row(tl, QIcon(), tr("In/out, markers, zoom, export here"), tr("Right-click"));
+    row(tl, QIcon(), tr("In/out, markers, export here"), tr("Right-click"));
     row(tl, QIcon(), tr("Time, coverage and quality of the nearest field"), tr("Hover"));
     row(tl, QIcon(), tr("Seek in the audio strip"), tr("Click the audio strip"));
     QTreeWidgetItem *pic = section(tr("Mouse: picture"));
@@ -1404,7 +1367,6 @@ void MainWindow::setExporting(bool running)
     if (running)
         m_playback->stop();
     m_engine->setPaused(running);
-    m_indexer->setPaused(running);
     statusBar()->showMessage(running ? tr("Exporting… preview decoding paused") : tr("Export finished"), 5000);
 }
 
@@ -1541,12 +1503,6 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
     m_frame.reset();
     m_view->clearFrame();
     m_view->setMessage(QString());
-    m_indexer->stop();
-    if (m_indexAction) {
-        QSignalBlocker b(m_indexAction);
-        m_indexAction->setChecked(false);
-        m_indexAction->setText(tr("Index whole capture"));
-    }
     m_engine->setInput(source, spec);
     updateRenderer();
     m_timeline->setLength(source->lengthSamples(), request.rfHz);
@@ -1855,11 +1811,7 @@ void MainWindow::rebuildSpec()
     m_playback->stop();
     m_playback->setFrameRate(p.fieldRate > 0 ? p.fieldRate / 2 : 25);
     m_audio->setVideo(m_open.rfHz, p.fieldRate, p.rfSamplesPerField, p.is525);
-    const bool indexing = m_indexer->isRunning();
-    m_indexer->stop();
     m_engine->setSpec(spec);
-    if (indexing)
-        m_indexer->start(m_engine->source(), spec, 0);
     updateRenderer();
     statusBar()->showMessage(tr("Decoder settings applied: %1").arg(QString::fromUtf8(options)), 5000);
 }

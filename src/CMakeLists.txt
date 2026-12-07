@@ -18,7 +18,6 @@ qt_add_library(tdgui-app STATIC
     engine/fielddata.h
     engine/fieldindex.cpp engine/fieldindex.h
     engine/frame.cpp engine/frame.h
-    engine/indexer.cpp engine/indexer.h
     export/exportdialog.cpp export/exportdialog.h
     export/exportjob.cpp export/exportjob.h
     export/exportreport.cpp export/exportreport.h

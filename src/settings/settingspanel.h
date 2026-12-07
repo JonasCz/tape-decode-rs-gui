@@ -45,6 +45,8 @@ private:
         QWidget *label = nullptr;
         QWidget *editor = nullptr;
         QWidget *container = nullptr;
+        QWidget *field = nullptr; // editor + reset button: the form's field widget
+        QToolButton *reset = nullptr;
         QString group;
     };
     struct GroupParts
@@ -58,7 +60,7 @@ private:
     void applyFilter(const QString &text);
     void refreshAutoDisplay(const QString &key);
     void showHelp(const QString &key);
-    void showResetMenu(const QString &key, const QPoint &globalPos);
+    void refreshReset(const QString &key);
     bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
     void updateChanged();
