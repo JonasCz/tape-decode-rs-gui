@@ -71,7 +71,7 @@ if ($version -notmatch '^\d+(\.\d+){0,3}$') { throw "VERSION's ""version"" must 
 # four-part for the file version resource
 $versionNum = (@($version.Split('.')) + @('0', '0', '0'))[0..3] -join '.'
 $exeName = "tape-decode-gui-$version-$platform-setup.exe"
-Write-Host "Tape Decode GUI $version ($platform)"
+Write-Host "Jonas's Tape-decode GUI $version ($platform)"
 
 # --- makensis --------------------------------------------------------------------
 $nsis = $null

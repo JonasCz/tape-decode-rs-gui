@@ -148,7 +148,7 @@ echo "Depends: ${DEPENDS}"
 FFMPEG_DESC="$(cat "${FFMPEG_PREFIX}/config.txt" 2>/dev/null || echo "taken from the build host's ffmpeg package")"
 cat > "${DOCDIR}/copyright" <<COPYRIGHT
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: Tape Decode GUI
+Upstream-Name: Jonas's Tape-decode GUI
 Source: ${HOMEPAGE}
 Comment: tape-decode-gui links the Rust tape-decode library (GPL-3.0-or-later) and parts of
  tbc-tools (GPL-3.0-or-later). The bundled ffmpeg (${FFMPEG_DESC}) is
@@ -188,7 +188,7 @@ Depends: ${DEPENDS}
 Recommends: qt6-wayland
 Homepage: ${HOMEPAGE}
 Description: GUI for decoding analog tape RF captures
- Tape Decode GUI opens RF captures of analog tapes (for example VHS, made with
+ Jonas's Tape-decode GUI opens RF captures of analog tapes (for example VHS, made with
  MISRC or similar capture hardware), decodes them with tape-decode, previews the
  result with a seekable video view, scopes and sidecar audio, and exports
  video and audio through the bundled ffmpeg.

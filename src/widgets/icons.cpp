@@ -173,20 +173,6 @@ QIcon nextMarker()
     });
 }
 
-QIcon preview()
-{
-    // ▶ with a short time bar under it: play a few seconds
-    return make([](QPainter &p, const QColor &fg) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(fg);
-        p.drawPolygon(QPolygonF({QPointF(4, 1.5), QPointF(12, 6), QPointF(4, 10.5)}));
-        p.setBrush(kAccent);
-        p.drawRect(QRectF(2, 12.5, 12, 2));
-        p.drawRect(QRectF(2, 11, 1.5, 5));
-        p.drawRect(QRectF(12.5, 11, 1.5, 5));
-    });
-}
-
 QIcon loop()
 {
     // two arrows chasing each other round a rounded rectangle

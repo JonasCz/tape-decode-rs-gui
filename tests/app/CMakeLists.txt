@@ -12,6 +12,7 @@ tdgui_add_test(test_fieldindex)
 tdgui_add_test(test_jobqueue)
 tdgui_add_test(test_chromarenderer)
 tdgui_add_test(test_settingspanel)
+tdgui_add_test(test_captureguess)
 tdgui_add_test(test_hifi)
 set_tests_properties(test_hifi PROPERTIES TIMEOUT 300)
 

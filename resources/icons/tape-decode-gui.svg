@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <title>Tape Decode GUI</title>
+  <title>Jonas's Tape-decode GUI</title>
   <!-- cassette body -->
   <rect x="16" y="52" width="224" height="152" rx="14" fill="#2b2f3a" stroke="#14161c" stroke-width="4"/>
   <!-- label -->

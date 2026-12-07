@@ -40,6 +40,18 @@
   "help": "Decoder sessions working on the preview in parallel: one decodes from the playhead, the others decode staggered segments ahead of it, and idle ones render (chroma decode, dropout correction) frames ahead. 0 = number of CPU cores minus one. The export has its own setting (Export decode threads)."
  },
  {
+  "key": "playback_buffer_seconds",
+  "label": "Playback buffer",
+  "group": "preview",
+  "type": "int",
+  "default": 15,
+  "min": 0,
+  "max": 120,
+  "unit": "s",
+  "consumer": "preview",
+  "help": "Ensure this many seconds of video are available for playback. Play first decodes ahead until this many seconds can play without running dry (fewer frames when decoding is nearly fast enough: it keeps decoding while playing), then plays in real time with audio. If decoding cannot keep up after that, playback continues in slow motion: every frame is shown as it arrives and the audio is muted until it catches up. 0 = start at once (slow motion whenever decoding is slower than real time). The frames held take memory (several MB each), more the slower decoding is."
+ },
+ {
   "key": "preview_converge_fields",
   "label": "Converge fields",
   "group": "preview",

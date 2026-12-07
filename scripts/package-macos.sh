@@ -8,7 +8,7 @@
 # <arch> is the Mac's own: arm64 (Apple Silicon) or x86_64 (Intel); macOS 15+. Steps:
 #
 #   1. scripts/build.sh (unless --skip-build) -> build/macos-<arch>/cmake/src/tape-decode-gui.app
-#   2. copy it as "Tape Decode GUI.app", patch Info.plist (display name, minimum OS, icon,
+#   2. copy it as "Tape Decode GUI.app", patch Info.plist (display name "Jonas's Tape-decode GUI", minimum OS, icon,
 #      copyright), add AppIcon.icns (from packaging/icons/tape-decode-gui.svg)
 #   3. bundle ffmpeg as Contents/MacOS/ffmpeg: the app looks for it, in this order, at
 #      "<app dir>/ffmpeg" (= Contents/MacOS/ffmpeg), "<app dir>/../Resources/bin/ffmpeg", then on PATH
@@ -74,7 +74,8 @@ STAGE="${OUT}/stage"
 RES="${ROOT}/packaging/macos"
 VERSION="$(read_version)"
 [[ "${VERSION}" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "VERSION '${VERSION}' is not a dotted number"
-APP_NAME="Tape Decode GUI"
+APP_NAME="Tape Decode GUI"           # the .app bundle name (kept: upgrades replace it)
+DISPLAY_NAME="Jonas's Tape-decode GUI" # what Finder, the Dock and the menu bar show
 APP="${STAGE}/app/${APP_NAME}.app"
 PKG="${OUT}/tape-decode-gui-${VERSION}-${PLATFORM}.pkg"
 
@@ -104,13 +105,14 @@ plist_set() {   # KEY TYPE VALUE: set, or add when missing
     /usr/libexec/PlistBuddy -c "Set :$1 $3" "${PLIST}" 2>/dev/null ||
         /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "${PLIST}"
 }
-plist_set CFBundleDisplayName string "${APP_NAME}"
+plist_set CFBundleDisplayName string "${DISPLAY_NAME}"
+plist_set CFBundleName string "${DISPLAY_NAME}"
 plist_set CFBundleShortVersionString string "${VERSION}"
 plist_set CFBundleVersion string "${VERSION}"
 plist_set LSMinimumSystemVersion string "15.0"
 plist_set LSApplicationCategoryType string "public.app-category.video"
 plist_set NSHighResolutionCapable bool true
-plist_set NSHumanReadableCopyright string "Copyright (C) Tape Decode GUI contributors. Free software under the GNU General Public License, version 3 or later."
+plist_set NSHumanReadableCopyright string "Copyright (C) Tape-decode GUI contributors. Free software under the GNU General Public License, version 3 or later."
 plutil -lint "${PLIST}" >/dev/null
 
 ICONSET="${OUT}/AppIcon.iconset"

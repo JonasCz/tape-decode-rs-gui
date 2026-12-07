@@ -22,7 +22,7 @@ the YAML only picks the runners, restores and saves the caches, and passes the i
 | What to do with the installers | artifacts only | `artifacts only` or `draft release` |
 | Version | empty | the version of this build, like `1.1`; empty: `"version"` from `VERSION` (which stays untouched: bump it after the release is out) |
 
-A release is titled `Tape Decode GUI <version>` and carries `"notes"` from `VERSION`.
+A release is titled `Jonas's Tape-decode GUI <version>` and carries `"notes"` from `VERSION`.
 
 **Artifacts only**: each platform's installer is an artifact of the run (run page, bottom; kept 30 days), one per
 platform: the installer file itself, not a zip of it (`actions/upload-artifact` with `archive: false`, so the
