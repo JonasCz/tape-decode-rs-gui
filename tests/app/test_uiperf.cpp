@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QPainter>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QFile>
 
@@ -114,6 +115,14 @@ class TestUiPerf : public QObject
 {
     Q_OBJECT
 private slots:
+    void initTestCase()
+    {
+        // ScopesPanel remembers its view: not in the user's settings.
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setOrganizationName(QStringLiteral("tdgui-tests"));
+        QCoreApplication::setApplicationName(QStringLiteral("test_uiperf"));
+    }
+
     void scopes()
     {
         const VideoParams vp = palParams();
@@ -135,6 +144,7 @@ private slots:
         line.resize(420, 360);
         line.show();
         QVERIFY(QTest::qWaitForWindowExposed(&line));
+        line.setLine(100); // (no line is chosen at first)
         line.setInput(input(0));
         report("line scope: setInput + paint (per frame)", timeMs(40, [&](int i) {
                    line.setInput(input(i));
@@ -165,6 +175,32 @@ private slots:
                }));
         vec.scope()->waitForTrace();
         report("vectorscope: repaint (expose)", paintMs(vec.scope(), 40));
+
+        // The dock's default view: waveform over vectorscope, both fed.
+        ScopesPanel panel;
+        panel.setView(ScopesPanel::View::WaveformAndVectorscope);
+        panel.resize(380, 900);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        QVERIFY(panel.waveform()->isVisible() && panel.vectorscope()->isVisible() && !panel.lineScope()->isVisible());
+        // Stacked: the vectorscope square under the waveform; side by side when wide.
+        QVERIFY(panel.vectorscope()->geometry().top() >= panel.waveform()->geometry().bottom());
+        QVERIFY(std::abs(panel.vectorscope()->scope()->width() - panel.vectorscope()->scope()->height()) <= 2);
+        report("waveform + vectorscope: setInput + paint (per frame)", timeMs(20, [&](int i) {
+                   panel.setInput(input(i));
+                   panel.repaint();
+                   QTest::qWait(0);
+               }));
+        panel.waveform()->scope()->waitForTrace();
+        panel.vectorscope()->scope()->waitForTrace();
+        report("waveform + vectorscope: repaint (expose)", paintMs(&panel, 40));
+        panel.resize(1000, 380);
+        QTest::qWait(0);
+        QVERIFY(panel.vectorscope()->geometry().left() >= panel.waveform()->geometry().right());
+        // Clicking a picture line switches to the line scope and feeds it.
+        panel.showLine(120);
+        QCOMPARE(panel.view(), ScopesPanel::View::LineScope);
+        QCOMPARE(panel.lineScope()->scope()->line(), 120);
     }
 
     void videoView()

@@ -7,6 +7,10 @@
 // blit them. The waveform and vectorscope histograms run on a worker thread
 // (AsyncTrace: one computation at a time, the newest input wins), so frames
 // arriving faster than they can be computed are skipped, not queued.
+//
+// ScopesPanel is the Scopes dock's content: a view selector (Waveform +
+// Vectorscope, Waveform, Line Scope, Vectorscope) over the panels, feeding
+// only the scopes that are shown.
 #pragma once
 
 #include <QImage>
@@ -20,6 +24,7 @@
 class QComboBox;
 class QSpinBox;
 class QCheckBox;
+class QShowEvent;
 
 struct ScopeInput
 {
@@ -37,6 +42,9 @@ double ire(const VideoParams &p, double v);
 // Samples of one frame line (0-based in the woven frame) of the luma / chroma TBC.
 const quint16 *lineSamples(const ScopeInput &in, int frameLine, bool chroma, const FieldData **field = nullptr);
 void activeLines(const VideoParams &p, int *first, int *last);
+// What a scope shows instead of a trace when it has no data for `in` (empty
+// when it has a frame): no capture open, or no decoded frame yet.
+QString emptyText(const ScopeInput &in);
 } // namespace scopes
 
 class WaveformScope : public QWidget
@@ -58,6 +66,7 @@ protected:
     void paintEvent(QPaintEvent *) override;
 
 private:
+    QRect plotRect() const;
     ScopeInput m_in;
     Mode m_mode = Mode::Luma;
     bool m_fullLine = false;
@@ -72,6 +81,7 @@ class LineScope : public QWidget
 public:
     explicit LineScope(QWidget *parent = nullptr);
     void setInput(const ScopeInput &in);
+    // 0-based frame line; -1: none chosen yet (the scope says how to pick one).
     void setLine(int frameLine);
     int line() const { return m_line; }
 
@@ -91,7 +101,7 @@ private:
     void rebuildTrace(const QRectF &r);
     void setShown(bool *flag, bool on);
     ScopeInput m_in;
-    int m_line = 100;
+    int m_line = -1;
     bool m_showY = true, m_showC = true, m_showComposite = false;
     int m_hoverX = -1;
     QImage m_trace;
@@ -121,6 +131,7 @@ public:
     ~Vectorscope() override;
     void setInput(const ScopeInput &in);
     void setGain(double g) { m_gain = g; rebuild(); }
+    // The trace's text "colour" is "0" when the picture has (almost) no colour.
     static QImage renderTrace(const ScopeInput &in, double gain, int side);
     void waitForTrace(); // tests
 
@@ -130,6 +141,7 @@ protected:
 
 private:
     void rebuild();
+    int side() const;
     ScopeInput m_in;
     double m_gain = 1.0;
     std::unique_ptr<AsyncTrace> m_async;
@@ -154,7 +166,55 @@ public:
     explicit VectorscopePanel(QWidget *parent = nullptr);
     Vectorscope *scope() const { return m_scope; }
     void setInput(const ScopeInput &in) { m_scope->setInput(in); }
+    // Height of the controls row above the scope (for a square scope below it).
+    int controlsHeight() const;
 
 private:
     Vectorscope *m_scope;
+    QWidget *m_bar;
+};
+
+// The Scopes dock: view selector + the scope panels, laid out for the view.
+// "Waveform + Vectorscope" stacks the waveform (stretching) over a square
+// vectorscope, or puts them side by side when the dock is wide.
+class ScopesPanel : public QWidget
+{
+    Q_OBJECT
+public:
+    // The values are the --scope indices (scripted mode) and stay stable.
+    enum class View { Waveform = 0, LineScope = 1, Vectorscope = 2, WaveformAndVectorscope = 3 };
+    static constexpr int kViewCount = 4;
+
+    // Restores the last view from QSettings (default: Waveform + Vectorscope).
+    explicit ScopesPanel(QWidget *parent = nullptr);
+    View view() const { return m_view; }
+    // Also remembered in QSettings.
+    void setView(View v);
+    // Feeds the shown scopes now and the others when they are shown.
+    void setInput(const ScopeInput &in);
+    // Show `frameLine` in the line scope (switching to it).
+    void showLine(int frameLine);
+
+    WaveformPanel *waveform() const { return m_waveform; }
+    LineScopePanel *lineScope() const { return m_lineScope; }
+    VectorscopePanel *vectorscope() const { return m_vectorscope; }
+
+signals:
+    void viewChanged(ScopesPanel::View view);
+
+protected:
+    void showEvent(QShowEvent *) override;
+    bool eventFilter(QObject *o, QEvent *e) override;
+
+private:
+    void layoutScopes();
+    void feedShown();
+    QWidget *m_area;
+    QComboBox *m_viewCombo;
+    WaveformPanel *m_waveform;
+    LineScopePanel *m_lineScope;
+    VectorscopePanel *m_vectorscope;
+    View m_view = View::WaveformAndVectorscope;
+    ScopeInput m_in;
+    bool m_fed[3] = {true, true, true}; // waveform, line scope, vectorscope have m_in
 };

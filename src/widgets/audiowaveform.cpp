@@ -1,7 +1,10 @@
 #include "widgets/audiowaveform.h"
 
+#include <QCoreApplication>
+#include <QHelpEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QToolTip>
 
 #include <cmath>
 
@@ -39,6 +42,78 @@ void AudioWaveform::setInOut(bool hasIn, quint64 in, bool hasOut, quint64 out)
     update();
 }
 
+namespace {
+// Meter scale (dBFS) and its labelled ticks.
+constexpr double kMeterFloorDb = -60;
+constexpr int kMeterTicks[] = {0, -12, -24, -48};
+constexpr int kBarW = 7;
+
+QFont smallFont(const QFont &base)
+{
+    QFont f = base;
+    f.setPointSizeF(std::max(7.0, base.pointSizeF() * 0.8));
+    return f;
+}
+
+QString dbText(int db)
+{
+    return db < 0 ? QStringLiteral("\u2212%1").arg(-db) : QString::number(db);
+}
+
+QString sampleRateText(int hz)
+{
+    return hz % 1000 == 0 ? QCoreApplication::translate("AudioWaveform", "%1 kHz").arg(hz / 1000)
+                          : QCoreApplication::translate("AudioWaveform", "%1 kHz").arg(hz / 1000.0, 0, 'f', 1);
+}
+} // namespace
+
+int AudioWaveform::meterWidth() const
+{
+    return int(QFontMetricsF(smallFont(font())).horizontalAdvance(dbText(-48))) + 6 + 2 * kBarW + 3 + 4;
+}
+
+int AudioWaveform::headerHeight() const
+{
+    return QFontMetrics(smallFont(font())).height() + 3;
+}
+
+QRect AudioWaveform::waveArea() const
+{
+    const int left = meterWidth() + 6, top = headerHeight();
+    return QRect(left, top, std::max(1, width() - left - 2), std::max(1, height() - top - 2));
+}
+
+bool AudioWaveform::event(QEvent *e)
+{
+    if (e->type() == QEvent::ToolTip) {
+        auto *he = static_cast<QHelpEvent *>(e);
+        QString tip;
+        if (m_audio->monitorTrack() >= 0) {
+            if (he->pos().x() < meterWidth() + 3) {
+                QStringList levels;
+                const QStringList names = m_meterPeaks.size() == 1 ? QStringList{tr("Mono")} : QStringList{tr("L"), tr("R")};
+                for (int c = 0; c < std::min<int>(m_meterPeaks.size(), 2); ++c) {
+                    const float v = m_meterPeaks[c];
+                    levels << (v > 0 ? tr("%1 %2 dB").arg(names.value(c)).arg(20 * std::log10(v), 0, 'f', 1)
+                                     : tr("%1 silent").arg(names.value(c)));
+                }
+                tip = tr("Peak level (dBFS) of the current frame, or of the audio playing.\n"
+                         "Green up to \u221212 dB, amber up to \u22123 dB, red above: near clipping.");
+                if (!levels.isEmpty())
+                    tip += QLatin1Char('\n') + levels.join(QStringLiteral(" · "));
+            } else {
+                tip = tr("Audio around the playhead (%1 s). Click to go there.").arg(m_window, 0, 'f', 0);
+            }
+        }
+        if (tip.isEmpty())
+            QToolTip::hideText();
+        else
+            QToolTip::showText(he->globalPos(), tip, this);
+        return true;
+    }
+    return QWidget::event(e);
+}
+
 void AudioWaveform::mousePressEvent(QMouseEvent *e)
 {
     if (m_audio->monitorTrack() < 0) {
@@ -48,9 +123,10 @@ void AudioWaveform::mousePressEvent(QMouseEvent *e)
     }
     const double rf = rfRate();
     const double half = m_window / 2 * rf;
-    const double x = e->position().x() - 46;
-    const double w = width() - 46;
-    if (w <= 0)
+    const QRect area = waveArea();
+    const double x = e->position().x() - area.left();
+    const double w = area.width();
+    if (w <= 0 || x < 0)
         return;
     const double s = double(m_pos) - half + x / w * 2 * half;
     emit seekRequested(quint64(std::max(0.0, s)));
@@ -59,12 +135,17 @@ void AudioWaveform::mousePressEvent(QMouseEvent *e)
 void AudioWaveform::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), QColor(16, 18, 22));
-    const int meterW = 40;
-    const QRect area(meterW + 6, 2, width() - meterW - 8, height() - 4);
+    // The application palette, as the timeline below: base colour behind
+    // the waveform, window colour behind the meters.
+    const QPalette pal = palette();
+    const bool dark = pal.color(QPalette::Base).lightness() < 128;
+    p.fillRect(rect(), pal.color(QPalette::Base));
+    const int meterW = meterWidth();
+    const QRect area = waveArea();
     const int track = m_audio->monitorTrack();
     if (track < 0) {
-        p.setPen(Qt::gray);
+        m_meterPeaks.clear();
+        p.setPen(pal.color(QPalette::PlaceholderText));
         p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
                    m_hasVideo ? tr("No audio track — click to add a sidecar audio file or a HiFi RF capture, or drop one here")
                               : tr("Audio tracks appear here once an RF capture is open"));
@@ -88,6 +169,17 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     const double s1 = map.rfToSource(rf0 + 2 * half);
     const double perPx = (s1 - s0) / W;
     const int laneH = area.height() / std::max(1, ch);
+    p.fillRect(QRect(0, 0, meterW + 3, height()), pal.color(QPalette::Window));
+    // Lane centre lines and separators.
+    {
+        QColor mid = pal.color(QPalette::Text);
+        mid.setAlpha(28);
+        for (int c = 0; c < ch; ++c)
+            p.fillRect(QRect(area.left(), area.top() + laneH * c + laneH / 2, area.width(), 1), mid);
+        mid.setAlpha(60);
+        for (int c = 1; c < ch; ++c)
+            p.fillRect(QRect(area.left(), area.top() + laneH * c, area.width(), 1), mid);
+    }
 
     auto xFor = [&](double rfs) { return area.left() + (rfs - rf0) / (2 * half) * W; };
     // in/out shading
@@ -121,7 +213,8 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     bool allReady = true;
     auto drawColumn = [&](int x, int c, float lo, float hi) {
         const int mid = area.top() + laneH * c + laneH / 2;
-        const QColor col = c == 0 ? QColor(90, 200, 140) : QColor(110, 160, 240);
+        const QColor col = c == 0 ? (dark ? QColor(90, 200, 140) : QColor(30, 140, 80))
+                                  : (dark ? QColor(110, 160, 240) : QColor(40, 90, 200));
         p.setPen(col);
         p.drawLine(QPointF(area.left() + x, mid - hi * laneH / 2), QPointF(area.left() + x, mid - lo * laneH / 2));
         const double rfx = rf0 + (x + 0.5) / W * 2 * half;
@@ -172,23 +265,61 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     // playhead
     p.setPen(QPen(QColor(240, 70, 70), 1));
     p.drawLine(QPointF(xFor(double(m_pos)), area.top()), QPointF(xFor(double(m_pos)), area.bottom()));
-    // meters: playback peaks when running, else the current frame's peak
+    // Meters: playback peaks when running, else the current frame's peak.
+    // Segmented bars on a dB scale with labelled ticks and L/R captions, so
+    // the level reads from the height and the scale, not only the colour.
     const QVector<float> peaks = m_audio->isRunning() ? m_audio->peaks() : frameLevel;
-    for (int c = 0; c < std::min<int>(ch, 2); ++c) {
-        const QRect m(4 + c * (meterW / 2), area.top(), meterW / 2 - 4, area.height());
-        p.fillRect(m, QColor(40, 40, 40));
-        const float v = c < peaks.size() ? peaks[c] : 0.f;
-        const double db = v > 0 ? 20 * std::log10(v) : -90;
-        const double frac = std::clamp((db + 60) / 60, 0.0, 1.0);
-        const int h = int(frac * m.height());
-        const QColor col = db > -3 ? QColor(230, 60, 60) : db > -12 ? QColor(230, 200, 60) : QColor(80, 200, 90);
-        p.fillRect(QRect(m.left(), m.bottom() - h + 1, m.width(), h), col);
+    m_meterPeaks = peaks.mid(0, std::min<int>(ch, 2));
+    const QFont normalFont = p.font();
+    p.setFont(smallFont(normalFont));
+    const QFontMetricsF fm(p.font());
+    const int bars = std::min(ch, 2);
+    const int barsLeft = meterW - 2 - bars * kBarW - (bars - 1) * 3;
+    const QRect meter(barsLeft, area.top(), bars * kBarW + (bars - 1) * 3, area.height());
+    auto yForDb = [&](double db) { return meter.bottom() + 1 - (db - kMeterFloorDb) / -kMeterFloorDb * meter.height(); };
+    const QColor text = pal.color(QPalette::WindowText);
+    QColor tick = text;
+    tick.setAlpha(110);
+    double lastLabelY = -1e9;
+    for (int db : kMeterTicks) {
+        const double y = std::round(yForDb(db));
+        p.fillRect(QRectF(barsLeft - 4, y, 3, 1), tick);
+        if (y - lastLabelY >= fm.height() * 0.9 || lastLabelY < -1e8) {
+            p.setPen(text);
+            p.drawText(QRectF(0, y - fm.height() / 2, barsLeft - 5, fm.height()), Qt::AlignRight | Qt::AlignVCenter,
+                       dbText(db));
+            lastLabelY = y;
+        }
     }
-    p.setPen(QColor(170, 170, 170));
-    p.drawText(area.adjusted(4, 2, -4, -2), Qt::AlignTop | Qt::AlignRight,
-               tr("%1%2 · %3 Hz · offset %4 ms%5")
-                   .arg(t.isHiFi() ? tr("HiFi · ") : QString(), t.title)
-                   .arg(src->sampleRate())
-                   .arg(t.offsetSeconds * 1000, 0, 'f', 1)
-                   .arg(allReady ? QString() : tr(" · decoding…")));
+    const QColor trough = dark ? QColor(42, 44, 48) : QColor(208, 210, 214);
+    for (int c = 0; c < bars; ++c) {
+        const QRect m(barsLeft + c * (kBarW + 3), meter.top(), kBarW, meter.height());
+        p.fillRect(m, trough);
+        const float v = c < peaks.size() ? peaks[c] : 0.f;
+        const double db = v > 0 ? 20 * std::log10(v) : -200;
+        // 2 px segments with 1 px gaps, coloured by the zone they are in.
+        for (int y = m.bottom(); y - 1 >= m.top(); y -= 3) {
+            const double segDb = kMeterFloorDb + double(m.bottom() + 1 - (y - 1)) / m.height() * -kMeterFloorDb;
+            if (segDb > db + 0.5)
+                break;
+            const QColor col = segDb > -3 ? QColor(225, 60, 55) : segDb > -12 ? QColor(225, 180, 40) : QColor(60, 185, 85);
+            p.fillRect(QRect(m.left(), y - 1, m.width(), 2), col);
+        }
+        p.setPen(text);
+        p.drawText(QRectF(m.left() - 3, 0, m.width() + 6, area.top()), Qt::AlignCenter,
+                   bars == 1 ? tr("M") : c == 0 ? tr("L") : tr("R"));
+    }
+    // Track label in the header row, never over the waveform.
+    QStringList parts;
+    parts << (t.isHiFi() ? tr("HiFi · %1").arg(t.title) : t.title) << sampleRateText(src->sampleRate());
+    if (std::abs(t.offsetSeconds) >= 0.00005)
+        parts << tr("offset %1%2 ms").arg(t.offsetSeconds > 0 ? QStringLiteral("+") : QString()).arg(t.offsetSeconds * 1000, 0, 'f', 1);
+    if (!allReady)
+        parts << tr("decoding…");
+    QColor labelColor = text;
+    p.setPen(labelColor);
+    const QRectF header(area.left() + 2, 0, area.width() - 4, area.top());
+    p.drawText(header, Qt::AlignLeft | Qt::AlignVCenter,
+               fm.elidedText(parts.join(QStringLiteral(" · ")), Qt::ElideMiddle, header.width()));
+    p.setFont(normalFont);
 }

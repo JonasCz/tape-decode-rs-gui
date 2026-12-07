@@ -32,9 +32,7 @@ class QToolButton;
 class QMenu;
 class QDockWidget;
 class QTabWidget;
-class WaveformPanel;
-class LineScopePanel;
-class VectorscopePanel;
+class ScopesPanel;
 
 struct Project;
 
@@ -85,7 +83,7 @@ public:
     QDockWidget *settingsDock() const { return m_settingsDock; }
     SourcePanel *sourcePanel() const { return m_sourcePanel; }
     SettingsModel *settings() const { return m_settings; }
-    QTabWidget *scopeTabs() const { return m_scopeTabs; }
+    ScopesPanel *scopes() const { return m_scopes; }
     // Seek by RF sample and keep the timeline in sync.
     void seekTo(quint64 sample);
 
@@ -203,10 +201,7 @@ private:
     QDockWidget *m_settingsDock = nullptr;
     QDockWidget *m_scopesDock = nullptr;
     QDockWidget *m_timelineDock = nullptr;
-    QTabWidget *m_scopeTabs = nullptr;
-    WaveformPanel *m_waveform = nullptr;
-    LineScopePanel *m_lineScope = nullptr;
-    VectorscopePanel *m_vectorscope = nullptr;
+    ScopesPanel *m_scopes = nullptr;
     QImage m_image;
     QToolBar *m_transport = nullptr;
     QToolBar *m_timelineBar = nullptr;

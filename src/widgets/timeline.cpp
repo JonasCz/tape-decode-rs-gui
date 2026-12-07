@@ -11,6 +11,7 @@
 #include <QWheelEvent>
 
 #include <cmath>
+#include <iterator>
 
 #include "engine/fieldindex.h"
 
@@ -18,6 +19,36 @@ namespace {
 constexpr int kRulerH = 22;
 constexpr int kStripH = 12;
 constexpr int kHandleW = 7;
+
+// Ruler steps (seconds) and how many minor ticks divide each.
+struct RulerStep
+{
+    double secs;
+    int minor;
+};
+constexpr RulerStep kRulerSteps[] = {{0.001, 5}, {0.002, 4}, {0.005, 5}, {0.01, 5}, {0.02, 4}, {0.05, 5}, {0.1, 5},
+                                     {0.2, 4},   {0.5, 5},   {1, 5},     {2, 4},    {5, 5},    {10, 5},   {15, 3},
+                                     {30, 3},    {60, 6},    {120, 4},   {300, 5},  {600, 5},  {900, 3},  {1800, 3},
+                                     {3600, 4},  {7200, 4},  {14400, 4}};
+
+// A short ruler label: "0:05", "1:02.5", "1:00:00"; `decimals` for the step.
+QString rulerLabel(double secs, int decimals, bool hours)
+{
+    const qint64 scale = decimals == 0 ? 1 : decimals == 1 ? 10 : decimals == 2 ? 100 : 1000;
+    const qint64 units = qint64(std::llround(secs * double(scale)));
+    const qint64 whole = units / scale, frac = units % scale;
+    const qint64 h = whole / 3600, m = (whole / 60) % 60, sec = whole % 60;
+    QString text = hours ? QStringLiteral("%1:%2:%3").arg(h).arg(m, 2, 10, QLatin1Char('0')).arg(sec, 2, 10, QLatin1Char('0'))
+                         : QStringLiteral("%1:%2").arg(whole / 60).arg(sec, 2, 10, QLatin1Char('0'));
+    if (decimals > 0)
+        text += QLatin1Char('.') + QStringLiteral("%1").arg(frac, decimals, 10, QLatin1Char('0'));
+    return text;
+}
+
+int decimalsFor(double step)
+{
+    return step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : 3;
+}
 } // namespace
 
 Timeline::Timeline(QWidget *parent) : QWidget(parent)
@@ -234,7 +265,7 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
     menu.exec(event->globalPos());
 }
 
-void Timeline::paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage kind)
+void Timeline::paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage kind, const QPalette &pal)
 {
     // Told apart by brightness and texture too, not only by hue: solid mid
     // green, bright dotted amber, dark red with a hatch, flat dark grey.
@@ -250,9 +281,13 @@ void Timeline::paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage 
         p.fillRect(r, QColor(105, 25, 25));
         p.fillRect(r, QBrush(QColor(240, 90, 90), Qt::BDiagPattern));
         break;
-    default:
-        p.fillRect(r, QColor(70, 70, 70));
+    default: {
+        // A quarter of the way from the base colour to the text colour.
+        const QColor base = pal.color(QPalette::Base), text = pal.color(QPalette::Text);
+        p.fillRect(r, QColor((base.red() * 3 + text.red()) / 4, (base.green() * 3 + text.green()) / 4,
+                             (base.blue() * 3 + text.blue()) / 4));
         break;
+    }
     }
 }
 
@@ -361,56 +396,71 @@ void Timeline::paintEvent(QPaintEvent *)
 
 void Timeline::paintBackground(QPainter &p)
 {
+    // One look in light and dark mode: the ruler on the window colour (like
+    // the dock around it), the strip, and the base colour below it (as the
+    // audio strip above the ruler).
     const QPalette pal = palette();
     const int w = width(), h = height();
+    if (m_length == 0) {
+        p.fillRect(rect(), pal.color(QPalette::Window)); // no capture: nothing (no ruler, no playhead)
+        return;
+    }
     p.fillRect(rect(), pal.color(QPalette::Base));
 
     const int stripY = kRulerH;
     const int graphY = stripY + kStripH + 2;
     const int graphH = h - graphY - 2;
 
-    // Ruler
+    // Ruler: labelled major ticks far enough apart for their labels.
     p.fillRect(0, 0, w, kRulerH, pal.color(QPalette::Window));
-    if (m_length > 0) {
+    {
         const double spanSecs = double(span()) / m_rfHz;
-        static const double steps[] = {0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60,
-                                       120, 300, 600, 900, 1800, 3600};
-        double step = steps[0];
-        for (double st : steps) {
-            step = st;
-            if (spanSecs / st <= std::max(2, w / 90))
-                break;
-        }
-        const qint64 i0 = 0;
-        const double t0 = double(i0) * step;
-        p.setPen(pal.color(QPalette::WindowText));
+        const bool hours = spanSecs >= 3600;
         QFont f = font();
-        f.setPointSizeF(f.pointSizeF() * 0.85);
+        f.setPointSizeF(std::max(7.5, f.pointSizeF() * 0.85));
         p.setFont(f);
-        for (qint64 i = i0; double(i) * step * m_rfHz <= double(span()); ++i) {
-            const double t = double(i) * step;
-            const double x = xForSample(quint64(std::llround(t * m_rfHz)));
-            p.drawLine(QPointF(x, kRulerH - 6), QPointF(x, kRulerH));
-            p.drawText(QPointF(x + 3, kRulerH - 8), formatTime(quint64(std::llround(t * m_rfHz)), m_rfHz, step < 1));
+        const QFontMetricsF fm(f);
+        RulerStep step = kRulerSteps[std::size(kRulerSteps) - 1];
+        for (const RulerStep &st : kRulerSteps) {
+            // Labels at least ~2 label widths apart (and 90 px): a calm ruler.
+            const double labelW = std::max(90.0, 1.8 * fm.horizontalAdvance(rulerLabel(spanSecs, decimalsFor(st.secs), hours)));
+            if (st.secs / spanSecs * w >= labelW) {
+                step = st;
+                break;
+            }
         }
-        // minor ticks
-        p.setPen(pal.color(QPalette::Mid));
-        for (qint64 i = (i0 - 1) * 5; double(i) * step / 5 * m_rfHz <= double(span()); ++i) {
-            const double t = double(i) * step / 5;
-            if (t < 0)
+        const int decimals = decimalsFor(step.secs);
+        QColor minorColor = pal.color(QPalette::WindowText);
+        minorColor.setAlpha(90);
+        p.setPen(minorColor);
+        const double minorStep = step.secs / step.minor;
+        for (qint64 i = 1; double(i) * minorStep < spanSecs; ++i) {
+            if (i % step.minor == 0)
                 continue;
-            const double x = xForSample(quint64(std::llround(t * m_rfHz)));
+            const double x = std::round(double(i) * minorStep / spanSecs * w) + 0.5;
             p.drawLine(QPointF(x, kRulerH - 3), QPointF(x, kRulerH));
         }
+        p.setPen(pal.color(QPalette::WindowText));
+        for (qint64 i = 0; double(i) * step.secs <= spanSecs; ++i) {
+            const double t = double(i) * step.secs;
+            const double x = std::round(t / spanSecs * w) + 0.5;
+            p.drawLine(QPointF(x, kRulerH - 7), QPointF(x, kRulerH));
+            const QString label = rulerLabel(t, decimals, hours);
+            if (x + 3 + fm.horizontalAdvance(label) <= w - 2)
+                p.drawText(QPointF(x + 3, kRulerH - 8), label);
+        }
+        QColor line = pal.color(QPalette::WindowText);
+        line.setAlpha(60);
+        p.fillRect(QRectF(0, kRulerH - 1, w, 1), line);
     }
 
     // Coverage strip
-    paintCoverage(p, QRectF(0, stripY, w, kStripH), FieldIndex::Coverage::Unknown);
+    paintCoverage(p, QRectF(0, stripY, w, kStripH), FieldIndex::Coverage::Unknown, pal);
     if (m_index) {
         const auto spans = m_index->coverage(0, span());
         for (const auto &s : spans) {
             const double x0 = xForSample(s.begin), x1 = std::max(xForSample(s.end), x0 + 1);
-            paintCoverage(p, QRectF(x0, stripY, x1 - x0, kStripH), s.kind);
+            paintCoverage(p, QRectF(x0, stripY, x1 - x0, kStripH), s.kind, pal);
         }
         // Quality graph (bPSNR)
         if (m_showQuality && graphH > 10) {
@@ -436,7 +486,7 @@ void Timeline::paintBackground(QPainter &p)
                 }
                 p.setPen(QPen(QColor(80, 140, 230), 1));
                 p.drawPath(path);
-                p.setPen(pal.color(QPalette::Mid));
+                p.setPen(pal.color(QPalette::PlaceholderText));
                 p.drawText(QPointF(4, graphY + 11), tr("bPSNR %1–%2 dB").arg(lo, 0, 'f', 0).arg(hi, 0, 'f', 0));
             }
         }
@@ -449,6 +499,8 @@ void Timeline::paintOverlay(QPainter &p)
     const QPalette pal = palette();
     const int w = width(), h = height();
     const int stripY = kRulerH;
+    if (m_length == 0)
+        return;
 
     // In/out region
     if (m_hasIn || m_hasOut) {
@@ -481,7 +533,9 @@ void Timeline::paintOverlay(QPainter &p)
     // Current frame span + playhead
     if (m_frameEnd > m_frameBegin) {
         const double x0 = xForSample(m_frameBegin), x1 = std::max(x0 + 2, xForSample(m_frameEnd));
-        p.fillRect(QRectF(x0, stripY - 3, x1 - x0, 3), QColor(255, 255, 255, 200));
+        QColor band = pal.color(QPalette::Text);
+        band.setAlpha(170);
+        p.fillRect(QRectF(x0, stripY - 3, x1 - x0, 3), band);
     }
     const double px = xForSample(m_playhead);
     p.setPen(QPen(QColor(240, 70, 70), 2));
