@@ -13,7 +13,9 @@
 #   3. bundle ffmpeg as Contents/MacOS/ffmpeg: the app looks for it, in this order, at
 #      "<app dir>/ffmpeg" (= Contents/MacOS/ffmpeg), "<app dir>/../Resources/bin/ffmpeg", then on PATH
 #   4. macdeployqt (Qt frameworks and plugins, FFTW/libsndfile/libsamplerate dylibs), then
-#      check that nothing still points into Homebrew
+#      check that nothing still points into Homebrew; ONNX Runtime (NN Transform 3D chroma
+#      decoder) is already in Contents/Frameworks when the build has it (cmake/OnnxRuntime.cmake),
+#      its licence and notices go to Contents/Resources/licenses/onnxruntime
 #   5. ad-hoc codesign, inside out (every Mach-O file, the frameworks, then the bundle)
 #   6. pkgbuild + productbuild with packaging/macos/distribution.xml (welcome, licence and
 #      conclusion pages)
@@ -142,6 +144,20 @@ while IFS= read -r f; do
     fi
 done < <(find "${APP}" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -exec sh -c 'file -b "$1" | grep -q Mach-O && echo "$1"' _ {} \;)
 [[ "${bad}" -eq 0 ]] || die "the bundle still depends on Homebrew libraries (see above)"
+# ONNX Runtime: linked as @rpath/libonnxruntime.<version>.dylib, found in Contents/Frameworks
+ort="$(otool -L "${APP}/Contents/MacOS/tape-decode-gui" | awk '{print $1}' | grep -E 'libonnxruntime[^/]*\.dylib$' || true)"
+if [[ -n "${ort}" ]]; then
+    [[ -f "${APP}/Contents/Frameworks/${ort##*/}" ]] || die "${ort##*/} is missing from Contents/Frameworks"
+    otool -l "${APP}/Contents/MacOS/tape-decode-gui" | grep -q '@executable_path/../Frameworks' ||
+        [[ "${ort}" == @executable_path/../Frameworks/* ]] || die "the program does not look in Contents/Frameworks for ${ort##*/}"
+    ort_doc="${BUILD_DIR}/third-party/onnxruntime"
+    [[ -f "${ort_doc}/LICENSE" ]] || die "${ort_doc}/LICENSE is missing (reconfigure the build)"
+    mkdir -p "${APP}/Contents/Resources/licenses/onnxruntime"
+    cp "${ort_doc}/LICENSE" "${ort_doc}/ThirdPartyNotices.txt" "${APP}/Contents/Resources/licenses/onnxruntime/"
+    echo "ONNX Runtime: ${ort##*/}"
+else
+    echo "(built without ONNX Runtime: no NN Transform 3D chroma decoder)"
+fi
 
 # --- 5. Ad-hoc signing, inside out ---------------------------------------------------------
 step "codesign (ad hoc)"

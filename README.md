@@ -138,7 +138,8 @@ Version 0.1 is a development build. Known limitations:
 
 - The preview can be slower than real time (roughly 0.4x on a 4-core machine for PAL VHS); see the playback
   modes in the user guide.
-- The neural-network chroma decoders of tbc-tools are not available (no ONNX runtime).
+- The NTSC NN Transform 3D chroma decoder runs on the CPU only (the bundled ONNX Runtime has no GPU
+  provider) and is much slower than the comb filters.
 - NTSC chroma decoding is not covered by the golden tests, because no NTSC sample capture is available.
 - The Windows and macOS builds are produced by CI and have not been tested locally.
 - VBI, VITC and closed-caption export are not implemented.
@@ -146,7 +147,8 @@ Version 0.1 is a development build. Known limitations:
 ## License
 
 GPL-3.0-or-later, see [LICENSE](LICENSE). It builds on tape-decode-rs (GPL-3) and tbc-tools (GPL-3; its
-vendored AutoAudioAlign is BSD-3).
+vendored AutoAudioAlign is BSD-3). The installers bundle Microsoft's ONNX Runtime (MIT; its licence and third-party
+notices are installed with it) for tbc-tools' NN Transform 3D chroma decoder.
 
 ## Documentation
 

@@ -8,7 +8,8 @@ static QString to2d(const QString &decoder)
 {
     if (decoder == QLatin1String("transform3d"))
         return QStringLiteral("transform2d");
-    if (decoder == QLatin1String("ntsc3d") || decoder == QLatin1String("ntsc3dnoadapt"))
+    if (decoder == QLatin1String("ntsc3d") || decoder == QLatin1String("ntsc3dnoadapt")
+        || decoder == QLatin1String("nntsc3d") || decoder == QLatin1String("nntransform3d"))
         return QStringLiteral("ntsc2d");
     return decoder;
 }

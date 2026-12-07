@@ -27,12 +27,13 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <mutex>
 
 namespace {
 
 enum class Plane { Luma, Chroma };
 
-enum class Family { Pal, Ntsc, Mono, Secam, SecamPredemod, NnUnavailable, Unknown };
+enum class Family { Pal, Ntsc, NnTransform, Mono, Secam, SecamPredemod, CudaOnly, Unknown };
 
 Family decoderFamily(const QString &name)
 {
@@ -47,8 +48,12 @@ Family decoderFamily(const QString &name)
         return Family::Secam;
     if (name == QLatin1String("secam-predemod"))
         return Family::SecamPredemod;
-    if (name == QLatin1String("nntransform3d") || name == QLatin1String("nntsc3d") || name == QLatin1String("nnTransform3D"))
-        return Family::NnUnavailable;
+    // tbc-chroma-decoder: nntsc3d and nntransform3d are the same decoder (ONNX
+    // Runtime); nnTransform3D is its CUDA kernel path, which we do not build.
+    if (name == QLatin1String("nntsc3d") || name == QLatin1String("nntransform3d"))
+        return Family::NnTransform;
+    if (name == QLatin1String("nnTransform3D"))
+        return Family::CudaOnly;
     return Family::Unknown;
 }
 
@@ -80,6 +85,19 @@ void applyFullFrameDecodeBounds(TbcMetaData::VideoParameters &videoParameters)
     videoParameters.lastActiveFrameLine = frameHeight;
 }
 
+// The ONNX Runtime we bundle is the CPU build. Upstream's default provider
+// choice ("auto") first probes for the CUDA driver and provider library, which
+// cannot succeed here; ask for the CPU provider unless the user chose one
+// (LDDECODE_NNTRANSFORM3D_PROVIDER, read once when the first NN decode starts).
+void useNnCpuProviderByDefault()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        if (!qEnvironmentVariableIsSet("LDDECODE_NNTRANSFORM3D_PROVIDER"))
+            qputenv("LDDECODE_NNTRANSFORM3D_PROVIDER", "cpu");
+    });
+}
+
 void setErr(QString *error, const QString &msg)
 {
     if (error)
@@ -95,6 +113,7 @@ struct ChromaStage::Pass
     QString name;
     Plane plane = Plane::Luma;
     bool guide = false; // SECAM: luma plane as SourceField::guide
+    bool nnTransform = false; // Comb with nnTransform3D (plans FFTs while decoding)
     int lookBehind = 0;
     int lookAhead = 0;
 
@@ -328,7 +347,8 @@ bool ChromaStage::configurePass(Pass &pass, const QString &decoder, bool chromaP
         pass.lookAhead = cfg.getLookAhead();
         return true;
     }
-    case Family::Ntsc: {
+    case Family::Ntsc:
+    case Family::NnTransform: {
         if (system != NTSC)
             return setErr(error, QStringLiteral("This decoder is for NTSC video sources only")), false;
         Comb::Configuration cfg;
@@ -345,6 +365,12 @@ bool ChromaStage::configurePass(Pass &pass, const QString &decoder, bool chromaP
             cfg.dimensions = 2;
         } else if (decoder == QLatin1String("ntsc3d")) {
             cfg.dimensions = 3;
+        } else if (decoderFamily(decoder) == Family::NnTransform) {
+            // main.cpp "nntransform3d" / "nntsc3d"
+            cfg.dimensions = 3;
+            cfg.nnTransform3D = true;
+            pass.nnTransform = true;
+            useNnCpuProviderByDefault();
         } else { // ntsc3dnoadapt
             cfg.dimensions = 3;
             cfg.adaptive = false;
@@ -415,7 +441,7 @@ bool ChromaStage::configurePass(Pass &pass, const QString &decoder, bool chromaP
             return setErr(error, QStringLiteral("secam-predemod decoder rejected the video parameters")), false;
         return true;
     }
-    case Family::NnUnavailable:
+    case Family::CudaOnly:
     case Family::Unknown:
     default: {
         QString reason;
@@ -518,6 +544,15 @@ bool ChromaStage::decodeFrames(const QVector<FieldPtr> &fields, int startIndex, 
                                      .arg(pass->lookAhead)),
                    false;
         buildSourceFields(*pass, fields, first, last, sourceFields);
+        // Comb's nnTransform3D creates its FFTW plans (thread_local) in the first
+        // decode on each thread, outside any lock: serialise that one with the
+        // other FFTW planner users.
+        static thread_local bool nnPlannedOnThisThread = false;
+        std::unique_lock<QMutex> planLock(fftwPlannerMutex(), std::defer_lock);
+        if (pass->nnTransform && !nnPlannedOnThisThread && endIndex > startIndex) {
+            planLock.lock();
+            nnPlannedOnThisThread = true;
+        }
         pass->decode(sourceFields, startIndex - first, endIndex - first,
                      pass == m_lumaPass.get() ? lumaFrames : chromaFrames);
     }
@@ -726,9 +761,18 @@ QByteArray ChromaStage::y4mStreamHeader(PlanarFormat format) const
 bool ChromaStage::isDecoderAvailable(const QString &name, QString *reason)
 {
     switch (decoderFamily(name)) {
-    case Family::NnUnavailable:
+    case Family::NnTransform:
+#if LDCHROMA_HAS_ONNX
+        return true;
+#else
         if (reason)
             *reason = QStringLiteral("%1 needs ONNX Runtime, which this build does not include").arg(name);
+        return false;
+#endif
+    case Family::CudaOnly:
+        if (reason)
+            *reason = QStringLiteral("%1 is tbc-chroma-decoder's CUDA path, which this build does not include; "
+                                     "use nntsc3d (NN Transform 3D on the CPU)").arg(name);
         return false;
     case Family::Unknown:
         if (reason)
@@ -767,7 +811,7 @@ QVector<ChromaStage::DecoderInfo> ChromaStage::decodersForSystem(const QString &
              << info("ntsc2d", "NTSC 2D comb")
              << info("ntsc3d", "NTSC 3D adaptive comb", 1, 1)
              << info("ntsc3dnoadapt", "NTSC 3D comb (non-adaptive)", 1, 1)
-             << info("nntsc3d", "NN Transform 3D (ONNX)", 1, 2);
+             << info("nntsc3d", "NTSC NN Transform 3D (ONNX)", 1, 2);
         break;
     case SECAM:
     case MESECAM:

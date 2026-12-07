@@ -13,6 +13,9 @@
   plus make, diffutils (ffmpeg's build) and NSIS (the x86_64 package on both: NSIS makes x86
   installers anyway). Packages already installed are left alone.
 
+  ONNX Runtime (the NN Transform 3D chroma decoder) is Microsoft's prebuilt release pinned in
+  cmake\OnnxRuntime.cmake, fetched into build\onnxruntime.
+
   Rust (stable) comes from rustup (installed when missing) with the GNU-ABI toolchain that
   matches the MSYS2 environment, so Cargo links like the C++ code does:
     x64     stable-x86_64-pc-windows-gnu
@@ -69,4 +72,17 @@ Write-Host "rustup toolchain install $toolchain"
 & rustup toolchain install $toolchain --profile minimal
 if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install $toolchain failed with exit code $LASTEXITCODE" }
 & rustup run $toolchain cargo --version
+
+# --- ONNX Runtime --------------------------------------------------------------------
+# Microsoft's prebuilt release for the NN Transform 3D chroma decoder, pinned in
+# cmake\OnnxRuntime.cmake and fetched into build\onnxruntime (the CMake configure step does
+# the same when it is missing).
+$envName = if ($Arch -eq 'arm64') { 'clangarm64' } else { 'ucrt64' }
+$cmakeExe = Join-Path $Msys2 "$envName\bin\cmake.exe"
+$ortPlatform = if ($Arch -eq 'arm64') { 'win-arm64' } else { 'win-x64' }
+$ortScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'cmake\OnnxRuntime.cmake'
+if (Test-Path $cmakeExe) {
+    & $cmakeExe "-DTDGUI_ONNXRUNTIME_PLATFORM=$ortPlatform" -P $ortScript
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'could not fetch ONNX Runtime (the configure step retries)' }
+}
 Write-Host 'Done.'

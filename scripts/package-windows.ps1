@@ -11,6 +11,8 @@
      or the build\ffmpeg-windows-<arch> output of an earlier run, or ffmpeg.exe on PATH.
   3. Stages build\windows-<arch>\stage:
        tape-decode-gui.exe, ffmpeg.exe (next to it: the app looks for "<app dir>\ffmpeg.exe"),
+       onnxruntime.dll (NN Transform 3D chroma decoder; when the build has it, the build put it
+       next to the .exe) with its licence and notices in licenses\onnxruntime,
        windeployqt's Qt DLLs and plugins, and every MSYS2 runtime DLL they import (a dependency
        walk with objdump over all .exe and .dll files, repeated until nothing new turns up).
   4. Runs makensis on packaging\windows\TapeDecodeGui.nsi (Start menu entry, optional desktop
@@ -146,6 +148,46 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $appExe.FullName $stage
 Copy-Item $ffmpegExe (Join-Path $stage 'ffmpeg.exe')
+
+# ONNX Runtime (Microsoft's prebuilt DLL, cmake/OnnxRuntime.cmake): next to the .exe, where it is
+# found before the older onnxruntime.dll that Windows 11 has in System32.
+$ortDll = Join-Path $appExe.DirectoryName 'onnxruntime.dll'
+if (Test-Path $ortDll) {
+    Copy-Item $ortDll $stage
+    $ortDoc = Join-Path $BuildDir 'third-party\onnxruntime'
+    if (-not (Test-Path (Join-Path $ortDoc 'LICENSE'))) { throw "$ortDoc\LICENSE is missing (reconfigure the build)" }
+    $ortLic = Join-Path $stage 'licenses\onnxruntime'
+    New-Item -ItemType Directory -Force $ortLic | Out-Null
+    Copy-Item (Join-Path $ortDoc 'LICENSE') (Join-Path $ortLic 'LICENSE.txt')
+    Copy-Item (Join-Path $ortDoc 'ThirdPartyNotices.txt') $ortLic
+    Write-Host "ONNX Runtime: $ortDll"
+    # It is built with MSVC and imports the Visual C++ runtime, which a clean Windows may lack:
+    # deploy it app-locally (redistributable files of Visual Studio's VC\Redist\MSVC\<ver>\<arch>\
+    # Microsoft.VC14x.CRT folder; fall back to this machine's System32 copies).
+    $crtNames = @('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll')
+    if ($Arch -eq 'x64') { $crtNames += 'vcruntime140_1.dll' }
+    $crtDirs = @()
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path $vswhere) {
+        foreach ($vs in @(& $vswhere -all -products * -property installationPath)) {
+            $redist = Join-Path $vs 'VC\Redist\MSVC'
+            if (Test-Path $redist) {
+                $crtDirs += Get-ChildItem $redist -Directory | Sort-Object Name -Descending |
+                    ForEach-Object { Get-ChildItem (Join-Path $_.FullName $Arch) -Directory -Filter 'Microsoft.VC14*.CRT' -ErrorAction SilentlyContinue } |
+                    ForEach-Object { $_.FullName }
+            }
+        }
+    }
+    $crtDirs += (Join-Path $env:SystemRoot 'System32')
+    foreach ($dll in $crtNames) {
+        $from = $crtDirs | ForEach-Object { Join-Path $_ $dll } | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $from) { throw "$dll (Visual C++ runtime, needed by onnxruntime.dll) not found; install the Visual Studio C++ build tools or the VC++ redistributable" }
+        Copy-Item $from $stage
+        Write-Host "  $dll <- $from"
+    }
+} else {
+    Write-Host '(built without ONNX Runtime: no NN Transform 3D chroma decoder)'
+}
 
 $deployqt = @('windeployqt6.exe', 'windeployqt-qt6.exe', 'windeployqt.exe') |
     ForEach-Object { Join-Path $envBin $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1

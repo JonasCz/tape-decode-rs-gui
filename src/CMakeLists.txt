@@ -67,4 +67,7 @@ set_target_properties(tape-decode-gui PROPERTIES
     MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.jonascz.tapedecodegui"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
+# ONNX Runtime (NN Transform 3D chroma decoder) next to the program / in the bundle,
+# found through a relative run path (cmake/OnnxRuntime.cmake); the package scripts copy it.
+tdgui_onnxruntime_deploy(tape-decode-gui)
 install(TARGETS tape-decode-gui BUNDLE DESTINATION . RUNTIME DESTINATION bin)
