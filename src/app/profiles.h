@@ -1,7 +1,7 @@
 // Tape profiles as the user picks them: the built-in tape-decode profiles plus
 // user profiles (a base profile and changed settings, saved from the current
 // options; the same .tdpreset files as Settings ▸ Save preset). Also the
-// shared type-to-filter profile combo box of the main window and Open dialog.
+// type-to-filter profile combo box of the Source panel.
 #pragma once
 
 #include <QJsonObject>

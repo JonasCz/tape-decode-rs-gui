@@ -49,49 +49,12 @@ void Timeline::setLength(quint64 samples, double rfHz)
     m_hasIn = m_hasOut = false;
     m_markers.clear();
     m_playhead = 0;
-    zoomToFit();
-}
-
-void Timeline::zoomToFit()
-{
-    m_viewBegin = 0;
-    m_viewEnd = std::max<quint64>(m_length, 1);
-    update();
-}
-
-void Timeline::clampView()
-{
-    const quint64 len = std::max<quint64>(m_length, 1);
-    quint64 span = m_viewEnd > m_viewBegin ? m_viewEnd - m_viewBegin : 1;
-    const quint64 minSpan = quint64(std::max(1000.0, m_rfHz * 0.02)); // 20 ms
-    span = std::clamp(span, std::min(minSpan, len), len);
-    if (m_viewBegin + span > len)
-        m_viewBegin = len - span;
-    m_viewEnd = m_viewBegin + span;
-}
-
-void Timeline::zoomBy(double factor, quint64 around)
-{
-    const double span = double(m_viewEnd - m_viewBegin);
-    const double rel = span > 0 ? (double(around) - double(m_viewBegin)) / span : 0.5;
-    const double newSpan = std::max(1.0, span * factor);
-    const double b = double(around) - rel * newSpan;
-    m_viewBegin = quint64(std::max(0.0, b));
-    m_viewEnd = m_viewBegin + quint64(newSpan);
-    clampView();
     update();
 }
 
 void Timeline::setPlayhead(quint64 sample)
 {
     m_playhead = sample;
-    // Keep the playhead in view when zoomed in.
-    if (m_viewEnd > m_viewBegin && (sample < m_viewBegin || sample > m_viewEnd)) {
-        const quint64 span = m_viewEnd - m_viewBegin;
-        m_viewBegin = sample > span / 4 ? sample - span / 4 : 0;
-        m_viewEnd = m_viewBegin + span;
-        clampView();
-    }
     update();
 }
 
@@ -143,18 +106,6 @@ void Timeline::clearOut()
     emit inOutChanged();
 }
 
-void Timeline::zoomToInOut()
-{
-    if (!m_hasIn && !m_hasOut)
-        return zoomToFit();
-    const quint64 b = m_hasIn ? m_in : 0, e = m_hasOut ? m_out : m_length;
-    const quint64 margin = (e - b) / 20;
-    m_viewBegin = b > margin ? b - margin : 0;
-    m_viewEnd = e + margin;
-    clampView();
-    update();
-}
-
 void Timeline::setMarkers(const QVector<quint64> &markers)
 {
     m_markers = markers;
@@ -173,7 +124,7 @@ void Timeline::addMarker(quint64 sample)
 bool Timeline::removeMarkerNear(quint64 sample)
 {
     int best = -1;
-    quint64 bestDist = std::max<quint64>(1, (m_viewEnd - m_viewBegin) / 100);
+    quint64 bestDist = std::max<quint64>(1, span() / 100);
     for (int i = 0; i < m_markers.size(); ++i) {
         const quint64 d = m_markers[i] > sample ? m_markers[i] - sample : sample - m_markers[i];
         if (d <= bestDist) {
@@ -248,7 +199,7 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
     menu.addSeparator();
     like(menu.addAction(tr("Add marker here"), this, [this, at] { emit addMarkerRequested(at); }), m_commands.addMarker);
     // A marker within a few pixels of the click.
-    const quint64 near = quint64(std::max(1.0, 6.0 * double(m_viewEnd - m_viewBegin) / std::max(1, width())));
+    const quint64 near = quint64(std::max(1.0, 6.0 * double(span()) / std::max(1, width())));
     int hit = -1;
     for (int i = 0; i < m_markers.size(); ++i)
         if ((m_markers[i] > at ? m_markers[i] - at : at - m_markers[i]) <= near)
@@ -270,9 +221,6 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
     });
     removeAll->setEnabled(!m_markers.isEmpty());
     menu.addSeparator();
-    like(menu.addAction(tr("Zoom to fit"), this, &Timeline::zoomToFit), m_commands.zoomToFit);
-    QAction *zoomIo = like(menu.addAction(tr("Zoom to in/out"), this, &Timeline::zoomToInOut), m_commands.zoomToInOut);
-    zoomIo->setEnabled(m_hasIn || m_hasOut);
     if (!m_extraActions.isEmpty()) {
         menu.addSeparator();
         for (QAction *a : std::as_const(m_extraActions)) {
@@ -365,16 +313,12 @@ QString Timeline::formatTime(quint64 sample, double rfHz, bool withMs)
 
 double Timeline::xForSample(quint64 s) const
 {
-    const double span = double(m_viewEnd - m_viewBegin);
-    if (span <= 0)
-        return 0;
-    return (double(s) - double(m_viewBegin)) / span * width();
+    return double(s) / double(span()) * width();
 }
 
 quint64 Timeline::sampleForX(double x) const
 {
-    const double span = double(m_viewEnd - m_viewBegin);
-    const double s = double(m_viewBegin) + std::clamp(x, 0.0, double(width())) / std::max(1, width()) * span;
+    const double s = std::clamp(x, 0.0, double(width())) / std::max(1, width()) * double(span());
     return quint64(std::clamp(s, 0.0, double(m_length > 0 ? m_length - 1 : 0)));
 }
 
@@ -382,13 +326,13 @@ void Timeline::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     // Ruler, coverage strip and quality graph (a walk over the field index)
-    // come from a cached pixmap: rebuilt when the view, size or look change,
+    // come from a cached pixmap: rebuilt when the length, size or look change,
     // and at most every 250 ms for index growth. Playhead moves, window
     // activation and hover only repaint the overlays.
     const qreal dpr = devicePixelRatioF();
     const QSize devSize = size() * dpr;
     const bool keyChanged = m_bg.size() != devSize || !qFuzzyCompare(m_bg.devicePixelRatio(), dpr)
-        || m_bgViewBegin != m_viewBegin || m_bgViewEnd != m_viewEnd || m_bgLength != m_length || m_bgRfHz != m_rfHz
+        || m_bgLength != m_length || m_bgRfHz != m_rfHz
         || m_bgQuality != m_showQuality || m_bgPalette != palette().cacheKey() || m_bgFont != font().key();
     if (keyChanged || (m_bgIndexDirty && (!m_bgClock.isValid() || m_bgClock.elapsed() >= 250))) {
         m_bg = QPixmap(devSize);
@@ -397,8 +341,6 @@ void Timeline::paintEvent(QPaintEvent *)
             QPainter bp(&m_bg);
             paintBackground(bp);
         }
-        m_bgViewBegin = m_viewBegin;
-        m_bgViewEnd = m_viewEnd;
         m_bgLength = m_length;
         m_bgRfHz = m_rfHz;
         m_bgQuality = m_showQuality;
@@ -430,7 +372,7 @@ void Timeline::paintBackground(QPainter &p)
     // Ruler
     p.fillRect(0, 0, w, kRulerH, pal.color(QPalette::Window));
     if (m_length > 0) {
-        const double spanSecs = double(m_viewEnd - m_viewBegin) / m_rfHz;
+        const double spanSecs = double(span()) / m_rfHz;
         static const double steps[] = {0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60,
                                        120, 300, 600, 900, 1800, 3600};
         double step = steps[0];
@@ -439,13 +381,13 @@ void Timeline::paintBackground(QPainter &p)
             if (spanSecs / st <= std::max(2, w / 90))
                 break;
         }
-        const qint64 i0 = qint64(std::ceil(double(m_viewBegin) / m_rfHz / step));
+        const qint64 i0 = 0;
         const double t0 = double(i0) * step;
         p.setPen(pal.color(QPalette::WindowText));
         QFont f = font();
         f.setPointSizeF(f.pointSizeF() * 0.85);
         p.setFont(f);
-        for (qint64 i = i0; double(i) * step * m_rfHz <= double(m_viewEnd); ++i) {
+        for (qint64 i = i0; double(i) * step * m_rfHz <= double(span()); ++i) {
             const double t = double(i) * step;
             const double x = xForSample(quint64(std::llround(t * m_rfHz)));
             p.drawLine(QPointF(x, kRulerH - 6), QPointF(x, kRulerH));
@@ -453,7 +395,7 @@ void Timeline::paintBackground(QPainter &p)
         }
         // minor ticks
         p.setPen(pal.color(QPalette::Mid));
-        for (qint64 i = (i0 - 1) * 5; double(i) * step / 5 * m_rfHz <= double(m_viewEnd); ++i) {
+        for (qint64 i = (i0 - 1) * 5; double(i) * step / 5 * m_rfHz <= double(span()); ++i) {
             const double t = double(i) * step / 5;
             if (t < 0)
                 continue;
@@ -465,14 +407,14 @@ void Timeline::paintBackground(QPainter &p)
     // Coverage strip
     paintCoverage(p, QRectF(0, stripY, w, kStripH), FieldIndex::Coverage::Unknown);
     if (m_index) {
-        const auto spans = m_index->coverage(m_viewBegin, m_viewEnd);
+        const auto spans = m_index->coverage(0, span());
         for (const auto &s : spans) {
             const double x0 = xForSample(s.begin), x1 = std::max(xForSample(s.end), x0 + 1);
             paintCoverage(p, QRectF(x0, stripY, x1 - x0, kStripH), s.kind);
         }
         // Quality graph (bPSNR)
         if (m_showQuality && graphH > 10) {
-            const auto q = m_index->quality(m_viewBegin, m_viewEnd, std::max(1, w / 2));
+            const auto q = m_index->quality(0, span(), std::max(1, w / 2));
             if (q.size() > 1) {
                 float lo = 1e9f, hi = -1e9f;
                 for (const auto &v : q) {
@@ -483,7 +425,7 @@ void Timeline::paintBackground(QPainter &p)
                 hi = std::max(hi, 50.f);
                 QPainterPath path;
                 const double gap = 4 * std::max(1.0, m_index->rfSamplesPerField())
-                    + double(m_viewEnd - m_viewBegin) / std::max(1, w / 2);
+                    + double(span()) / std::max(1, w / 2);
                 for (int i = 0; i < q.size(); ++i) {
                     const QPointF pt(xForSample(q[i].first),
                                      graphY + graphH - (q[i].second - lo) / (hi - lo) * graphH);
@@ -557,12 +499,6 @@ void Timeline::mousePressEvent(QMouseEvent *event)
     if (m_length == 0)
         return;
     const double x = event->position().x();
-    if (event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && event->modifiers() & Qt::ShiftModifier)) {
-        m_drag = Drag::Pan;
-        m_panStartX = int(x);
-        m_panStartBegin = m_viewBegin;
-        return;
-    }
     if (event->button() != Qt::LeftButton)
         return;
     if (m_hasIn && std::abs(x - xForSample(m_in)) <= kHandleW && event->position().y() < kRulerH + 4)
@@ -600,15 +536,6 @@ void Timeline::mouseMoveEvent(QMouseEvent *event)
         update();
         emit inOutDragged();
         break;
-    case Drag::Pan: {
-        const double span = double(m_viewEnd - m_viewBegin);
-        const double delta = (m_panStartX - x) / std::max(1, width()) * span;
-        m_viewBegin = quint64(std::max(0.0, double(m_panStartBegin) + delta));
-        m_viewEnd = m_viewBegin + quint64(span);
-        clampView();
-        update();
-        break;
-    }
     case Drag::None:
         setToolTip(m_length ? hoverText(x, event->position().y()) : QString());
         break;
@@ -671,20 +598,4 @@ void Timeline::mouseReleaseEvent(QMouseEvent *)
     if (m_drag == Drag::Playhead)
         emit seekRequested(m_playhead);
     m_drag = Drag::None;
-}
-
-void Timeline::wheelEvent(QWheelEvent *event)
-{
-    const double steps = event->angleDelta().y() / 120.0;
-    if (event->modifiers() & Qt::ShiftModifier) {
-        const double span = double(m_viewEnd - m_viewBegin);
-        const double b = double(m_viewBegin) - steps * span * 0.1;
-        m_viewBegin = quint64(std::max(0.0, b));
-        m_viewEnd = m_viewBegin + quint64(span);
-        clampView();
-        update();
-    } else {
-        zoomBy(std::pow(0.8, steps), sampleForX(event->position().x()));
-    }
-    event->accept();
 }

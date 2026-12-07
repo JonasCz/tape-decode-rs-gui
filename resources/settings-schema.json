@@ -40,6 +40,18 @@
   "help": "Decoder sessions working on the preview in parallel: one decodes from the playhead, the others decode staggered segments ahead of it, and idle ones render (chroma decode, dropout correction) frames ahead. 0 = number of CPU cores minus one. The export has its own setting (Export decode threads)."
  },
  {
+  "key": "playback_buffer_seconds",
+  "label": "Playback buffer",
+  "group": "preview",
+  "type": "int",
+  "default": 15,
+  "min": 0,
+  "max": 120,
+  "unit": "s",
+  "consumer": "preview",
+  "help": "Ensure this many seconds of video are available for playback. Play first decodes ahead until this many seconds can play without running dry (fewer frames when decoding is nearly fast enough: it keeps decoding while playing), then plays in real time with audio. If decoding cannot keep up after that, playback continues in slow motion: every frame is shown as it arrives and the audio is muted until it catches up. 0 = start at once (slow motion whenever decoding is slower than real time). The frames held take memory (several MB each), more the slower decoding is."
+ },
+ {
   "key": "preview_converge_fields",
   "label": "Converge fields",
   "group": "preview",
@@ -57,7 +69,7 @@
   "type": "enum",
   "default": "auto",
   "consumer": "chroma",
-  "help": "Chroma decoder; auto = tbc-video-export's default for the system (PAL Y/C: pal2d, NTSC Y/C: ntsc2d, SECAM: secam). (tbc-chroma-decoder --decoder)",
+  "help": "Chroma decoder; auto = tbc-video-export's default for the system (PAL Y/C: pal2d, NTSC Y/C: ntsc2d, SECAM: secam). NTSC NN Transform 3D (nntsc3d) runs tbc-tools' neural-network 3D chroma filter with the bundled ONNX Runtime on the CPU; it is much slower than the comb filters. (tbc-chroma-decoder --decoder)",
   "choices": [
    "auto",
    "pal2d",
@@ -67,6 +79,7 @@
    "ntsc2d",
    "ntsc3d",
    "ntsc3dnoadapt",
+   "nntsc3d",
    "mono",
    "secam",
    "secam-predemod"
@@ -80,6 +93,7 @@
    "ntsc2d": "NTSC 2D comb",
    "ntsc3d": "NTSC 3D comb",
    "ntsc3dnoadapt": "NTSC 3D (non-adaptive)",
+   "nntsc3d": "NTSC NN Transform 3D (ONNX)",
    "mono": "Mono",
    "secam": "SECAM",
    "secam-predemod": "SECAM (pre-demodulated)"

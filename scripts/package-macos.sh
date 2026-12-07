@@ -8,12 +8,14 @@
 # <arch> is the Mac's own: arm64 (Apple Silicon) or x86_64 (Intel); macOS 15+. Steps:
 #
 #   1. scripts/build.sh (unless --skip-build) -> build/macos-<arch>/cmake/src/tape-decode-gui.app
-#   2. copy it as "Tape Decode GUI.app", patch Info.plist (display name, minimum OS, icon,
+#   2. copy it as "Tape Decode GUI.app", patch Info.plist (display name "Jonas's Tape-decode GUI", minimum OS, icon,
 #      copyright), add AppIcon.icns (from packaging/icons/tape-decode-gui.svg)
 #   3. bundle ffmpeg as Contents/MacOS/ffmpeg: the app looks for it, in this order, at
 #      "<app dir>/ffmpeg" (= Contents/MacOS/ffmpeg), "<app dir>/../Resources/bin/ffmpeg", then on PATH
 #   4. macdeployqt (Qt frameworks and plugins, FFTW/libsndfile/libsamplerate dylibs), then
-#      check that nothing still points into Homebrew
+#      check that nothing still points into Homebrew; ONNX Runtime (NN Transform 3D chroma
+#      decoder) is already in Contents/Frameworks when the build has it (cmake/OnnxRuntime.cmake),
+#      its licence and notices go to Contents/Resources/licenses/onnxruntime
 #   5. ad-hoc codesign, inside out (every Mach-O file, the frameworks, then the bundle)
 #   6. pkgbuild + productbuild with packaging/macos/distribution.xml (welcome, licence and
 #      conclusion pages)
@@ -74,7 +76,8 @@ STAGE="${OUT}/stage"
 RES="${ROOT}/packaging/macos"
 VERSION="$(read_version)"
 [[ "${VERSION}" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "VERSION '${VERSION}' is not a dotted number"
-APP_NAME="Tape Decode GUI"
+APP_NAME="Tape Decode GUI"           # the .app bundle name (kept: upgrades replace it)
+DISPLAY_NAME="Jonas's Tape-decode GUI" # what Finder, the Dock and the menu bar show
 APP="${STAGE}/app/${APP_NAME}.app"
 PKG="${OUT}/tape-decode-gui-${VERSION}-${PLATFORM}.pkg"
 
@@ -104,13 +107,14 @@ plist_set() {   # KEY TYPE VALUE: set, or add when missing
     /usr/libexec/PlistBuddy -c "Set :$1 $3" "${PLIST}" 2>/dev/null ||
         /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "${PLIST}"
 }
-plist_set CFBundleDisplayName string "${APP_NAME}"
+plist_set CFBundleDisplayName string "${DISPLAY_NAME}"
+plist_set CFBundleName string "${DISPLAY_NAME}"
 plist_set CFBundleShortVersionString string "${VERSION}"
 plist_set CFBundleVersion string "${VERSION}"
 plist_set LSMinimumSystemVersion string "15.0"
 plist_set LSApplicationCategoryType string "public.app-category.video"
 plist_set NSHighResolutionCapable bool true
-plist_set NSHumanReadableCopyright string "Copyright (C) Tape Decode GUI contributors. Free software under the GNU General Public License, version 3 or later."
+plist_set NSHumanReadableCopyright string "Copyright (C) Tape-decode GUI contributors. Free software under the GNU General Public License, version 3 or later."
 plutil -lint "${PLIST}" >/dev/null
 
 ICONSET="${OUT}/AppIcon.iconset"
@@ -142,6 +146,20 @@ while IFS= read -r f; do
     fi
 done < <(find "${APP}" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -exec sh -c 'file -b "$1" | grep -q Mach-O && echo "$1"' _ {} \;)
 [[ "${bad}" -eq 0 ]] || die "the bundle still depends on Homebrew libraries (see above)"
+# ONNX Runtime: linked as @rpath/libonnxruntime.<version>.dylib, found in Contents/Frameworks
+ort="$(otool -L "${APP}/Contents/MacOS/tape-decode-gui" | awk '{print $1}' | grep -E 'libonnxruntime[^/]*\.dylib$' || true)"
+if [[ -n "${ort}" ]]; then
+    [[ -f "${APP}/Contents/Frameworks/${ort##*/}" ]] || die "${ort##*/} is missing from Contents/Frameworks"
+    otool -l "${APP}/Contents/MacOS/tape-decode-gui" | grep -q '@executable_path/../Frameworks' ||
+        [[ "${ort}" == @executable_path/../Frameworks/* ]] || die "the program does not look in Contents/Frameworks for ${ort##*/}"
+    ort_doc="${BUILD_DIR}/third-party/onnxruntime"
+    [[ -f "${ort_doc}/LICENSE" ]] || die "${ort_doc}/LICENSE is missing (reconfigure the build)"
+    mkdir -p "${APP}/Contents/Resources/licenses/onnxruntime"
+    cp "${ort_doc}/LICENSE" "${ort_doc}/ThirdPartyNotices.txt" "${APP}/Contents/Resources/licenses/onnxruntime/"
+    echo "ONNX Runtime: ${ort##*/}"
+else
+    echo "(built without ONNX Runtime: no NN Transform 3D chroma decoder)"
+fi
 
 # --- 5. Ad-hoc signing, inside out ---------------------------------------------------------
 step "codesign (ad hoc)"

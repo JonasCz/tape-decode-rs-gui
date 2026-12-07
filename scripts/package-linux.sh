@@ -9,6 +9,9 @@
 #
 #   /usr/lib/tape-decode-gui/tape-decode-gui   the program
 #   /usr/lib/tape-decode-gui/ffmpeg            the bundled ffmpeg (found as "<app dir>/ffmpeg")
+#   /usr/lib/tape-decode-gui/libonnxruntime.so.1  ONNX Runtime (NN Transform 3D chroma decoder),
+#                                              when the build has it; the program's RUNPATH is
+#                                              $ORIGIN (cmake/OnnxRuntime.cmake)
 #   /usr/bin/tape-decode-gui                   relative symlink to the above (the app resolves
 #                                              its own real path, so it finds ffmpeg)
 #   /usr/share/applications/tape-decode-gui.desktop, /usr/share/mime/packages/...xml (.tdproj)
@@ -106,6 +109,20 @@ install -m 755 "${FFMPEG_BIN}" "${LIBDIR}/ffmpeg"
 strip --strip-unneeded "${LIBDIR}/${PKG}" "${LIBDIR}/ffmpeg"
 ln -s "../lib/${PKG}/${PKG}" "${STAGE}/usr/bin/${PKG}"
 
+# ONNX Runtime: the build put it next to the program under its SONAME (cmake/OnnxRuntime.cmake)
+ORT_SONAME="$(objdump -p "${APP_BIN}" | awk '$1 == "NEEDED" && $2 ~ /^libonnxruntime\.so/ {print $2}')"
+ORT_LIB=""
+if [[ -n "${ORT_SONAME}" ]]; then
+    [[ -f "${BUILD_DIR}/src/${ORT_SONAME}" ]] || die "${ORT_SONAME} is missing next to ${APP_BIN} (rebuild)"
+    objdump -p "${APP_BIN}" | grep -Eq 'R(UN)?PATH[[:space:]]+(.*:)?\$ORIGIN(:|$)' ||
+        die "${APP_BIN} needs ${ORT_SONAME} but its run path is not \$ORIGIN (cmake/OnnxRuntime.cmake)"
+    ORT_LIB="${LIBDIR}/${ORT_SONAME}"
+    install -m 644 "${BUILD_DIR}/src/${ORT_SONAME}" "${ORT_LIB}"
+    echo "ONNX Runtime: ${ORT_SONAME} ($(cat "${BUILD_DIR}/third-party/onnxruntime/VERSION_NUMBER" 2>/dev/null || echo '?'))"
+else
+    echo "(built without ONNX Runtime: no NN Transform 3D chroma decoder)"
+fi
+
 install -m 644 "${ROOT}/packaging/linux/tape-decode-gui.desktop" "${STAGE}/usr/share/applications/${PKG}.desktop"
 install -m 644 "${ROOT}/packaging/linux/tape-decode-gui-mime.xml" "${STAGE}/usr/share/mime/packages/${PKG}.xml"
 install -m 644 "${ROOT}/packaging/icons/tape-decode-gui.svg" "${STAGE}/usr/share/icons/hicolor/scalable/apps/${PKG}.svg"
@@ -127,11 +144,15 @@ done
 SHL="$(mktemp -d)"
 mkdir -p "${SHL}/debian"
 printf 'Source: %s\n\nPackage: %s\nArchitecture: any\n' "${PKG}" "${PKG}" > "${SHL}/debian/control"
-SHLIBS="$(cd "${SHL}" && dpkg-shlibdeps -O -e"${LIBDIR}/${PKG}" -e"${LIBDIR}/ffmpeg" | sed -n 's/^shlibs:Depends=//p')"
+SHL_BINS=(-e"${LIBDIR}/${PKG}" -e"${LIBDIR}/ffmpeg")
+# the bundled ONNX Runtime: its own dependencies count; the library itself is private (found
+# with -l, and no package provides dependency information for it)
+[[ -z "${ORT_LIB}" ]] || SHL_BINS+=(-l"${LIBDIR}" --ignore-missing-info -e"${ORT_LIB}")
+SHLIBS="$(cd "${SHL}" && dpkg-shlibdeps -O "${SHL_BINS[@]}" | sed -n 's/^shlibs:Depends=//p')"
 rm -rf "${SHL:?}"
 [[ -n "${SHLIBS}" ]] || die "dpkg-shlibdeps found no dependencies for ${PKG}"
 # glibc: the highest versioned symbol the binaries import (dpkg-shlibdeps usually agrees).
-GLIBC="$(objdump -T "${LIBDIR}/${PKG}" "${LIBDIR}/ffmpeg" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' \
+GLIBC="$(objdump -T "${LIBDIR}/${PKG}" "${LIBDIR}/ffmpeg" ${ORT_LIB:+"${ORT_LIB}"} | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' \
     | sort -uV | tail -n1 || true)"
 [[ -n "${GLIBC}" ]] || GLIBC="2.31"
 SHL_GLIBC="$(grep -o 'libc6 (>= [^)]*)' <<<"${SHLIBS}" | head -n1 | sed 's/libc6 (>= \(.*\))/\1/' || true)"
@@ -148,7 +169,7 @@ echo "Depends: ${DEPENDS}"
 FFMPEG_DESC="$(cat "${FFMPEG_PREFIX}/config.txt" 2>/dev/null || echo "taken from the build host's ffmpeg package")"
 cat > "${DOCDIR}/copyright" <<COPYRIGHT
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: Tape Decode GUI
+Upstream-Name: Jonas's Tape-decode GUI
 Source: ${HOMEPAGE}
 Comment: tape-decode-gui links the Rust tape-decode library (GPL-3.0-or-later) and parts of
  tbc-tools (GPL-3.0-or-later). The bundled ffmpeg (${FFMPEG_DESC}) is
@@ -168,6 +189,22 @@ License: GPL-3+
  On Debian systems, the full text of the GNU General Public License version 3
  can be found in /usr/share/common-licenses/GPL-3.
 COPYRIGHT
+if [[ -n "${ORT_LIB}" ]]; then
+    ORT_DOC="${BUILD_DIR}/third-party/onnxruntime"
+    [[ -f "${ORT_DOC}/LICENSE" ]] || die "${ORT_DOC}/LICENSE is missing (reconfigure the build)"
+    cat >> "${DOCDIR}/copyright" <<COPYRIGHT
+
+Files: usr/lib/${PKG}/${ORT_SONAME}
+Copyright: Microsoft Corporation
+Comment: ONNX Runtime $(cat "${ORT_DOC}/VERSION_NUMBER" 2>/dev/null), Microsoft's prebuilt release
+ (https://github.com/microsoft/onnxruntime). The notices of the third-party components
+ it contains are in /usr/share/doc/${PKG}/onnxruntime-ThirdPartyNotices.txt.gz.
+License: Expat
+$(sed 's/^[[:space:]]*$/./; s/^/ /' "${ORT_DOC}/LICENSE")
+COPYRIGHT
+    gzip -9n < "${ORT_DOC}/ThirdPartyNotices.txt" > "${DOCDIR}/onnxruntime-ThirdPartyNotices.txt.gz"
+    chmod 644 "${DOCDIR}/onnxruntime-ThirdPartyNotices.txt.gz"
+fi
 chmod 644 "${DOCDIR}/copyright"
 NOTES="$(sed -n 's/.*"notes"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${ROOT}/VERSION" | head -n1)"
 printf '%s (%s) unstable; urgency=medium\n\n  * %s\n\n -- Tape Decode GUI contributors <tape-decode-gui@users.noreply.github.com>  %s\n' \
@@ -188,7 +225,7 @@ Depends: ${DEPENDS}
 Recommends: qt6-wayland
 Homepage: ${HOMEPAGE}
 Description: GUI for decoding analog tape RF captures
- Tape Decode GUI opens RF captures of analog tapes (for example VHS, made with
+ Jonas's Tape-decode GUI opens RF captures of analog tapes (for example VHS, made with
  MISRC or similar capture hardware), decodes them with tape-decode, previews the
  result with a seekable video view, scopes and sidecar audio, and exports
  video and audio through the bundled ffmpeg.

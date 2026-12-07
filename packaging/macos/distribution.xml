@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>Tape Decode GUI @VERSION@</title>
+    <title>Jonas's Tape-decode GUI @VERSION@</title>
     <organization>io.github.jonascz</organization>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <options customize="never" require-scripts="false" hostArchitectures="@HOST_ARCH@"/>
@@ -16,8 +16,8 @@
         <line choice="app"/>
     </choices-outline>
 
-    <choice id="app" title="Tape Decode GUI"
-            description="The Tape Decode GUI app (with ffmpeg), installed to /Applications.">
+    <choice id="app" title="Jonas's Tape-decode GUI"
+            description="The Jonas's Tape-decode GUI app (with ffmpeg), installed to /Applications.">
         <pkg-ref id="io.github.jonascz.tapedecodegui.app"/>
     </choice>
 

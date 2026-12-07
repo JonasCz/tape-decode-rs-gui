@@ -121,6 +121,14 @@ void VideoView::setShowGuides(bool on)
     update();
 }
 
+void VideoView::setLineMarkerVisible(bool visible)
+{
+    if (visible == m_lineMarkerVisible)
+        return;
+    m_lineMarkerVisible = visible;
+    update();
+}
+
 void VideoView::setZoom(double zoom)
 {
     m_zoom = zoom;
@@ -330,7 +338,7 @@ void VideoView::paintEvent(QPaintEvent *)
             p.drawLine(QPointF(target.left() + m_params.colourBurstEnd * sx, target.top()),
                        QPointF(target.left() + m_params.colourBurstEnd * sx, target.bottom()));
         }
-        if (m_hoverLine >= 0 && m_picture == Picture::Frame) {
+        if (m_lineMarkerVisible && m_hoverLine >= 0 && m_picture == Picture::Frame) {
             const double y = m_hoverLine - src.top();
             if (y >= 0 && y < img.height()) {
                 p.setPen(QPen(QColor(255, 255, 0, 120), 1));

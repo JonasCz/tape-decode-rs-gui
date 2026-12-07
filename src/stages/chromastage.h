@@ -35,7 +35,9 @@ struct ChromaOptions
 {
     // --decoder. Empty = default for the system (defaultDecoder()).
     // pal2d, transform2d, transform3d, ntsc1d, ntsc2d, ntsc3d, ntsc3dnoadapt,
-    // mono, secam, secam-predemod. The NN decoders are not available (D6).
+    // mono, secam, secam-predemod, and nntsc3d (= nntransform3d: NTSC NN
+    // Transform 3D, only when built with ONNX Runtime, D6; the CUDA-only
+    // nnTransform3D is never available).
     QString decoder;
     // Decoder for the luma TBC when Y and C are separate
     // (tbc-video-export --chroma-decoder-luma; default mono).
@@ -195,7 +197,7 @@ public:
 
     // Decoders for a video system name (as in VideoParams::system), in the
     // order the settings panel should list them. Includes unavailable ones
-    // (NN decoders) with available = false.
+    // (the NN decoder without ONNX Runtime) with available = false.
     static QVector<DecoderInfo> decodersForSystem(const QString &system);
     // tbc-video-export's default: PAL/PAL-M pal2d (Y/C) or transform3d
     // (combined); NTSC ntsc2d (Y/C) or ntsc3d (combined); SECAM secam.

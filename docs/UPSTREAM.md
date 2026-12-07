@@ -143,7 +143,7 @@ See §6.4 (D3).
 
 ### D4 — tbc-tools built from our own CMake lists (tbc-tools, build)
 
-See §6.4 (D4) and `cmake/TbcTools.cmake`. D6 (comb.cpp without ONNX Runtime)
+See §6.4 (D4) and `cmake/TbcTools.cmake`. D6 (ONNX Runtime optional; patched comb.cpp without it)
 and D7 (tbc-tools logic re-expressed in `src/stages/`) are in §6.4 too.
 
 ### D5 — TBC video parameters derived from the request (tape-decode-rs, derived)
@@ -198,8 +198,8 @@ edited; running its Python leaves `__pycache__` in the submodule, so use
 |---|---|---|---|---|
 | `src/thirdparty_patched/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.h` | `src/tbc-dropout-correct/dropoutcorrect.h` | patched | no QThread/Q_OBJECT/`run()`/abort flag/`CorrectorPool`; constructor from `VideoParameters`; public `correctFrame()`; `Statistics` public | D3 |
 | `src/thirdparty_patched/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.cpp` | `src/tbc-dropout-correct/dropoutcorrect.cpp` | patched | `run()` replaced by `correctFrame()` (its per-frame body, single source); algorithm unchanged | D3 |
-| `src/thirdparty_patched/tbc-tools/src/tbc-chroma-decoder/comb.cpp` | `src/tbc-chroma-decoder/comb.cpp` | patched | `LDCHROMA_HAS_ONNX` (we set 0): ONNX/CUDA provider helpers and the embedded-model include compiled out; `split3DnnTransform` takes upstream's "nnTransform3D unavailable" fallback | D6 |
-| `src/thirdparty_patched/tbc-tools/stubs/onnxruntime_cxx_api.h` | (none: stands in for ONNX Runtime's header included by upstream `comb.h`) | local | empty header | D6 |
+| `src/thirdparty_patched/tbc-tools/src/tbc-chroma-decoder/comb.cpp` | `src/tbc-chroma-decoder/comb.cpp` | patched | `split3DnnTransform`'s `thread_local` FFT work arrays `alignas(64)` (upstream crash fix); `LDCHROMA_HAS_ONNX` (1 with ONNX Runtime = upstream code; 0 without: the ONNX/CUDA provider helpers and the embedded-model include compiled out, `split3DnnTransform` takes upstream's "nnTransform3D unavailable" fallback) | D6 |
+| `src/thirdparty_patched/tbc-tools/stubs/onnxruntime_cxx_api.h` | (none: stands in for ONNX Runtime's header included by upstream `comb.h`) | local | empty header; on the include path only without ONNX Runtime | D6 |
 | `src/stages/tbcadapter.cpp` | `src/library/tbc/tbcmetadata.cpp` | derived | `VideoParameters::read` + `initialiseVideoSystemParameters` (fSC table, line defaults), `getNumberOfFrames`/`getFieldNumber` pairing | D7 |
 | `src/stages/chromastage.cpp` | `src/tbc-chroma-decoder/main.cpp`, `decoderpool.cpp`, `sourcefield.cpp` | derived | option validation / decoder set-up, `DecoderPool::process` ordering, `applyFullFrameDecodeBounds` (verbatim), `SourceField::loadFields` from memory | D7 |
 
@@ -268,23 +268,58 @@ synthetic spans (burst, burst/active boundary, line ends, adjacent lines).
 `cmake/TbcTools.cmake` defines `tbc-library` (dropouts, filters, jsonio,
 logging, sourcevideo, sqliteio, tbcmetadata; Qt6::Sql only for sqliteio; no
 VBI), `tbc-chroma` (all decoder classes, DecoderPool/OutputWriter, no
-`main.cpp`, `LDCHROMA_HAS_CUDA=0`, `LDCHROMA_HAS_ONNX=0`), `tbc-dropout` (D3)
-and `tdgui-stages` (src/stages). Upstream sources are compiled with `-w`.
-Upstream's own CMake (CUDA detection, ONNX Runtime required, model embedding)
-is not used. A bump must compare the source lists with
+`main.cpp`, `LDCHROMA_HAS_CUDA=0`; `LDCHROMA_HAS_ONNX=1` with ONNX Runtime,
+else 0, see D6), `tbc-dropout` (D3) and `tdgui-stages` (src/stages). Upstream
+sources are compiled with `-w`. Upstream's own CMake (CUDA detection,
+`ONNXRUNTIME_ROOT`) is not used: ONNX Runtime comes from
+`cmake/OnnxRuntime.cmake` (Microsoft's prebuilt CPU release, pinned version
+and SHA-256), and `cmake/TbcTools.cmake` embeds
+`src/tbc-chroma-decoder/resources/chroma_net_v2.onnx` the way upstream's
+`src/tbc-chroma-decoder/CMakeLists.txt` does (same generated
+`chroma_net_v2_onnx_data.{h,cpp}`, `kChromaNetV2OnnxData[Size]`). A bump must
+compare the source lists and that model embedding with
 `src/library/CMakeLists.txt` and `src/tbc-chroma-decoder/CMakeLists.txt`.
 
-#### D6 — chroma decoder without ONNX Runtime / CUDA (tbc-tools, patched)
+#### D6 — ONNX Runtime optional for the chroma decoder (tbc-tools, patched)
 
-Upstream `comb.cpp` links ONNX Runtime unconditionally (NN Transform 3D
-decoder; optional CUDA provider) and `comb.h` includes its header. We do not
-want that dependency: the patched `comb.cpp` compiles the ONNX code out behind
-`LDCHROMA_HAS_ONNX=0`, and an empty stub `onnxruntime_cxx_api.h` (first on the
-`tbc-chroma` include path) satisfies the unmodified `comb.h`. If the NN path is
-ever reached it behaves like upstream's "nnTransform3D unavailable" fallback
-(2D chroma). `ChromaStage` lists `nntsc3d` as unavailable and refuses
-`nntsc3d`/`nntransform3d`/`nnTransform3D`. All other decoders are unaffected
-(golden tests).
+Upstream `comb.cpp` links ONNX Runtime unconditionally for the NN Transform 3D
+decoder (`--decoder nntsc3d` / `nntransform3d`: an embedded `chroma_net_v2`
+model run on 4×16×16 FFT tiles, CPU or optional CUDA / CoreML provider), and
+`comb.h` includes its header.
+
+- **Upstream bug fixed in the patched copy (both builds):**
+  `Comb::FrameBuffer::split3DnnTransform()` plans its 4×16×16 FFTs on
+  `fftw_malloc()`ed buffers (SIMD-aligned) but runs them with
+  `fftw_execute_dft()` on `static thread_local fftw_complex` arrays, which
+  are only 8-byte aligned. With an FFTW that has AVX/SSE2 codelets (Debian /
+  Ubuntu's `libfftw3`) the first NN frame crashes (`vmovapd` on a misaligned
+  address, SIGSEGV). The copy declares the two arrays `alignas(64)`; worth
+  reporting upstream, after which this part of the patch can go.
+- **With ONNX Runtime** (default; `cmake/OnnxRuntime.cmake` fetches Microsoft's
+  prebuilt CPU release 1.23.2 and the package scripts bundle it): `tbc-chroma`
+  compiles the patched `comb.cpp` with `LDCHROMA_HAS_ONNX=1` (upstream's code
+  path; only the alignment fix differs) plus the embedded model (D4), and
+  `LDCHROMA_HAS_CUDA=0`. `ChromaStage` offers
+  `nntsc3d` (= `nntransform3d`) for NTSC, like tbc-chroma-decoder's `main.cpp`
+  (`dimensions = 3`, `nnTransform3D = true`; look-behind 1, look-ahead 2). It
+  sets `LDDECODE_NNTRANSFORM3D_PROVIDER=cpu` when unset (our runtime has no
+  CUDA provider; upstream's `auto` would probe the CUDA driver first) and holds
+  the FFTW planner lock during the first NN decode on each thread, because
+  `split3DnnTransform()` creates its `thread_local` FFTW plans unguarded.
+  `nnTransform3D` (upstream's CUDA kernel path) is refused: it needs CUDA.
+- **Without ONNX Runtime** (`-DTDGUI_WITH_ONNXRUNTIME=OFF`, or `AUTO` when it
+  cannot be fetched): the patched `comb.cpp` compiles the ONNX code out behind
+  `LDCHROMA_HAS_ONNX=0`, and an empty stub `onnxruntime_cxx_api.h` (first on
+  the `tbc-chroma` include path) satisfies the unmodified `comb.h`. If the NN
+  path is ever reached it behaves like upstream's "nnTransform3D unavailable"
+  fallback (2D chroma). `ChromaStage` lists `nntsc3d` as unavailable and the
+  settings panel does not offer it (its help says why).
+
+All other decoders are unaffected (golden tests). `tests/stages`
+`nnTransform3d` runs the NN decoder on a synthetic NTSC capture (colour bars):
+it must recover the bars' I/Q within 10 % of the 2D comb's levels and differ
+from the 2D comb (which is what upstream's fallback would produce). It is not
+a bit-exact golden test against the reference tool.
 
 #### D7 — tbc-tools logic re-expressed in our stages (tbc-tools, derived)
 
@@ -371,7 +406,12 @@ ctest --test-dir build -R stages_
    (`tbcmetadata.cpp` defaults/reader, `decoderpool.cpp`, `sourcefield.cpp`,
    `main.cpp` option handling, tbc-video-export wrappers).
 3. Compare our source lists with upstream's `CMakeLists.txt` files (new
-   decoder sources, new dependencies) and `ChromaOptions` with `main.cpp`'s options.
+   decoder sources, new dependencies, the embedded NN model's file name and
+   symbols) and `ChromaOptions` with `main.cpp`'s options (NN decoder names,
+   `nnTransform3D` look-ahead). If upstream's ONNX Runtime minimum moves past
+   our pin, bump `TDGUI_ONNXRUNTIME_VERSION` and the SHA-256 table in
+   `cmake/OnnxRuntime.cmake` (one entry per release archive we ship). Build once
+   with `-DTDGUI_WITH_ONNXRUNTIME=OFF` too: the patched `comb.cpp` must still compile.
 4. Regenerate `resources/export-profiles.json`:
    `cd $(mktemp -d) && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<repo>/third_party/tbc-tools/src/tbc-video-export/src python3 -m tbc_video_export --dump-default-config`
    and re-add the `_provenance` key with the new commit.

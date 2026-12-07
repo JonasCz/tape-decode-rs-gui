@@ -1,6 +1,6 @@
-# tape-decode-rs-gui
+# Jonas's Tape-decode GUI
 
-A Qt 6 desktop application for analog-tape **RF captures** (VHS, Betamax, Video8, U-matic and the other
+Jonas's Tape-decode GUI (repository `tape-decode-rs-gui`, program `tape-decode-gui`) is a Qt 6 desktop application for analog-tape **RF captures** (VHS, Betamax, Video8, U-matic and the other
 formats supported by [tape-decode-rs](https://github.com/namazso/tape-decode-rs)). It opens a capture directly,
 shows it decoded and seekable, plays a same-clock sidecar audio file or HiFi RF capture in sync, and exports an in/out range to a
 video file through ffmpeg in a single in-process streaming pipeline. No intermediate `.tbc` file is written.
@@ -9,9 +9,10 @@ video file through ffmpeg in a single in-process streaming pipeline. No intermed
 
 ## Features
 
-- **Direct RF input**: `u8`, `s8`, `s16le`, `u16le`, `f32le` and `flac` captures. Format and sample rate are
-  guessed from the file name. FLAC files written by MISRC (header rate and sample count divided by 1000) are
-  handled automatically.
+- **Direct RF input**: `u8`, `s8`, `s16le`, `u16le`, `f32le` and `flac` captures. A chosen file opens at once:
+  format and sample rate are guessed from the file name (a FLAC's own stated rate first) and shown in the
+  *Source* panel, where changing them reopens the capture. FLAC files written by MISRC (header rate and sample
+  count divided by 1000) are handled automatically.
 - **Seekable preview**: seeking starts a fresh decoder at the target, so a seek takes a fraction of a second
   to a few seconds depending on the CPU. Frame stepping, read-ahead cache, a timeline over the whole RF file.
 - **Tape profiles**: every tape-decode profile (PAL/NTSC/SECAM, VHS, S-VHS, Betamax, Video8, Hi8, U-matic, ...)
@@ -25,12 +26,13 @@ video file through ffmpeg in a single in-process streaming pipeline. No intermed
   only; active area or full 4fsc frame; dropout overlay, active-area guides, aspect-ratio correction, zoom.
 - **Scopes**: waveform monitor (Y, composite, RGB parade), line scope (click the picture to pick a line),
   vectorscope.
-- **Timeline** in RF samples: scrub, zoom, pan, in/out handles, markers, a coverage strip (decoded, faulty,
+- **Timeline** in RF samples: scrub, in/out handles, markers, a coverage strip (decoded, faulty,
   no-signal) and a bPSNR graph.
-- **Playback modes** for decoding slower than real time (slow motion, drop frames, buffer then play) and
-  "Preview N seconds" with adaptive pre-roll. Audio mutes while video is behind.
-- **Sidecar audio**: one or more same-clock audio files (WAV/FLAC/W64/AIFF/RF64) aligned per field, an A/V
-  offset nudge, a waveform strip and level meters. Exported audio is trimmed to exactly the exported frames.
+- **Playback buffer**: Play first makes sure N seconds (default 15) can play without running dry, with an
+  adaptive pre-roll from the measured decode speed, then plays in real time with audio; when decoding cannot
+  keep up it continues in slow motion (audio muted while behind) instead of dropping frames.
+- **Sidecar audio**: one or more same-clock audio files (WAV/FLAC/W64/AIFF/RF64) aligned per field, guessed
+  from MISRC-GUI names next to the capture, an A/V offset nudge, a waveform strip and level meters. Exported audio is trimmed to exactly the exported frames.
 - **HiFi audio decoded on the fly** from a same-clock HiFi RF capture (VHS PAL/NTSC, Video8): a Rust port of
   vhs-decode's hifi-decode with random access (FM demodulation, de-emphasis, noise-reduction expander, dropout
   and head-switch handling). A HiFi RF file is an audio track like a sidecar file: playback, waveform, export,
@@ -72,7 +74,9 @@ scripts/build.sh
 build/linux-x86_64/cmake/src/tape-decode-gui path/to/capture.flac
 ```
 
-**First steps.** *File > Open RF capture*, pick the file, check the format, rate and tape profile, and open it.
+**First steps.** *File > Open RF capture* (or the folder button in the *Source* panel, or drop the file on the
+window): it opens at once. Check the format, rate and tape profile the *Source* panel guessed; changing them
+reopens the capture.
 Scrub the timeline, set in/out with `I`/`O`, then *File > Export* (`Ctrl+E`). The full guide is
 [docs/usage.md](docs/usage.md).
 
@@ -138,7 +142,8 @@ Version 0.1 is a development build. Known limitations:
 
 - The preview can be slower than real time (roughly 0.4x on a 4-core machine for PAL VHS); see the playback
   modes in the user guide.
-- The neural-network chroma decoders of tbc-tools are not available (no ONNX runtime).
+- The NTSC NN Transform 3D chroma decoder runs on the CPU only (the bundled ONNX Runtime has no GPU
+  provider) and is much slower than the comb filters.
 - NTSC chroma decoding is not covered by the golden tests, because no NTSC sample capture is available.
 - The Windows and macOS builds are produced by CI and have not been tested locally.
 - VBI, VITC and closed-caption export are not implemented.
@@ -146,7 +151,8 @@ Version 0.1 is a development build. Known limitations:
 ## License
 
 GPL-3.0-or-later, see [LICENSE](LICENSE). It builds on tape-decode-rs (GPL-3) and tbc-tools (GPL-3; its
-vendored AutoAudioAlign is BSD-3).
+vendored AutoAudioAlign is BSD-3). The installers bundle Microsoft's ONNX Runtime (MIT; its licence and third-party
+notices are installed with it) for tbc-tools' NN Transform 3D chroma decoder.
 
 ## Documentation
 

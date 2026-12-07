@@ -20,7 +20,7 @@ set(_testdata_dir "${CMAKE_CURRENT_BINARY_DIR}/testdata")
 
 # --- reference tools, built from upstream main.cpp files ---------------------
 # tbc-chroma-decoder: upstream main.cpp against our tbc-chroma library (the
-# only source difference is the ONNX-less comb.cpp, D6).
+# only source difference is the patched comb.cpp, D6).
 add_executable(tdgui-ref-chroma-decoder ${TBC_TOOLS_SRC}/tbc-chroma-decoder/main.cpp)
 target_compile_options(tdgui-ref-chroma-decoder PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-w>)
 target_link_libraries(tdgui-ref-chroma-decoder PRIVATE tbc-chroma tbc-library Qt6::Core)

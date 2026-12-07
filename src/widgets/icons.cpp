@@ -6,6 +6,7 @@
 #include <QPalette>
 #include <QPixmap>
 
+#include <cmath>
 #include <functional>
 
 namespace icons {
@@ -173,20 +174,6 @@ QIcon nextMarker()
     });
 }
 
-QIcon preview()
-{
-    // ▶ with a short time bar under it: play a few seconds
-    return make([](QPainter &p, const QColor &fg) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(fg);
-        p.drawPolygon(QPolygonF({QPointF(4, 1.5), QPointF(12, 6), QPointF(4, 10.5)}));
-        p.setBrush(kAccent);
-        p.drawRect(QRectF(2, 12.5, 12, 2));
-        p.drawRect(QRectF(2, 11, 1.5, 5));
-        p.drawRect(QRectF(12.5, 11, 1.5, 5));
-    });
-}
-
 QIcon loop()
 {
     // two arrows chasing each other round a rounded rectangle
@@ -209,6 +196,26 @@ QIcon loop()
         p.setBrush(fg);
         p.drawPolygon(QPolygonF({QPointF(11, 1.5), QPointF(14.5, 4), QPointF(11, 6.5)}));
         p.drawPolygon(QPolygonF({QPointF(5, 9.5), QPointF(1.5, 12), QPointF(5, 14.5)}));
+    });
+}
+
+QIcon reset()
+{
+    // an open circle with an arrow head at its upper left end (counter-clockwise)
+    return make([](QPainter &p, const QColor &fg) {
+        const QPointF c(8, 8.3);
+        const double r = 4.6;
+        p.setPen(QPen(fg, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), 225 * 16, 255 * 16);
+        // the head sits at the end of the arc (120 degrees), pointing along the travel direction
+        const double a = 120.0 * M_PI / 180.0;
+        const QPointF end(c.x() + r * std::cos(a), c.y() - r * std::sin(a));
+        const QPointF tan(-std::sin(a), -std::cos(a)); // counter-clockwise on screen (y down)
+        const QPointF perp(-tan.y(), tan.x());
+        p.setPen(Qt::NoPen);
+        p.setBrush(fg);
+        p.drawPolygon(QPolygonF({end + tan * 3.0, end - tan * 0.8 + perp * 2.6, end - tan * 0.8 - perp * 2.6}));
     });
 }
 

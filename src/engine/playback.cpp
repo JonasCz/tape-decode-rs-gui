@@ -32,42 +32,66 @@ void PlaybackController::setState(State s)
     emit stateChanged(s);
 }
 
+int PlaybackController::neededFrames(double *targetSeconds) const
+{
+    double secs = m_bufferSeconds;
+    // A loop shorter than the buffer only needs its own length.
+    if (m_loop && m_loopEnd) {
+        const double spf = m_engine->videoParams().rfSamplesPerField;
+        const auto cur = m_engine->currentFrame();
+        if (cur && spf > 0 && m_loopEnd > cur->begin)
+            secs = std::min(secs, double(m_loopEnd - cur->begin) / (2 * spf) / m_fps);
+    }
+    *targetSeconds = secs;
+    if (secs <= 0)
+        return 0;
+    // "N seconds available" means N seconds of playback that cannot run dry:
+    // what decoding adds while playing counts, so a fast machine buffers less
+    // than N·R frames (preRollFrames), never more.
+    return std::min(preRollFrames(secs, m_fps, m_engine->framesPerSecond()), int(std::ceil(secs * m_fps)));
+}
+
 void PlaybackController::play()
 {
-    m_previewSeconds = 0;
     if (!m_engine->currentFrame())
         return;
-    m_savedReadAhead = m_engine->readAheadFrames();
-    if (m_mode == Mode::BufferThenPlay) {
-        // Buffer for ~4 s of playback, then play; re-buffer when it runs dry.
-        m_needed = preRollFrames(4, m_fps, m_engine->framesPerSecond());
-        m_engine->setReadAheadFrames(std::max(m_savedReadAhead, m_needed + 10));
-        setState(State::Buffering);
-    } else {
-        startPlaying();
-    }
+    m_savedReadAhead = m_engine->readAheadFrames(); // stop() restores it
+    startBuffering();
     m_timer.start();
 }
 
-void PlaybackController::previewSeconds(double n)
+void PlaybackController::holdFrames(int needed)
 {
-    if (!m_engine->currentFrame())
+    // Read ahead far enough to hold the frames the buffer needs (and keep
+    // them while playing). Not the full N·R: a decoded frame takes several MB,
+    // and what decoding adds while playing need not be held.
+    const int want = std::max(m_savedReadAhead, needed + 10);
+    if (want != m_engine->readAheadFrames())
+        m_engine->setReadAheadFrames(want);
+}
+
+void PlaybackController::startBuffering()
+{
+    double target = 0;
+    const int needed = neededFrames(&target);
+    holdFrames(needed);
+    if (needed <= 0) {
+        startPlaying(); // no buffer: start at once
         return;
-    m_previewSeconds = n;
-    m_savedReadAhead = m_engine->readAheadFrames();
-    const double r = m_engine->framesPerSecond();
-    m_needed = preRollFrames(n, m_fps, r);
-    m_engine->setReadAheadFrames(std::max(m_savedReadAhead, int(n * m_fps) + 10));
+    }
+    if (m_audio)
+        m_audio->setMuted(true);
     setState(State::Buffering);
-    m_timer.start();
 }
 
 void PlaybackController::stop()
 {
     m_timer.stop();
     m_wrapping = false;
-    if (m_audio)
+    if (m_audio) {
         m_audio->stop();
+        m_audio->setMuted(false);
+    }
     m_audioOn = false;
     if (m_savedReadAhead > 0)
         m_engine->setReadAheadFrames(m_savedReadAhead);
@@ -91,19 +115,15 @@ void PlaybackController::startPlaying()
 {
     m_clock.restart();
     m_framesShown = 0;
-    m_previewShown = 0;
-    // Audio plays in every mode while video keeps up; it mutes while behind.
+    // Audio plays while video keeps up; it mutes while behind.
     if (m_audio && m_engine->currentFrame())
         m_audio->prefetch(m_engine->currentFrame()->begin);
     m_audioOn = m_audio && m_audio->start();
     if (m_audio)
         m_audio->setMuted(false);
-    if (auto f = m_engine->currentFrame()) {
-        m_rfStart = f->begin;
-        m_rfAudioPos = f->begin;
-        if (m_audioOn && m_mode != Mode::DropFrames)
+    if (auto f = m_engine->currentFrame())
+        if (m_audioOn)
             m_audio->pushFrame(f);
-    }
     setState(State::Playing);
 }
 
@@ -127,9 +147,8 @@ void PlaybackController::wrap()
 void PlaybackController::tick()
 {
     if (m_wrapping) {
-        // Wait for the frame at the loop start, then play on from there.
+        // Wait for the frame at the loop start, then buffer and play on from there.
         auto cur = m_engine->currentFrame();
-        emit bufferingProgress(-1, 0, 1);
         if (!cur || cur->begin == m_wrapFrom)
             return;
         if (m_loopEnd && cur->begin >= m_loopEnd) {
@@ -137,20 +156,17 @@ void PlaybackController::tick()
             return;
         }
         m_wrapping = false;
-        if (m_mode == Mode::BufferThenPlay)
-            m_needed = preRollFrames(4, m_fps, m_engine->framesPerSecond());
-        else
-            startPlaying();
+        startBuffering();
         return;
     }
     if (m_state == State::Buffering) {
         const int ahead = m_engine->framesBufferedAhead();
-        const double r = m_engine->framesPerSecond();
-        if (m_previewSeconds > 0)
-            m_needed = preRollFrames(m_previewSeconds, m_fps, r);
-        const double left = r > 0 ? std::max(0, m_needed - ahead) / r : -1;
-        emit bufferingProgress(left, ahead, m_needed);
-        if (ahead >= m_needed || m_engine->atEnd())
+        double target = 0;
+        const int needed = neededFrames(&target);
+        holdFrames(needed); // follows the decode-speed estimate
+        const double secured = needed > 0 ? std::min(target, target * ahead / needed) : target;
+        emit bufferingProgress(secured, target, ahead, needed);
+        if (ahead >= needed || m_engine->atEnd())
             startPlaying();
         return;
     }
@@ -159,46 +175,10 @@ void PlaybackController::tick()
     if (m_audio)
         m_audio->flush();
 
-    const double elapsedMs = m_clock.elapsed();
-    const qint64 dueFrames = qint64(elapsedMs / 1000.0 * m_fps);
-
-    if (m_previewSeconds > 0 && m_previewShown >= qint64(m_previewSeconds * m_fps)) {
-        stop();
-        return;
-    }
-
-    if (m_mode == Mode::DropFrames) {
-        // Real-time clock; audio follows the clock; video shows what is decoded.
-        const quint64 rfNow = m_rfStart + quint64(elapsedMs / 1000.0 * m_engine->videoParams().rfSampleRate);
-        if (m_audioOn && rfNow > m_rfAudioPos) {
-            const quint64 ahead = quint64(0.15 * m_engine->videoParams().rfSampleRate);
-            m_audio->pushNominal(m_rfAudioPos, rfNow + ahead);
-            m_rfAudioPos = rfNow + ahead;
-        }
-        auto cur = m_engine->currentFrame();
-        if (loopActive() && m_loopEnd && rfNow >= m_loopEnd) {
-            wrap();
-            return;
-        }
-        while (cur && cur->end <= rfNow && m_engine->advanceIfReady())
-            cur = m_engine->currentFrame();
-        m_previewShown += dueFrames - m_framesShown;
-        m_framesShown = dueFrames;
-        const bool behind = cur && rfNow > cur->end + quint64(m_engine->videoParams().rfSampleRate);
-        if (behind != m_behind) {
-            m_behind = behind;
-            emit behindChanged(behind);
-        }
-        if (behind) // too far behind: jump decoding to the clock
-            m_engine->seek(rfNow);
-        if (m_engine->atEnd() && m_engine->framesBufferedAhead() == 0)
-            loopActive() ? wrap() : stop();
-        return;
-    }
-
+    const qint64 dueFrames = qint64(m_clock.elapsed() / 1000.0 * m_fps);
     if (m_framesShown >= dueFrames)
         return; // not yet time for the next frame
-    if (loopActive() && m_loopEnd) {
+    if (m_loop && m_loopEnd) {
         // The frame ending at (or past) the out point was the last one in the loop.
         auto cur = m_engine->currentFrame();
         if (cur && cur->end >= m_loopEnd) {
@@ -208,7 +188,6 @@ void PlaybackController::tick()
     }
     if (m_engine->advanceIfReady()) {
         ++m_framesShown;
-        ++m_previewShown;
         if (m_behind && m_engine->framesBufferedAhead() >= 3) {
             // Caught up: resume in sync from here.
             m_behind = false;
@@ -224,17 +203,11 @@ void PlaybackController::tick()
     }
     // Next frame not decoded yet.
     if (m_engine->atEnd() && m_engine->framesBufferedAhead() == 0) {
-        loopActive() ? wrap() : stop();
+        m_loop ? wrap() : stop();
         return;
     }
-    if (m_mode == Mode::BufferThenPlay) {
-        m_needed = preRollFrames(4, m_fps, m_engine->framesPerSecond());
-        if (m_audio)
-            m_audio->setMuted(true);
-        setState(State::Buffering);
-        return;
-    }
-    // Slow motion: the clock waits for decoding; audio mutes while behind.
+    // The buffer ran dry: slow motion. The clock waits for decoding; audio
+    // mutes while behind.
     if (!m_behind) {
         m_behind = true;
         emit behindChanged(true);

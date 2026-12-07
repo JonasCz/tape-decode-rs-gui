@@ -16,7 +16,7 @@
 #
 #   DIR             folder with the installers (*.exe, *.pkg, *.deb), all uploaded
 #   --draft         create a draft (published later on the Releases page)
-#   --title TITLE   default "Tape Decode GUI <version>"
+#   --title TITLE   default "Jonas's Tape-decode GUI <version>"
 #   --notes NOTES   Markdown; default "notes" from VERSION
 #   --check         only check that the release can be created (nothing is changed)
 #   --repo OWNER/NAME   default: gh's (the checkout's GitHub remote)
@@ -105,7 +105,7 @@ SUMS="${DIR}/SHA256SUMS.txt"
 ) > "${SUMS}"
 cat "${SUMS}"
 
-[[ -n "${TITLE}" ]] || TITLE="Tape Decode GUI ${VERSION}"
+[[ -n "${TITLE}" ]] || TITLE="Jonas's Tape-decode GUI ${VERSION}"
 [[ -n "${NOTES}" ]] || NOTES="$(jq -r '.notes // ""' "${ROOT}/VERSION")"
 ARGS=(--repo "${REPO}" --title "${TITLE}" --notes "${NOTES}" --target "${COMMIT}")
 [[ "${DRAFT}" -eq 1 ]] && ARGS+=(--draft)

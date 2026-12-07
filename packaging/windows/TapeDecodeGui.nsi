@@ -1,4 +1,4 @@
-; Tape Decode GUI Windows installer (NSIS 3.x, Modern UI 2).
+; Jonas's Tape-decode GUI Windows installer (NSIS 3.x, Modern UI 2).
 ; Built by scripts\package-windows.ps1, which passes these defines:
 ;   VERSION       e.g. 0.1.0
 ;   VERSION_NUM   four-part, e.g. 0.1.0.0
@@ -27,8 +27,10 @@ SetCompressorDictSize 32
   !define ARCH "x64"
 !endif
 
-!define APP_NAME      "Tape Decode GUI"
-!define APP_PUBLISHER "Tape Decode GUI contributors"
+!define APP_NAME      "Jonas's Tape-decode GUI"
+; The install folder keeps the old product name, so upgrades go into the same folder.
+!define APP_DIR       "Tape Decode GUI"
+!define APP_PUBLISHER "Tape-decode GUI contributors"
 !define APP_URL       "https://github.com/JonasCz/tape-decode-rs-gui"
 !define APP_EXE       "tape-decode-gui.exe"
 !define PROG_ID       "TapeDecodeGui.Project"
@@ -36,7 +38,7 @@ SetCompressorDictSize 32
 
 Name "${APP_NAME} ${VERSION}"
 OutFile "${OUTFILE}"
-InstallDir "$PROGRAMFILES64\${APP_NAME}"
+InstallDir "$PROGRAMFILES64\${APP_DIR}"
 RequestExecutionLevel admin
 BrandingText "${APP_NAME} ${VERSION}"
 ShowInstDetails show
@@ -89,14 +91,14 @@ Function LaunchApp
   Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APP_EXE}"'
 FunctionEnd
 
-; The installation always goes into a "...\Tape Decode GUI" folder (append it if the user picked
+; The installation always goes into a "...\Tape Decode GUI" folder (APP_DIR) (append it if the user picked
 ; something else), so it never shares a folder with other programs' files.
 Function NormalizeInstDir
-  StrLen $1 "${APP_NAME}"
+  StrLen $1 "${APP_DIR}"
   IntOp $1 0 - $1
   StrCpy $0 $INSTDIR "" $1
-  ${If} $0 != "${APP_NAME}"
-    StrCpy $INSTDIR "$INSTDIR\${APP_NAME}"
+  ${If} $0 != "${APP_DIR}"
+    StrCpy $INSTDIR "$INSTDIR\${APP_DIR}"
   ${EndIf}
 FunctionEnd
 
@@ -146,7 +148,7 @@ Function .onInit
   ; upgrade: default to the folder of the existing installation
   ReadRegStr $0 HKLM "${UNINST_KEY}" "InstallLocation"
   ${If} $0 != ""
-    ${If} $INSTDIR == "$PROGRAMFILES64\${APP_NAME}"
+    ${If} $INSTDIR == "$PROGRAMFILES64\${APP_DIR}"
       StrCpy $INSTDIR $0
     ${EndIf}
   ${EndIf}
@@ -192,7 +194,7 @@ SectionEnd
 
 Section "Open .tdproj project files with ${APP_NAME}" SecAssoc
   WriteRegStr HKCR ".tdproj" "" "${PROG_ID}"
-  WriteRegStr HKCR "${PROG_ID}" "" "Tape Decode GUI project"
+  WriteRegStr HKCR "${PROG_ID}" "" "${APP_NAME} project"
   WriteRegStr HKCR "${PROG_ID}\DefaultIcon" "" "$INSTDIR\${APP_EXE},0"
   WriteRegStr HKCR "${PROG_ID}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'

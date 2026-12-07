@@ -14,6 +14,7 @@
 
 #include "app/audiotracksdialog.h"
 #include "app/mainwindow.h"
+#include "app/sourcepanel.h"
 #include "engine/previewengine.h"
 #include "engine/playback.h"
 #include "export/exportdialog.h"
@@ -71,6 +72,7 @@ void addOptions(QCommandLineParser &p)
 {
     p.addOptions({
         {"open", "Open an RF capture.", "path"},
+        {"choose", "Open an RF capture or project as if chosen in the GUI (File > Open): format, rate and audio guessed as the Source panel does; --format/--rate then reopen it with those values.", "path"},
         {"format", "Input format (u8, s8, s16le, u16le, f32le, flac). Default: guessed.", "fmt"},
         {"rate", "RF sample rate in MHz. Default: the rate a FLAC states, else guessed from the name, else 40.", "mhz"},
         {"profile", "Tape profile. Default: PAL_VHS.", "name"},
@@ -90,9 +92,8 @@ void addOptions(QCommandLineParser &p)
         {"scope", "Show scope tab by index.", "n"},
         {"in", "Set the in point (RF sample).", "sample"},
         {"out", "Set the out point (RF sample).", "sample"},
-        {"preview-seconds", "Run 'Preview N seconds' and report timings.", "n"},
-        {"play-mode", "slow | drop | buffer (for --play-seconds)", "mode"},
-        {"play-seconds", "Press Play for N seconds of wall-clock time.", "n"},
+        {"play-seconds", "Press Play for N seconds of wall-clock time and report timings.", "n"},
+        {"play-buffer", "Playback buffer in seconds for --play-seconds (the playback_buffer_seconds setting).", "s"},
         {"settings-burst", "Change a setting through the values in turn (key:v1,v2,...) and report the UI-thread "
                            "stalls and the time until the last value's frame is shown.", "spec"},
         {"burst-interval", "Milliseconds between --settings-burst changes (default 30).", "ms"},
@@ -104,7 +105,6 @@ void addOptions(QCommandLineParser &p)
         {"show-jobs", "Open the Jobs window on the --enqueue queue (or the default) and save its screenshot.", "png"},
         {"show-export", "Open the export window and save its screenshot to this file.", "png"},
         {"show-audio-tracks", "Open the audio tracks dialog and save its screenshot to this file.", "png"},
-        {"index-seconds", "Run the background indexer for N seconds, then report the indexed fields.", "n"},
         {"wait", "Wait this long (ms) before screenshots.", "ms"},
         {"screenshot", "Save a screenshot of the main window.", "png"},
         {"frame-png", "Save the displayed frame image.", "png"},
@@ -115,7 +115,7 @@ void addOptions(QCommandLineParser &p)
 
 bool wanted(const QCommandLineParser &p)
 {
-    return p.isSet("open") || p.isSet("selftest");
+    return p.isSet("open") || p.isSet("choose") || p.isSet("selftest") || p.isSet("screenshot");
 }
 
 static int fail(const QString &msg)
@@ -127,6 +127,13 @@ static int fail(const QString &msg)
 int run(MainWindow *w, const QCommandLineParser &p)
 {
     QTextStream out(stdout);
+    if (!p.isSet("open") && !p.isSet("choose") && !p.isSet("selftest")) {
+        // Nothing to open: the empty window.
+        waitUntil([] { return false; }, p.isSet("wait") ? p.value("wait").toInt() : 300);
+        if (!w->grab().save(p.value("screenshot")))
+            return fail(QStringLiteral("cannot save %1").arg(p.value("screenshot")));
+        return p.isSet("quit") ? 0 : -1;
+    }
     OpenRequest req;
     if (p.isSet("selftest")) {
         const QString dir = qEnvironmentVariable("TDGUI_SAMPLE_DIR");
@@ -137,6 +144,8 @@ int run(MainWindow *w, const QCommandLineParser &p)
         }
         req.format = td::InputFormat::S16LE;
         req.rfHz = 40e6;
+    } else if (p.isSet("choose")) {
+        req.path = p.value("choose");
     } else {
         req.path = p.value("open");
         td::guessFormat(req.path, &req.format, &req.rfHz);
@@ -146,7 +155,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
     if (p.isSet("rate")) {
         req.rfHz = p.value("rate").toDouble() * 1e6;
     } else if (req.format == td::InputFormat::Flac && !p.isSet("selftest")) {
-        // A FLAC states its own RF rate (MISRC-GUI tag or kHz header), as in the Open dialog.
+        // A FLAC states its own RF rate (MISRC-GUI tag or kHz header), as in the Source panel.
         td::FlacInfo info;
         if (td::probeFlac(req.path, 0, &info, nullptr) != td::FlacCheck::Unreadable && info.statedRfHz > 0)
             req.rfHz = info.statedRfHz;
@@ -178,12 +187,32 @@ int run(MainWindow *w, const QCommandLineParser &p)
 
     if (p.isSet("set"))
         w->settings()->setValues(QJsonDocument::fromJson(p.value("set").toUtf8()).object());
+    PreviewEngine *e = w->engine();
     QElapsedTimer timer;
     timer.start();
     QString error;
-    if (!w->openCapture(req, &error))
+    if (p.isSet("choose")) {
+        w->openFile(req.path);
+        if (!e->source()) {
+            if (p.isSet("screenshot")) { // what the window shows for it
+                waitUntil([] { return false; }, 300);
+                w->grab().save(p.value("screenshot"));
+            }
+            return fail(QStringLiteral("could not open %1").arg(req.path));
+        }
+        SourcePanel *sp = w->sourcePanel();
+        out << "chose: " << td::formatName(sp->format()) << " " << sp->rfHz() / 1e6 << " MHz\n" << Qt::flush;
+        if (p.isSet("format") || p.isSet("rate")) {
+            // As if changed in the Source panel: reopen with them.
+            if (!waitUntil([&] { return e->currentFrame() != nullptr; }, 60000))
+                return fail(QStringLiteral("no frame after open"));
+            sp->setInput(sp->path(), p.isSet("format") ? req.format : sp->format(), p.isSet("rate") ? req.rfHz : sp->rfHz());
+            emit sp->inputChanged();
+            out << "reopened: " << td::formatName(sp->format()) << " " << sp->rfHz() / 1e6 << " MHz\n" << Qt::flush;
+        }
+    } else if (!w->openCapture(req, &error)) {
         return fail(error);
-    PreviewEngine *e = w->engine();
+    }
     if (!waitUntil([&] { return e->currentFrame() != nullptr; }, 60000))
         return fail(QStringLiteral("no frame after open"));
     out << "opened: first frame at sample " << e->currentFrame()->begin << " after " << timer.elapsed() << " ms\n" << Qt::flush;
@@ -277,7 +306,9 @@ int run(MainWindow *w, const QCommandLineParser &p)
             << stalls.maxGap << " ms, " << shown << " frames shown, last value's frame " << (ok ? "after " : "not shown after ")
             << timer.elapsed() << " ms since the last change\n" << Qt::flush;
     }
-    if (p.isSet("preview-seconds") || p.isSet("play-seconds")) {
+    if (p.isSet("play-buffer"))
+        w->settings()->setValue(QStringLiteral("playback_buffer_seconds"), p.value("play-buffer").toInt());
+    if (p.isSet("play-seconds")) {
         if (p.isSet("scope"))
             w->scopeTabs()->setCurrentIndex(p.value("scope").toInt());
         PlaybackController *pc = w->playback();
@@ -291,27 +322,20 @@ int run(MainWindow *w, const QCommandLineParser &p)
             if (st == PlaybackController::State::Playing && startedAt < 0)
                 startedAt = t.elapsed();
         });
-        auto conn3 = QObject::connect(pc, &PlaybackController::bufferingProgress, [&](double left, int b, int need) {
+        int slowEvents = 0;
+        auto conn3 = QObject::connect(pc, &PlaybackController::bufferingProgress, [&](double secs, double target, int b, int need) {
             static qint64 last = -1000;
             if (t.elapsed() - last > 1000) {
                 last = t.elapsed();
-                out << "buffering: " << b << "/" << need << " ~" << left << " s\n" << Qt::flush;
-                out.flush();
+                out << "buffering: " << secs << "/" << target << " s (" << b << "/" << need << " frames)\n" << Qt::flush;
             }
         });
-        if (p.isSet("preview-seconds")) {
-            const double n = p.value("preview-seconds").toDouble();
-            pc->previewSeconds(n);
-            waitUntil([&] { return pc->state() == PlaybackController::State::Stopped; }, int(n * 1000) + 300000);
-        } else {
-            const QString m = p.value("play-mode");
-            pc->setMode(m == QLatin1String("drop") ? PlaybackController::Mode::DropFrames
-                        : m == QLatin1String("buffer") ? PlaybackController::Mode::BufferThenPlay
-                                                       : PlaybackController::Mode::SlowMotion);
-            pc->play();
-            waitUntil([] { return false; }, int(p.value("play-seconds").toDouble() * 1000));
-            pc->stop();
-        }
+        auto conn4 = QObject::connect(pc, &PlaybackController::behindChanged, [&](bool behind) { slowEvents += behind; });
+        pc->play();
+        waitUntil([] { return false; }, int(p.value("play-seconds").toDouble() * 1000));
+        pc->stop();
+        QObject::disconnect(conn4);
+        out << "playback: buffer " << pc->bufferSeconds() << " s, slow motion " << slowEvents << " times\n";
         QObject::disconnect(conn);
         QObject::disconnect(conn2);
         QObject::disconnect(conn3);
@@ -381,18 +405,6 @@ int run(MainWindow *w, const QCommandLineParser &p)
         }
         out << "repaint: whole window " << double(t.elapsed()) / n << " ms average, " << worst << " ms worst (" << n
             << " repaints)\n" << Qt::flush;
-    }
-    if (p.isSet("index-seconds")) {
-        QAction *a = nullptr;
-        for (QAction *act : w->findChildren<QAction *>())
-            if (act->text().startsWith(QStringLiteral("Index whole capture")))
-                a = act;
-        if (!a)
-            return fail(QStringLiteral("no index action"));
-        a->setChecked(true);
-        waitUntil([] { return false; }, int(p.value("index-seconds").toDouble() * 1000));
-        out << "index: " << e->index()->fieldCount() << " fields, " << e->index()->noSignalRanges().size()
-            << " no-signal ranges\n" << Qt::flush;
     }
     if (p.isSet("show-jobs")) {
         JobsWindow *jw = w->showJobs();

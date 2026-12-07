@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Tape Decode GUI
+Name=Jonas's Tape-decode GUI
 GenericName=Analog tape RF decoder
 Comment=Decode, preview and export analog tape RF captures
 Exec=tape-decode-gui %f

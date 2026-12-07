@@ -17,7 +17,7 @@ QIcon addMarker();
 QIcon removeMarker();
 QIcon previousMarker();
 QIcon nextMarker();
-QIcon preview();      // ▶ over a time bar: play a few seconds
 QIcon loop();         // loop in/out
-QIcon warning();      // last error (status bar)
+QIcon reset();        // counter-clockwise arrow: revert to the default
+QIcon warning();      // last error (transport bar)
 } // namespace icons
