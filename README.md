@@ -25,7 +25,7 @@ video file through ffmpeg in a single in-process streaming pipeline. No intermed
   only; active area or full 4fsc frame; dropout overlay, active-area guides, aspect-ratio correction, zoom.
 - **Scopes**: waveform monitor (Y, composite, RGB parade), line scope (click the picture to pick a line),
   vectorscope.
-- **Timeline** in RF samples: scrub, zoom, pan, in/out handles, markers, a coverage strip (decoded, faulty,
+- **Timeline** in RF samples: scrub, in/out handles, markers, a coverage strip (decoded, faulty,
   no-signal) and a bPSNR graph.
 - **Playback modes** for decoding slower than real time (slow motion, drop frames, buffer then play) and
   "Preview N seconds" with adaptive pre-roll. Audio mutes while video is behind.

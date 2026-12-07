@@ -78,7 +78,6 @@ void addOptions(QCommandLineParser &p)
         {"show-jobs", "Open the Jobs window on the --enqueue queue (or the default) and save its screenshot.", "png"},
         {"show-export", "Open the export window and save its screenshot to this file.", "png"},
         {"show-audio-tracks", "Open the audio tracks dialog and save its screenshot to this file.", "png"},
-        {"index-seconds", "Run the background indexer for N seconds, then report the indexed fields.", "n"},
         {"wait", "Wait this long (ms) before screenshots.", "ms"},
         {"screenshot", "Save a screenshot of the main window.", "png"},
         {"frame-png", "Save the displayed frame image.", "png"},
@@ -308,18 +307,6 @@ int run(MainWindow *w, const QCommandLineParser &p)
     const int waitMs = p.isSet("wait") ? p.value("wait").toInt() : 300;
     waitUntil([] { return false; }, waitMs);
 
-    if (p.isSet("index-seconds")) {
-        QAction *a = nullptr;
-        for (QAction *act : w->findChildren<QAction *>())
-            if (act->text().startsWith(QStringLiteral("Index whole capture")))
-                a = act;
-        if (!a)
-            return fail(QStringLiteral("no index action"));
-        a->setChecked(true);
-        waitUntil([] { return false; }, int(p.value("index-seconds").toDouble() * 1000));
-        out << "index: " << e->index()->fieldCount() << " fields, " << e->index()->noSignalRanges().size()
-            << " no-signal ranges\n" << Qt::flush;
-    }
     if (p.isSet("show-jobs")) {
         JobsWindow *jw = w->showJobs();
         if (p.isSet("enqueue"))

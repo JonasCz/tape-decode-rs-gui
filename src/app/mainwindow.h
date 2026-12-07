@@ -16,7 +16,6 @@ class AudioWaveform;
 class QComboBox;
 class SettingsModel;
 class ExportDialog;
-class BackgroundIndexer;
 class JobsWindow;
 class SettingsPanel;
 class QDoubleSpinBox;
@@ -159,9 +158,7 @@ private:
     QTimer m_respecTimer;
     QTimer m_autoSaveTimer;
     QActionGroup *m_sourceGroup = nullptr;
-    BackgroundIndexer *m_indexer = nullptr;
     JobsWindow *m_jobs = nullptr;
-    QAction *m_indexAction = nullptr;
     ExportDialog *m_exportDialog = nullptr;
     QString m_projectPath;
     bool m_restoring = false;

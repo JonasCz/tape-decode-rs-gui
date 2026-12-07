@@ -99,13 +99,14 @@ all settings to the profile defaults*.
 
 ## The settings panel
 
-Settings are listed by group. A setting that differs from its default has an italic label.
+Settings are listed by group. A setting that differs from its default has an italic label, and the small
+reset arrow at the right end of its row is enabled; click it to restore the default (it is greyed out while the
+value is the default).
 Below the filter field a badge counts the changed settings (*7 changed* / *No changes*). The *Changed* button
 next to the filter shows only the changed settings; it combines with the filter text and is remembered. With no
 capture open, the help box under the list says the settings apply to the next capture opened.
 
-The **⋯** button next to the filter (and the right-click menu of a setting's label, which also has the reset
-entries) copies the changed settings to the clipboard: *Copy changed settings* as text, one `Group / Label: value`
+The **⋯** button next to the filter copies the changed settings to the clipboard: *Copy changed settings* as text, one `Group / Label: value`
 per line, and *Copy as command line* as a `tape-decode decode` command with the profile, input format and rate
 and the changed decoder options spelled as the CLI flags (`--sharpness 20 --no-comb ...`). Placeholders such
 as `<input>` stand for what the GUI does not know; settings with no CLI equivalent (preview, chroma
@@ -165,9 +166,9 @@ Choose what is shown in the **View** menu:
 
 | Menu | Options |
 |---|---|
-| Picture | Frame (woven), Split fields, First field, Second field, Stretched field |
-| Source | Decoded (luma + chroma), Composite / luma only, Chroma only (disabled when the decode has no separate chroma TBC) |
-| Range | Active area, Full 4fsc frame (including blanking and VBI) |
+| Preview fields | Frame (woven), Split fields, First field, Second field, Stretched field |
+| Preview chroma | Decoded (luma + chroma), Composite / luma only, Chroma only (disabled when the decode has no separate chroma TBC) |
+| Preview frame | Active (the active area), Full (the whole 4fsc frame, including blanking and VBI) |
 
 Toggles: *Aspect-ratio correction* (on), *Dropout overlay* (on; RF-detected dropouts), *Active-area guides*
 (off), *Quality graph on timeline* (on).
@@ -182,7 +183,7 @@ layout (docks and toolbars as they were). The keyboard shortcuts keep working in
 
 **Saving a frame.** *View ▸ Copy frame* (`Ctrl+C`, when no text field has the focus) copies the displayed
 frame to the clipboard, and *View ▸ Save frame as PNG…* (`Ctrl+Shift+F`) saves it. Both use the decoded frame
-at full resolution as laid out by the *Picture* and *Range* options (not the scaled view). The suggested file
+at full resolution as laid out by the *Preview fields* and *Preview frame* options (not the scaled view). The suggested file
 name is the capture name plus the timecode (`capture_00-01-02.120.png`); the folder is remembered.
 
 ### Scopes
@@ -215,19 +216,15 @@ name shows that name; the auto-saved project shows the capture's file name).
 
 ## Timeline
 
-The timeline spans the whole RF file in samples and shows a time ruler, the playhead, in/out handles, markers
+The timeline always shows the whole RF file, in samples, and shows a time ruler, the playhead, in/out handles, markers
 and the coverage strip.
 
 | Action | Result |
 |---|---|
 | Click or drag in the timeline | Seek (scrubbing is coalesced: the latest position wins) |
-| Mouse wheel | Zoom in/out around the pointer |
-| `Shift` + wheel | Pan |
-| Middle-drag, or `Shift` + left-drag | Pan |
 | Drag the in/out handle (ruler area) | Move the in or out point |
 | Hover | Time and sample number; the coverage there (decoded, faulty, no signal, not decoded yet) and the bPSNR, dropout count and sync confidence of the nearest decoded field |
-| Right-click | Go here, set in/out here, add or remove markers, zoom, go to in/out, export (with the same icons and keys as the toolbar and menus) |
-| *View > Timeline: zoom to fit* | Show the whole file |
+| Right-click | Go here, set in/out here, add or remove markers, go to in/out, export (with the same icons and keys as the toolbar and menus) |
 
 Click the audio waveform strip to seek to that position.
 
@@ -248,10 +245,6 @@ where its output differs, and leaves a few decoded frames before the seek point 
 A newer seek cancels both. tape-decode keeps very little state between fields: on the sample capture the fast
 pass was already bit-identical to a long-running decode, so a replacement is rare (`TDGUI_DEBUG_ENGINE=1`
 logs it).
-
-**Background indexing** (View ▸ *Index whole capture in background*) decodes the whole file once at idle
-priority so the coverage strip, no-signal ranges and bPSNR graph cover everything. It costs a full decode, is
-off by default, pauses while exporting and is saved in the project's field index.
 
 **Markers** (`M`) are drawn on the timeline and become chapters in the export (when *Write timeline markers as
 chapters* is on). `Shift+M` removes the marker nearest to the playhead, and a right-click on the timeline
@@ -536,16 +529,12 @@ with a filter box, plus the mouse actions. The main ones:
 | `Ctrl+0` / `Ctrl+1` | Zoom picture to fit / 1:1 |
 | `Ctrl+C` | Copy frame (when no text field has the focus) |
 | `Ctrl+Shift+F` | Save frame as PNG |
-| `Ctrl+=` / `Ctrl+-` | Zoom timeline in / out |
-| `Shift+Z` / `Alt+Shift+Z` | Zoom timeline to fit / to in/out |
 | `F11` | Full screen (picture only); `Esc` or `F11` leaves |
 | `F1` | Keyboard shortcuts |
 
 | Mouse | Action |
 |---|---|
 | Click or drag (timeline) | Seek |
-| Wheel (timeline) | Zoom timeline around the pointer |
-| `Shift` + wheel, middle-drag, `Shift` + drag (timeline) | Pan timeline |
 | Drag an in/out handle (timeline ruler) | Move the in/out point |
 | Right-click (timeline) | Timeline menu |
 | Hover (timeline) | Time, coverage and nearest-field quality |

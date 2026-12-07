@@ -24,6 +24,8 @@ public:
     void setShowDropouts(bool on);
     void setShowGuides(bool on);
     void setZoom(double zoom); // 0 = fit
+    // The marker for the line picked for the line scope (hidden while the scopes are).
+    void setLineMarkerVisible(bool visible);
     // Message overlay, e.g. "No valid fields found at …"; `action`: a link
     // under it (messageActionClicked when clicked).
     void setMessage(const QString &message, const QString &action = QString());
@@ -72,6 +74,7 @@ private:
     QString m_messageAction;
     QRect m_actionRect; // where the action link was painted
     int m_hoverLine = -1;
+    bool m_lineMarkerVisible = true;
     mutable QImage m_layoutCache;
     mutable bool m_layoutDirty = true;
 };

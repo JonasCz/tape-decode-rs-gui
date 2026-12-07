@@ -372,13 +372,8 @@ after it has seen fields once.
 
 - `FieldIndex` is a sparse, growing map *RF sample → field*:
   `{fileLoc, isFirstField, syncConf, faults, dropoutCount, bPSNR}`. It is
-  filled by every session (preview and background).
-- **Background indexer (optional, low priority):** a session that sweeps the
-  whole file at reduced cost to complete the index and coverage strip.
-  - It uses only free cores and pauses during export.
-  - It feeds the SNR/dropout graph on the timeline, in the same spirit as
-    tbc-analyse's graphs.
-  - It is opt-in, because a full pass costs as much as a full decode.
+  filled by preview decoding.
+- The background indexer planned originally was dropped: the index is filled by preview decoding only.
 - **The timeline widget shows:**
   - RF-domain ruler
   - playhead

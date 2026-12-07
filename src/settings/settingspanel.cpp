@@ -1,4 +1,7 @@
 #include "settings/settingspanel.h"
+#include <algorithm>
+
+#include "widgets/icons.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -12,6 +15,8 @@
 #include <QListView>
 #include <QMenu>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QStyle>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QSpinBox>
@@ -83,7 +88,12 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *inner = new QWidget;
     m_groupsLayout = new QVBoxLayout(inner);
-    m_groupsLayout->setContentsMargins(6, 0, 6, 6);
+    // Overlay (transient) scroll bars, as on macOS, are drawn over the content:
+    // keep a strip free at the right so they do not cover the spin box buttons.
+    int overlayMargin = 0;
+    if (scroll->style()->styleHint(QStyle::SH_ScrollBar_Transient, nullptr, scroll->verticalScrollBar()))
+        overlayMargin = std::max(14, scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, scroll->verticalScrollBar())) + 2;
+    m_groupsLayout->setContentsMargins(6, 0, 6 + overlayMargin, 6);
     m_groupsLayout->setSpacing(4);
     scroll->setWidget(inner);
     outer->addWidget(scroll, 1);
@@ -92,6 +102,7 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
     m_help->setTextFormat(Qt::RichText);
     m_help->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     m_help->setMargin(6);
+    m_help->setContentsMargins(0, 0, overlayMargin, 0); // the help box scrolls too
     m_help->setTextInteractionFlags(Qt::TextSelectableByMouse);
     QFont hf = m_help->font();
     hf.setPointSizeF(hf.pointSizeF() * 0.92);
@@ -121,6 +132,7 @@ SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(pa
             f.setItalic(!m_model->isDefault(key));
             it->label->setFont(f);
         }
+        refreshReset(key);
         updateChanged();
         if (m_changedOnly->isChecked())
             applyFilter(m_filter->text());
@@ -190,11 +202,21 @@ void SettingsPanel::rebuild()
             QWidget *editor = makeEditor(d);
             auto *label = new QLabel(d.label + (d.unit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(d.unit)));
             // The description goes to the help box (no tooltip repeating it over the rows below).
-            label->setContextMenuPolicy(Qt::CustomContextMenu);
-            connect(label, &QWidget::customContextMenuRequested, this, [this, label, key = d.key](const QPoint &pos) {
-                showResetMenu(key, label->mapToGlobal(pos));
-            });
-            for (QWidget *w : QList<QWidget *>{label, editor}) {
+            // Always present (rows keep their layout), enabled only for a changed value.
+            auto *reset = new QToolButton;
+            reset->setIcon(icons::reset());
+            reset->setIconSize(QSize(16, 16));
+            reset->setAutoRaise(true);
+            reset->setFocusPolicy(Qt::NoFocus);
+            reset->setEnabled(false);
+            connect(reset, &QToolButton::clicked, this, [this, key = d.key] { m_model->reset(key); });
+            auto *field = new QWidget;
+            auto *fh = new QHBoxLayout(field);
+            fh->setContentsMargins(0, 0, 0, 0);
+            fh->setSpacing(2);
+            fh->addWidget(editor, 1);
+            fh->addWidget(reset, 0, Qt::AlignVCenter);
+            for (QWidget *w : QList<QWidget *>{label, editor, reset}) {
                 w->setProperty("tdgui_key", d.key);
                 w->installEventFilter(this);
                 for (QWidget *c : w->findChildren<QWidget *>()) {
@@ -202,8 +224,8 @@ void SettingsPanel::rebuild()
                     c->installEventFilter(this);
                 }
             }
-            form->addRow(label, editor);
-            m_rows.insert(d.key, Row{label, editor, body, group});
+            form->addRow(label, field);
+            m_rows.insert(d.key, Row{label, editor, body, field, reset, group});
             refreshValue(d.key);
         }
         m_groupsLayout->addWidget(box);
@@ -412,6 +434,7 @@ void SettingsPanel::refreshValue(const QString &key)
     QFont f = it->label->font();
     f.setItalic(!m_model->isDefault(key));
     it->label->setFont(f);
+    refreshReset(key);
     if (key == m_helpKey)
         showHelp(key);
     Q_UNUSED(d);
@@ -425,7 +448,7 @@ void SettingsPanel::refreshState()
         const bool visible = m_model->isVisible(it.key());
         it->editor->setEnabled(enabled);
         it->label->setEnabled(enabled);
-        it->editor->setVisible(visible);
+        it->field->setVisible(visible);
         it->label->setVisible(visible);
         const QString reason = m_model->disabledReason(it.key());
         it->label->setStatusTip(!enabled ? reason : QString());
@@ -473,7 +496,7 @@ void SettingsPanel::applyFilter(const QString &text)
     int shown = 0;
     for (auto it = m_rows.begin(); it != m_rows.end(); ++it) {
         const bool visible = matches(it.key(), *it, useHelp) && m_model->isVisible(it.key());
-        it->editor->setVisible(visible);
+        it->field->setVisible(visible);
         it->label->setVisible(visible);
         if (visible) {
             groupsWithMatches.insert(it->group);
@@ -652,32 +675,20 @@ void SettingsPanel::changeEvent(QEvent *event)
         showHelp(m_helpKey);
 }
 
-void SettingsPanel::showResetMenu(const QString &key, const QPoint &globalPos)
+void SettingsPanel::refreshReset(const QString &key)
 {
+    auto it = m_rows.find(key);
     const SettingDef *d = m_model->def(key);
-    if (!d)
+    if (it == m_rows.end() || !it->reset || !d)
         return;
-    QMenu menu(this);
-    const QJsonValue def = d->def.isNull() ? QJsonValue(tr("auto")) : d->def;
-    QAction *reset = menu.addAction(tr("Reset “%1” to default (%2)").arg(d->label, formatValue(def)), this,
-                                    [this, key] { m_model->reset(key); });
-    reset->setEnabled(!m_model->isDefault(key));
-    QString group;
-    for (auto it = m_rows.begin(); it != m_rows.end(); ++it)
-        if (it.key() == key)
-            group = it->group;
-    menu.addAction(tr("Reset all in “%1”").arg(SettingsModel::groupLabel(group)), this, [this, group] {
-        for (auto it = m_rows.begin(); it != m_rows.end(); ++it)
-            if (it->group == group)
-                m_model->reset(it.key());
-    });
-    menu.addSeparator();
-    const bool any = changedCount() > 0;
-    menu.addAction(tr("Copy changed settings"), this, [this] { QApplication::clipboard()->setText(changedSettingsText()); })
-        ->setEnabled(any);
-    menu.addAction(tr("Copy as command line"), this, [this] { QApplication::clipboard()->setText(commandLineText()); })
-        ->setEnabled(any);
-    menu.exec(globalPos);
+    const bool isDefault = m_model->isDefault(key);
+    it->reset->setEnabled(!isDefault);
+    if (isDefault) {
+        it->reset->setToolTip(tr("At the default"));
+    } else {
+        const QJsonValue def = d->def.isNull() ? QJsonValue(tr("auto")) : d->def;
+        it->reset->setToolTip(tr("Reset to the default (%1)").arg(formatValue(def)));
+    }
 }
 
 void SettingsPanel::revealGroup(const QString &group)
@@ -748,7 +759,7 @@ void SettingsPanel::showHelp(const QString &key)
                        .arg(d->label.toHtmlEscaped(), d->key, d->help.toHtmlEscaped(), dim);
     if (!m_model->isDefault(key)) {
         const QJsonValue def = d->def.isNull() ? QJsonValue(tr("auto")) : d->def;
-        text += QStringLiteral("<br><i>%1</i>").arg(tr("Changed; default: %1 (right-click the label to reset)").arg(formatValue(def).toHtmlEscaped()));
+        text += QStringLiteral("<br><i>%1</i>").arg(tr("Changed; default: %1 (use the reset button to restore it)").arg(formatValue(def).toHtmlEscaped()));
     }
     if (!m_model->isEnabled(key) && !m_model->disabledReason(key).isEmpty())
         text += QStringLiteral("<br><i>%1</i>").arg(tr("Unavailable: %1").arg(m_model->disabledReason(key).toHtmlEscaped()));

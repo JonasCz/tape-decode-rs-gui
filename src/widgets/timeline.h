@@ -2,6 +2,8 @@
 // in/out handles, markers, coverage strip and an optional quality graph.
 #pragma once
 
+#include <algorithm>
+
 #include <QVector>
 #include <QWidget>
 
@@ -35,17 +37,15 @@ public:
     void clearInOut();
     void clearIn();
     void clearOut();
-    void zoomToInOut();
     // Appended to the right-click menu (nullptr = separator), e.g. go to in/out, export.
     void setExtraContextActions(const QList<QAction *> &actions) { m_extraActions = actions; }
     // The window's commands matching the right-click entries: the menu shows
     // their icons and shortcuts (entries acting on the click position) or the
-    // actions themselves (clear in/out, zoom). Any may be null.
+    // actions themselves (clear in/out). Any may be null.
     struct CommandActions
     {
         QAction *setIn = nullptr, *setOut = nullptr, *clearInOut = nullptr;
         QAction *addMarker = nullptr, *removeMarker = nullptr;
-        QAction *zoomToFit = nullptr, *zoomToInOut = nullptr;
     };
     void setCommandActions(const CommandActions &actions) { m_commands = actions; }
 
@@ -57,7 +57,7 @@ public:
     QVector<quint64> markers() const { return m_markers; }
     void setMarkers(const QVector<quint64> &markers);
     void addMarker(quint64 sample);
-    // Remove the marker nearest to `sample` (within 1 % of the view); false if none.
+    // Remove the marker nearest to `sample` (within 1 % of the capture); false if none.
     bool removeMarkerNear(quint64 sample);
 
     // Nearest marker strictly before / after `sample`; false if none.
@@ -68,8 +68,6 @@ public:
     bool showQuality() const { return m_showQuality; }
     // The user is dragging the playhead (scrubbing).
     bool isScrubbing() const { return m_drag == Drag::Playhead; }
-    void zoomToFit();
-    void zoomBy(double factor, quint64 around);
 
     static QString formatTime(quint64 sample, double rfHz, bool withMs = true);
 
@@ -89,23 +87,21 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
-    void wheelEvent(QWheelEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     QSize sizeHint() const override { return {800, m_showQuality ? 110 : kCompactHeight}; }
     QSize minimumSizeHint() const override { return {200, m_showQuality ? 90 : kCompactHeight}; }
 
 private:
     static constexpr int kCompactHeight = 44; // ruler + coverage strip + marker room
-    enum class Drag { None, Playhead, In, Out, Pan };
+    enum class Drag { None, Playhead, In, Out };
+    quint64 span() const { return std::max<quint64>(m_length, 1); } // the whole capture is always shown
     double xForSample(quint64 s) const;
     quint64 sampleForX(double x) const;
-    void clampView();
     QString hoverText(double x, double y) const;
 
     FieldIndex *m_index = nullptr;
     quint64 m_length = 0;
     double m_rfHz = 40e6;
-    quint64 m_viewBegin = 0, m_viewEnd = 1;
     quint64 m_playhead = 0;
     quint64 m_frameBegin = 0, m_frameEnd = 0;
     quint64 m_in = 0, m_out = 0;
@@ -113,8 +109,6 @@ private:
     QVector<quint64> m_markers;
     bool m_showQuality = false;
     Drag m_drag = Drag::None;
-    int m_panStartX = 0;
-    quint64 m_panStartBegin = 0;
     QList<QAction *> m_extraActions;
     CommandActions m_commands;
 };
