@@ -2,9 +2,12 @@
 // Upstream: third_party/tbc-tools/src/tbc-chroma-decoder/comb.cpp
 // Upstream commit: e57936d6615164864c6bd1560e86dce081b28b6b
 // Local changes (each marked `// LOCAL:`):
-//   - new macro LDCHROMA_HAS_ONNX (default 1 = upstream behaviour); our build defines it to 0 so ONNX Runtime is not a dependency.
+//   - Comb::FrameBuffer::split3DnnTransform(): the thread_local FFT work arrays are alignas(64). Upstream plans
+//     its FFTs on fftw_malloc()ed (SIMD-aligned) buffers but executes them (fftw_execute_dft) on these arrays,
+//     which are only 8-byte aligned: SIGSEGV (vmovapd) in FFTW builds with AVX/SSE2 codelets, e.g. Debian/Ubuntu's.
+//   - new macro LDCHROMA_HAS_ONNX (default 1 = upstream behaviour, used with ONNX Runtime); the ONNX-less build defines it to 0.
 //   - with LDCHROMA_HAS_ONNX=0 the embedded-model include and the ONNX/CUDA execution-provider helpers (anonymous namespace) are compiled out, and Comb::FrameBuffer::split3DnnTransform() takes upstream's own "nnTransform3D unavailable; falling back to 2D chroma" path.
-//   - everything else is upstream; ChromaStage reports the NN decoders (nntsc3d/nntransform3d/nnTransform3D) as unavailable.
+//   - everything else is upstream; ChromaStage then reports the NN decoders (nntsc3d/nntransform3d) as unavailable.
 // See docs/UPSTREAM.md (D6).
 // END-PROVENANCE
 /************************************************************************
@@ -972,8 +975,10 @@ bool Comb::FrameBuffer::split3DnnTransform(FrameBuffer &nextFrame, qint32 frameI
         fftw_free(planIn);
         fftw_free(planOut);
     }
-    static thread_local fftw_complex tileInput[TileElementCount];
-    static thread_local fftw_complex tileSpectrum[TileElementCount];
+    // LOCAL: aligned like the fftw_malloc() buffers the plans were made for (fftw_execute_dft
+    // needs that); plain fftw_complex arrays are only 8-byte aligned -> SIGSEGV in SIMD FFTW
+    alignas(64) static thread_local fftw_complex tileInput[TileElementCount];
+    alignas(64) static thread_local fftw_complex tileSpectrum[TileElementCount];
     auto *in = tileInput;
     auto *out = tileSpectrum;
 

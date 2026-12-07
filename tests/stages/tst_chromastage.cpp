@@ -10,6 +10,8 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <thread>
 
@@ -18,6 +20,77 @@ namespace {
 constexpr int kStartFrame = 1;  // tests the look-behind blank frames too
 constexpr int kFrames = 24;     // two DecoderPool batches (16 + 8) with -t 1
 constexpr int kBatch = 16;      // DecoderPool::DEFAULT_BATCH_SIZE
+constexpr bool kHaveOnnx = LDCHROMA_HAS_ONNX != 0; // tbc-chroma built with ONNX Runtime
+
+// Synthetic NTSC composite capture (no test data needed): colour bars of known
+// I/Q over a luma ramp, encoded with the subcarrier phase convention of
+// Comb::FrameBuffer::splitIQ() / getLinePhase(), field phase IDs 1..4.
+struct SyntheticNtsc
+{
+    VideoParams vp;
+    QVector<FieldPtr> fields;
+    static constexpr int kBars = 6;
+    static constexpr double kIq[kBars][2] = { { 0, 0 }, { 6000, 0 }, { 0, 6000 }, { -6000, 0 }, { 0, -6000 }, { 4200, 4200 } };
+
+    int barOf(int h) const
+    {
+        const int w = vp.activeVideoEnd - vp.activeVideoStart;
+        return qBound(0, (h - vp.activeVideoStart) * kBars / w, kBars - 1);
+    }
+
+    explicit SyntheticNtsc(int frames)
+    {
+        vp.system = QStringLiteral("NTSC");
+        vp.colorSystem = QStringLiteral("NTSC");
+        vp.is525 = true;
+        vp.fieldWidth = 910;
+        vp.fieldHeight = 263;
+        vp.sampleRate = 4.0 * 315.0e6 / 88.0;
+        vp.black16bIre = 15360;
+        vp.white16bIre = 51200;
+        vp.blanking16bIre = 15360;
+        vp.colourBurstStart = 74;
+        vp.colourBurstEnd = 110;
+        vp.activeVideoStart = 134;
+        vp.activeVideoEnd = 894;
+        vp.hasChroma = false; // composite: one plane, the chroma decoder runs on it
+        for (int f = 0; f < 2 * frames; ++f) {
+            auto fd = std::make_shared<FieldData>();
+            fd->seqNo = f + 1;
+            fd->isFirstField = (f % 2) == 0;
+            fd->fieldPhaseId = (f % 4) + 1;
+            const bool positiveOnEvenLines = fd->fieldPhaseId == 1 || fd->fieldPhaseId == 4;
+            fd->luma.resize(vp.fieldWidth * vp.fieldHeight);
+            for (int line = 0; line < vp.fieldHeight; ++line) {
+                const bool linePhase = (line % 2) == 0 ? positiveOnEvenLines : !positiveOnEvenLines;
+                for (int h = 0; h < vp.fieldWidth; ++h) {
+                    double v = vp.black16bIre;
+                    double ci = 0, cq = 0;
+                    if (h >= vp.colourBurstStart && h < vp.colourBurstEnd) {
+                        cq = -4000; // burst
+                    } else if (h >= vp.activeVideoStart && h < vp.activeVideoEnd) {
+                        v += 0.3 * (vp.white16bIre - vp.black16bIre)
+                             + 0.4 * (vp.white16bIre - vp.black16bIre) * (h - vp.activeVideoStart)
+                                 / (vp.activeVideoEnd - vp.activeVideoStart);
+                        ci = kIq[barOf(h)][0];
+                        cq = kIq[barOf(h)][1];
+                    }
+                    double c = 0;
+                    switch (h % 4) {
+                    case 0: c = cq; break;
+                    case 1: c = -ci; break;
+                    case 2: c = -cq; break;
+                    case 3: c = ci; break;
+                    }
+                    if (linePhase)
+                        c = -c;
+                    fd->luma[line * vp.fieldWidth + h] = static_cast<quint16>(qBound(0.0, v + c, 65535.0));
+                }
+            }
+            fields << FieldPtr(fd);
+        }
+    }
+};
 
 struct Case
 {
@@ -44,6 +117,7 @@ private slots:
     void golden();
     void displayAndPlanar();
     void concurrentStagesMatchSerial();
+    void nnTransform3d();
 
 private:
     bool m_haveData = false;
@@ -81,13 +155,21 @@ void TestChromaStage::catalogue()
     QCOMPARE(names(ChromaStage::decodersForSystem(QStringLiteral("MESECAM"))),
              (QStringList { "secam", "secam-predemod", "mono" }));
     for (const auto &d : ChromaStage::decodersForSystem(QStringLiteral("NTSC"))) {
-        QCOMPARE(d.available, d.name != QLatin1String("nntsc3d"));
+        QCOMPARE(d.available, d.name != QLatin1String("nntsc3d") || kHaveOnnx);
         if (d.name == QLatin1String("ntsc3d")) {
             QCOMPARE(d.lookBehindFrames, 1);
             QCOMPARE(d.lookAheadFrames, 1);
         }
+        if (d.name == QLatin1String("nntsc3d")) {
+            QCOMPARE(d.lookBehindFrames, 1);
+            QCOMPARE(d.lookAheadFrames, 2);
+            QCOMPARE(d.unavailableReason.isEmpty(), kHaveOnnx);
+        }
     }
-    QVERIFY(!ChromaStage::isDecoderAvailable(QStringLiteral("nntransform3d")));
+    QCOMPARE(ChromaStage::isDecoderAvailable(QStringLiteral("nntransform3d")), kHaveOnnx);
+    QString reason;
+    QVERIFY(!ChromaStage::isDecoderAvailable(QStringLiteral("nnTransform3D"), &reason)); // CUDA only
+    QVERIFY(reason.contains(QLatin1String("CUDA")));
     QCOMPARE(ChromaStage::defaultDecoder(QStringLiteral("PAL"), true), QStringLiteral("pal2d"));
     QCOMPARE(ChromaStage::defaultDecoder(QStringLiteral("PAL"), false), QStringLiteral("transform3d"));
     QCOMPARE(ChromaStage::defaultDecoder(QStringLiteral("NTSC"), true), QStringLiteral("ntsc2d"));
@@ -118,7 +200,7 @@ void TestChromaStage::configureErrors()
     QVERIFY(err.contains(QLatin1String("NTSC")));
     o.decoder = QStringLiteral("nntsc3d");
     QVERIFY(!stage.configure(vp, o, &err));
-    QVERIFY(err.contains(QLatin1String("ONNX")));
+    QVERIFY(err.contains(QLatin1String(kHaveOnnx ? "NTSC" : "ONNX")));
     o.decoder = QStringLiteral("transform3d");
     o.chromaGain = -1;
     QVERIFY(!stage.configure(vp, o, &err));
@@ -420,6 +502,77 @@ void TestChromaStage::concurrentStagesMatchSerial()
         t.join();
     for (const auto &r : results)
         QVERIFY(r == serial);
+}
+
+// NN Transform 3D (nntsc3d, ONNX Runtime) on a synthetic NTSC capture: it runs,
+// recovers the encoded chroma about as well as the 2D comb, and is not simply the
+// 2D comb (upstream falls back to that when the ONNX session cannot be created).
+void TestChromaStage::nnTransform3d()
+{
+    SyntheticNtsc cap(4);
+    QString err;
+    ChromaStage nn;
+    ChromaOptions o;
+    o.decoder = QStringLiteral("nntsc3d");
+    if (!kHaveOnnx) {
+        QVERIFY(!nn.configure(cap.vp, o, &err));
+        QVERIFY(err.contains(QLatin1String("ONNX")));
+        QSKIP("built without ONNX Runtime");
+    }
+    QVERIFY2(nn.configure(cap.vp, o, &err), qPrintable(err));
+    QCOMPARE(nn.chromaDecoderName(), QStringLiteral("nntsc3d"));
+    QCOMPARE(nn.getLookBehind(), 1);
+    QCOMPARE(nn.getLookAhead(), 2);
+    ChromaStage comb2d;
+    o.decoder = QStringLiteral("ntsc2d");
+    QVERIFY2(comb2d.configure(cap.vp, o, &err), qPrintable(err));
+
+    // frame 1 (look-behind frame 0, look-ahead frames 2 and 3); one frame takes seconds on the CPU
+    const int start = 2 * nn.getLookBehind(), end = start + 2;
+    QVector<ComponentFrame> nnFrames, combFrames;
+    QVERIFY2(nn.decodeFrames(cap.fields, start, end, nnFrames, &err), qPrintable(err));
+    QVERIFY2(comb2d.decodeFrames(cap.fields, start, end, combFrames, &err), qPrintable(err));
+    QCOMPARE(nnFrames.size(), 1);
+
+    const auto &p = nn.videoParameters();
+    double maxDiff = 0;
+    for (int fr = 0; fr < nnFrames.size(); ++fr) {
+        // mean I/Q per bar, away from the bar edges and the top/bottom lines
+        double sum[SyntheticNtsc::kBars][2] = {}, sum2d[SyntheticNtsc::kBars][2] = {};
+        int n[SyntheticNtsc::kBars] = {};
+        for (int line = p.firstActiveFrameLine + 8; line < p.lastActiveFrameLine - 8; ++line) {
+            for (int h = p.activeVideoStart; h < p.activeVideoEnd; ++h) {
+                const double nu = nnFrames[fr].u(line)[h], nv = nnFrames[fr].v(line)[h];
+                QVERIFY(std::isfinite(nu) && std::isfinite(nv) && std::isfinite(nnFrames[fr].y(line)[h]));
+                maxDiff = std::max({ maxDiff, std::abs(nu - combFrames[fr].u(line)[h]),
+                                     std::abs(nv - combFrames[fr].v(line)[h]) });
+                const int b = cap.barOf(h);
+                if (b != cap.barOf(h - 16) || b != cap.barOf(h + 16))
+                    continue;
+                sum[b][0] += nu;
+                sum[b][1] += nv;
+                sum2d[b][0] += combFrames[fr].u(line)[h];
+                sum2d[b][1] += combFrames[fr].v(line)[h];
+                ++n[b];
+            }
+        }
+        for (int b = 0; b < SyntheticNtsc::kBars; ++b) {
+            QVERIFY(n[b] > 0);
+            for (int c = 0; c < 2; ++c) {
+                const double got = sum[b][c] / n[b], ref = sum2d[b][c] / n[b];
+                // the 2D comb's level for this bar; the NN must agree within 10 % of full scale
+                QVERIFY2(std::abs(got - ref) < 0.1 * 6000,
+                         qPrintable(QStringLiteral("frame %1 bar %2 %3: nn %4, 2d %5")
+                                        .arg(fr).arg(b).arg(c ? "Q" : "I").arg(got).arg(ref)));
+            }
+        }
+    }
+    QVERIFY2(maxDiff > 1.0, "NN Transform 3D output equals the 2D comb (ONNX session fell back?)");
+
+    // display / export conversion works on the result
+    OutputFrame of;
+    nn.convert(nnFrames[0], of);
+    QCOMPARE(of.size(), nn.outputWidth() * nn.outputHeight() * 3);
 }
 
 QTEST_GUILESS_MAIN(TestChromaStage)

@@ -57,7 +57,7 @@
   "type": "enum",
   "default": "auto",
   "consumer": "chroma",
-  "help": "Chroma decoder; auto = tbc-video-export's default for the system (PAL Y/C: pal2d, NTSC Y/C: ntsc2d, SECAM: secam). (tbc-chroma-decoder --decoder)",
+  "help": "Chroma decoder; auto = tbc-video-export's default for the system (PAL Y/C: pal2d, NTSC Y/C: ntsc2d, SECAM: secam). NTSC NN Transform 3D (nntsc3d) runs tbc-tools' neural-network 3D chroma filter with the bundled ONNX Runtime on the CPU; it is much slower than the comb filters. (tbc-chroma-decoder --decoder)",
   "choices": [
    "auto",
    "pal2d",
@@ -67,6 +67,7 @@
    "ntsc2d",
    "ntsc3d",
    "ntsc3dnoadapt",
+   "nntsc3d",
    "mono",
    "secam",
    "secam-predemod"
@@ -80,6 +81,7 @@
    "ntsc2d": "NTSC 2D comb",
    "ntsc3d": "NTSC 3D comb",
    "ntsc3dnoadapt": "NTSC 3D (non-adaptive)",
+   "nntsc3d": "NTSC NN Transform 3D (ONNX)",
    "mono": "Mono",
    "secam": "SECAM",
    "secam-predemod": "SECAM (pre-demodulated)"

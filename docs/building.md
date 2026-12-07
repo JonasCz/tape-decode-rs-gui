@@ -21,6 +21,7 @@ Everything below puts its output in `build/<os>-<arch>/` (`linux-x86_64`, `linux
 | `build/<platform>/installer/` | the installer (one `.deb`, `.pkg` or `-setup.exe`) |
 | `build/ffmpeg-<platform>/` | the static ffmpeg from `scripts/build-ffmpeg.sh` (`bin/ffmpeg[.exe]`) |
 | `build/ffmpeg-src/` | the downloaded ffmpeg source tarball |
+| `build/onnxruntime/` | the pinned ONNX Runtime release archive and its extracted files ([ONNX Runtime](#onnx-runtime)) |
 
 All of `build/` is git-ignored.
 
@@ -61,7 +62,7 @@ A system ffmpeg is dynamically linked, so the libraries it needs are added to th
 Build the release package on the oldest distribution to support (CI: Ubuntu 22.04): the minimum glibc and
 Qt versions in `Depends:` follow from where it is built.
 
-The package installs `/usr/lib/tape-decode-gui/{tape-decode-gui,ffmpeg}`, a symlink `/usr/bin/tape-decode-gui`,
+The package installs `/usr/lib/tape-decode-gui/{tape-decode-gui,ffmpeg,libonnxruntime.so.1}`, a symlink `/usr/bin/tape-decode-gui`,
 the `.desktop` file, icons and a MIME type for `.tdproj` project files.
 
 ## macOS (Apple Silicon or Intel, macOS 15+)
@@ -118,6 +119,38 @@ with `libx264` and `libx265`; otherwise LGPL-only (`--lgpl` forces that, `--gpl`
 macOS and Windows builds also get the OS's hardware H.264/HEVC encoders. The build takes a few minutes
 (`--jobs N`), and is skipped when `build/ffmpeg-<platform>` is current (its `build-script.sha256` matches the
 script).
+
+## ONNX Runtime
+
+tbc-tools' NTSC **NN Transform 3D** chroma decoder (`nntsc3d`, settings: *Chroma decoder*) runs a small
+neural network with [ONNX Runtime](https://github.com/microsoft/onnxruntime). The build uses Microsoft's
+official prebuilt **CPU** release, version 1.23.2 (the newest with a macOS x86_64 build), for each platform:
+`cmake/OnnxRuntime.cmake` pins the archive names and SHA-256 sums, downloads the platform's archive from
+GitHub into `build/onnxruntime/` at configure time (or `scripts/install-deps.sh|ps1` do it ahead:
+`cmake -P cmake/OnnxRuntime.cmake`), verifies it and extracts the headers, the shared library, `LICENSE`
+(MIT) and `ThirdPartyNotices.txt`. The model itself is embedded into the program from the tbc-tools
+submodule, as upstream does.
+
+| CMake option | Default | |
+|---|---|---|
+| `TDGUI_WITH_ONNXRUNTIME` | `AUTO` (or the environment variable of that name; CI sets `ON`) | `AUTO`: use it when available, else build without it with a warning; `ON`: required; `OFF`: build without |
+| `TDGUI_ONNXRUNTIME_DIR` | empty | an extracted ONNX Runtime release (`include/`, `lib/`) to use instead of the download (offline builds) |
+| `TDGUI_ONNXRUNTIME_CACHE` | `<source>/build/onnxruntime` | download folder, shared by all build directories |
+
+Without ONNX Runtime everything else works the same; the NN decoder is then not offered (the *Chroma decoder*
+help says why). `docs/UPSTREAM.md` D6 describes how tbc-tools' `comb.cpp` is built in both cases.
+
+The build copies the library next to the program (`libonnxruntime.so.1` with run path `$ORIGIN` on Linux;
+`onnxruntime.dll` on Windows, also next to the test programs) or into `Contents/Frameworks` of the `.app`
+(run path `@executable_path/../Frameworks`), so the build-tree program runs as is. The package scripts take it
+from there: the `.deb` installs it as `/usr/lib/tape-decode-gui/libonnxruntime.so.1` (its licence is in
+`/usr/share/doc/tape-decode-gui/copyright`), the macOS bundle keeps it in `Contents/Frameworks` (signed with
+the rest; licence in `Contents/Resources/licenses/onnxruntime`), and the Windows installer puts it next to the
+`.exe` together with the Visual C++ runtime DLLs it needs (`msvcp140*.dll`, `vcruntime140*.dll`, from Visual
+Studio's redistributable folder) and `licenses\onnxruntime`.
+
+At run time the decoder uses ONNX Runtime's CPU provider (`LDDECODE_NNTRANSFORM3D_PROVIDER=cpu` unless set;
+`coreml` can be tried on macOS) with its default thread count (`LDDECODE_NNTRANSFORM3D_THREADS` overrides it).
 
 ## Headless GUI checks
 

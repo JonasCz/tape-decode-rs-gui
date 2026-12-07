@@ -3,7 +3,8 @@
 #
 # Installs what scripts/build.sh, scripts/build-ffmpeg.sh and the package scripts need, on
 # Debian/Ubuntu (apt, with sudo unless root) or macOS (Homebrew; the Xcode Command Line Tools
-# must already be installed), plus Rust (stable, via rustup) on both. Installs only what is
+# must already be installed), plus Rust (stable, via rustup) on both, and fetches the pinned
+# ONNX Runtime release into build/onnxruntime (cmake/OnnxRuntime.cmake). Installs only what is
 # missing. The Windows counterpart is scripts/install-deps.ps1. See docs/building.md.
 #
 # Usage:
@@ -93,4 +94,12 @@ case "$(uname -s)" in
     *) die "unsupported OS '$(uname -s)' (Windows: scripts\\install-deps.ps1)" ;;
 esac
 install_rust
+
+# ONNX Runtime (NN Transform 3D chroma decoder): Microsoft's prebuilt release, pinned in
+# cmake/OnnxRuntime.cmake, fetched into build/onnxruntime (the CMake configure step does the
+# same when it is missing; without it the build has no NN decoder).
+if command -v cmake >/dev/null 2>&1; then
+    cmake -P "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/cmake/OnnxRuntime.cmake" ||
+        echo "install-deps.sh: warning: could not fetch ONNX Runtime (the configure step retries)" >&2
+fi
 echo "Done."

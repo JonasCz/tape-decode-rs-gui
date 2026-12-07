@@ -116,6 +116,8 @@ jobs:
         include: ${{ fromJSON(needs.setup.outputs.matrix) }}
     env:
       SKIP_TESTS: ${{ !inputs.run_tests }}
+      # the installers must have the NN Transform 3D chroma decoder: fail instead of building without
+      TDGUI_WITH_ONNXRUNTIME: "ON"
     steps:
       # tbc-tools is large: the submodules are fetched shallow (checkout passes --depth=1 for them)
       - uses: actions/checkout@v5
@@ -147,6 +149,14 @@ jobs:
           key: ffmpeg-src-${{ hashFiles('scripts/build-ffmpeg.sh') }}
           restore-keys: ffmpeg-src-
           enableCrossOsArchive: true
+
+      # ONNX Runtime: Microsoft's prebuilt release archive (pinned version and SHA-256 in
+      # cmake/OnnxRuntime.cmake, which downloads it into build/onnxruntime when missing).
+      - name: Cache ONNX Runtime
+        uses: actions/cache@v5
+        with:
+          path: build/onnxruntime
+          key: onnxruntime-${{ matrix.platform }}-${{ hashFiles('cmake/OnnxRuntime.cmake') }}
 
       # Rust: the registry downloads, and the Corrosion target directory (the dependencies are
       # reused; the app's own crate is rebuilt).

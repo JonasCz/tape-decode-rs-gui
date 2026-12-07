@@ -123,13 +123,15 @@ Fields with an *auto* or empty value use the profile's value (for example `Notch
 | Dropout detection | Detection off, thresholds (fractional, absolute), hysteresis |
 | Decode output | Luma only (skip chroma) |
 | Preview quality | Luma only in preview, 2D chroma decoder in preview, frames decoded ahead (default 50), preview decode threads (0 = automatic). Never applied to export. |
-| Chroma decoder (preview + export) | Decoder (`auto`, `pal2d`, `transform2d`, `transform3d`, `ntsc1d`, `ntsc2d`, `ntsc3d`, `ntsc3dnoadapt`, `mono`, `secam`, `secam-predemod`), luma decoder (for separate Y/C), chroma gain and phase, luma and chroma NR, transform threshold, simple PAL, NTSC phase compensation, adaptive threshold, SECAM first line red |
+| Chroma decoder (preview + export) | Decoder (`auto`, `pal2d`, `transform2d`, `transform3d`, `ntsc1d`, `ntsc2d`, `ntsc3d`, `ntsc3dnoadapt`, `nntsc3d`, `mono`, `secam`, `secam-predemod`), luma decoder (for separate Y/C), chroma gain and phase, luma and chroma NR, transform threshold, simple PAL, NTSC phase compensation, adaptive threshold, SECAM first line red |
 | Framing | Pad, full frame, first/last active frame line, reverse field order |
 | Dropout correction | Corrector (`none` or `tbc`), inter-field mode (`none`, `luma`, `chroma`, `combined`), overcorrect (`auto`, `off`, `on`), show correction in preview |
 | Export | Profile, hardware encoder, luma only, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, checksum, side outputs, decode/chroma/ffmpeg threads |
 | Audio | Output rate, bit depth, audio profile |
 
-The `auto` chroma decoder follows tbc-video-export's choice for the system. The input format and rate are set
+The `auto` chroma decoder follows tbc-video-export's choice for the system. `nntsc3d` (*NTSC NN Transform 3D*) is tbc-tools' neural-network 3D chroma filter for NTSC, run with the
+bundled ONNX Runtime on the CPU. It is much slower than the comb filters, so the preview may lag (*2D chroma decoder in preview* replaces it with `ntsc2d` there; the export always uses it).
+Builds without ONNX Runtime do not offer it. The input format and rate are set
 when opening and are not shown in the panel.
 
 ### Link rules

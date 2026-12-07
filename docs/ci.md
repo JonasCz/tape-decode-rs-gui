@@ -64,6 +64,7 @@ native runners finish at about the same time as the slowest one.
 | Cargo registry (`~/.cargo/registry/{index,cache}`, `~/.cargo/git/db`) | platform + hash of `rust/**/Cargo.lock`; falls back to an older entry | the crate downloads |
 | Cargo target, `build/<platform>/cmake/cargo` | platform + hash of `rust/**/Cargo.{lock,toml}`; falls back to an older entry | the compiled dependencies of the Rust core (the core crate itself is rebuilt) |
 | MSYS2 packages (pacman's download cache), Windows | platform + hash of `scripts/install-deps.ps1`; falls back to an older entry | the pacman downloads (Qt is large) |
+| ONNX Runtime release archive, `build/onnxruntime` | platform + hash of `cmake/OnnxRuntime.cmake` | the download (8-80 MB); the build job sets `TDGUI_WITH_ONNXRUNTIME=ON`, so a failed download fails the build instead of shipping an installer without the NN chroma decoder |
 | Homebrew downloads, macOS | platform + hash of `scripts/install-deps.sh` | the bottles |
 
 The package scripts check the cached ffmpeg themselves (`build-script.sha256` in its folder), so a stale cache is

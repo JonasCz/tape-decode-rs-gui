@@ -1,5 +1,7 @@
 #include "settings/settingsmodel.h"
 
+#include "stages/chromastage.h"
+
 #include <QFile>
 #include <QJsonDocument>
 
@@ -265,5 +267,20 @@ void SettingsModel::loadBuiltinSchemas()
         QFile f(res);
         if (f.open(QIODevice::ReadOnly))
             loadSchema(f.readAll());
+    }
+    // Chroma decoders this build does not have (NN Transform 3D without ONNX
+    // Runtime) are not offered; the help says why.
+    for (SettingDef &d : m_defs) {
+        if (d.key != QLatin1String("chroma_decoder"))
+            continue;
+        for (int i = d.choices.size() - 1; i >= 0; --i) {
+            QString reason;
+            if (d.choices[i] == QLatin1String("auto") || ChromaStage::isDecoderAvailable(d.choices[i], &reason))
+                continue;
+            d.help += QStringLiteral(" Not available in this build: %1.").arg(reason);
+            d.choices.removeAt(i);
+            if (i < d.choiceLabels.size())
+                d.choiceLabels.removeAt(i);
+        }
     }
 }
