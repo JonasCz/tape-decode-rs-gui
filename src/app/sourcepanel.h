@@ -1,14 +1,16 @@
-// The top of the settings dock: the RF capture ("Source": file, input format,
-// RF rate, tape profile, what the file looks like with them) and its
-// same-clock audio ("Audio": sidecar file, HiFi RF capture, A/V offset).
-// Replaces the former Open dialog: MainWindow opens the capture as soon as a
-// file is chosen and reopens it when the format or rate changes.
+// The top of the Decode Settings dock: the Preset row, the RF capture
+// ("Source": file, sample format, sample rate, tape System and Format, what
+// the file looks like with them) and its same-clock audio ("Audio Tracks":
+// sidecar file, HiFi RF capture, A/V offset). Replaces the former Open
+// dialog: MainWindow opens the capture as soon as a file is chosen and
+// reopens it when the sample format or rate changes.
 #pragma once
 
 #include <QTimer>
 #include <QWidget>
 
 #include "engine/tdcore.h"
+#include "settings/rowlayout.h"
 
 class QComboBox;
 class QDoubleSpinBox;
@@ -16,6 +18,7 @@ class QGridLayout;
 class QLabel;
 class QLineEdit;
 class QToolButton;
+class PathField;
 
 class SourcePanel : public QWidget
 {
@@ -23,16 +26,22 @@ class SourcePanel : public QWidget
 public:
     explicit SourcePanel(QWidget *parent = nullptr);
 
-    // The tape profile combo and its ⋯ menu button (owned by MainWindow).
-    void setProfileWidgets(QComboBox *combo, QToolButton *menuButton);
+    // The Preset combo and its ▾ menu button (owned by MainWindow): the first row.
+    void setPresetWidgets(QComboBox *combo, QToolButton *menuButton);
 
     // Shows a capture's file, format and rate (no signals).
     void setInput(const QString &path, td::InputFormat format, double rfHz);
     QString path() const;
     td::InputFormat format() const;
     double rfHz() const;
-    // The second summary line: what was guessed.
+    // What was guessed from the file name that should be checked (shown as a
+    // warning under the fields); empty: nothing to check.
     void setHint(const QString &hint);
+
+    // The tape profile shown by the System and Format combos: a built-in name
+    // or a profile file path (no signals).
+    void setTapeProfile(const QString &key);
+    QString tapeProfile() const { return m_tape; }
 
     // The audio fields show the open capture's tracks (no signals).
     void setSidecarPath(const QString &path);
@@ -41,41 +50,54 @@ public:
     QDoubleSpinBox *offsetBox() const { return m_offset; }
     QLabel *offsetLabel() const { return m_offsetLabel; }
 
-    // Expand the Source section and put the focus on the input format.
+    // Expand the Source section and put the focus on the sample format.
     void reveal();
 
     // QSettings "open/format", "open/rateMHz": the values a new file starts from.
     void rememberInput() const;
 
 signals:
-    void browseRequested();                 // the folder button of the file row
-    void pathEntered(const QString &path);  // Enter in the file field
-    void inputChanged();                    // format or rate changed by the user
-    void sidecarChosen(const QString &path); // empty: remove the sidecar track
-    void hifiChosen(const QString &path);    // empty: remove the HiFi track
+    void browseRequested();                    // the folder button of the file row
+    void pathEntered(const QString &path);     // Enter in the file field
+    void inputChanged();                       // format or rate changed by the user
+    void tapeProfileChosen(const QString &key); // System / Format / Custom Profile File…
+    void sidecarChosen(const QString &path);   // empty: remove the sidecar track
+    void hifiChosen(const QString &path);      // empty: remove the HiFi track
 
 private:
-    QWidget *addSection(const QString &key, const QString &title, QGridLayout **grid);
-    QLineEdit *addFileRow(QGridLayout *grid, int row, const QString &label, const QString &tip, QToolButton **button);
     void updateSummary();
+    void updateRowsVisible();
+    void fillTapeCombos();
+    void systemActivated(int index);
+    void formatActivated(int index);
     void browseSidecar();
     void browseHiFi();
+    void updateAudioSection();
 
-    QLineEdit *m_path = nullptr;
+    rowlayout::Section m_sourceSection, m_audioSection;
+    QWidget *m_presetRow = nullptr;
+    QGridLayout *m_presetGrid = nullptr;
+    PathField *m_path = nullptr;
     QComboBox *m_format = nullptr;
     QDoubleSpinBox *m_rate = nullptr;
-    QGridLayout *m_sourceGrid = nullptr;
+    QList<QWidget *> m_inputRow; // format and rate rows: only with a file
+    QComboBox *m_system = nullptr;
+    QComboBox *m_tapeFormat = nullptr;
+    QString m_tape;              // the tape profile shown
+    QString m_tapeNote;          // why the format changed with the system
     QLabel *m_summary = nullptr;
+    QLabel *m_hintLabel = nullptr;
     QString m_hint;
-    QLineEdit *m_sidecar = nullptr;
-    QLineEdit *m_hifi = nullptr;
+    PathField *m_sidecar = nullptr;
+    PathField *m_hifi = nullptr;
     QToolButton *m_sidecarButton = nullptr;
     QToolButton *m_hifiButton = nullptr;
     QLabel *m_hifiSummary = nullptr;
     QDoubleSpinBox *m_offset = nullptr;
     QLabel *m_offsetLabel = nullptr;
-    QToolButton *m_sourceHeader = nullptr;
     QString m_sidecarShown, m_hifiShown; // what the tracks are (setSidecarPath/setHiFiPath)
+    bool m_captureOpen = false;
+    bool m_hadTracks = false;
     QTimer m_inputTimer;                 // debounces rate steps
     bool m_updating = false;
 };

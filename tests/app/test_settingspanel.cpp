@@ -1,9 +1,19 @@
-// Settings panel: changed count, "Changed only" filter, copy text / command line.
+// Settings panel: changed count, "Changed Only" filter, copy text / command
+// line; inverted and machine-level settings; tape profile names (System +
+// Format); presets.
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QSignalSpy>
+#include <QStandardPaths>
 #include <QtTest>
 #include <QToolButton>
 
+#include "app/profiles.h"
+#include "engine/tdcore.h"
 #include "settings/settingsmodel.h"
 #include "settings/settingspanel.h"
+#include "settings/spinboxes.h"
 #include "settings/stageoptions.h"
 #include "stages/chromastage.h"
 
@@ -23,6 +33,8 @@ private slots:
         QCOMPARE(p.changedCount(), 2);
         const QString text = p.changedSettingsText();
         QVERIFY2(text.contains(QStringLiteral("Sharpness: 20")), qPrintable(text));
+        // no_comb = true is shown as its positive: "Chroma comb" off.
+        QVERIFY2(text.contains(QStringLiteral("Chroma comb: Off")), qPrintable(text));
         QCOMPARE(text.count(QLatin1Char('\n')), 1);
         m.reset(QStringLiteral("sharpness"));
         QCOMPARE(p.changedCount(), 1);
@@ -94,6 +106,215 @@ private slots:
         m.setValue(QStringLiteral("preview_chroma_2d"), true);
         QCOMPARE(stageoptions::chroma(m, vp, true).decoder, QStringLiteral("ntsc2d"));
         QCOMPARE(stageoptions::chroma(m, vp, false).decoder, QStringLiteral("nntsc3d"));
+    }
+    void initTestCase()
+    {
+        QStandardPaths::setTestModeEnabled(true); // presets go to a test folder
+    }
+    // Negative options ("no_comb") are ticked when the value is false.
+    void invertedCheckBoxes()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        SettingsPanel p(&m);
+        const SettingDef *d = m.def(QStringLiteral("no_comb"));
+        QVERIFY(d && d->invert);
+        QCOMPARE(d->label, QStringLiteral("Chroma comb"));
+        QCheckBox *box = nullptr;
+        for (QCheckBox *b : p.findChildren<QCheckBox *>())
+            if (b->property("tdgui_key").toString() == QLatin1String("no_comb"))
+                box = b;
+        QVERIFY(box);
+        QVERIFY(box->isChecked()); // default false = comb on
+        box->setChecked(false);
+        QCOMPARE(m.value(QStringLiteral("no_comb")).toBool(), true);
+        m.reset(QStringLiteral("no_comb"));
+        QVERIFY(box->isChecked());
+        QVERIFY(p.commandLineText().isEmpty() == false);
+        m.setValue(QStringLiteral("no_comb"), true);
+        QVERIFY(p.commandLineText().contains(QStringLiteral("--no-comb"))); // the CLI is unchanged
+    }
+    // Machine-level settings: not in the panel, presets or Reset All.
+    void machineSettings()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        SettingsPanel p(&m);
+        for (const QString &key : {QStringLiteral("export_ffmpeg_path"), QStringLiteral("preview_threads"), QStringLiteral("export_decode_threads"),
+                                   QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"),
+                                   QStringLiteral("playback_buffer_seconds"), QStringLiteral("preview_cache_frames"),
+                                   QStringLiteral("export_min_free_gb")})
+            QVERIFY2(m.isMachine(key), qPrintable(key));
+        QVERIFY(!m.isMachine(QStringLiteral("sharpness")));
+        for (QWidget *w : p.findChildren<QWidget *>())
+            QVERIFY(w->property("tdgui_key").toString() != QLatin1String("preview_threads"));
+        m.setValue(QStringLiteral("export_decode_threads"), 8);
+        m.setValue(QStringLiteral("sharpness"), 5);
+        QCOMPARE(p.changedCount(), 1);
+        QVERIFY(!m.presetValues().contains(QStringLiteral("export_decode_threads")));
+        QVERIFY(m.machineValues().contains(QStringLiteral("export_decode_threads")));
+        QVERIFY(m.allValues().contains(QStringLiteral("export_decode_threads"))); // projects / job specs keep them
+        m.resetAll();
+        QVERIFY(m.isDefault(QStringLiteral("sharpness")));
+        QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 8);
+        // Locked (MainWindow): projects and presets do not change them; setValue does.
+        m.setMachineValuesLocked(true);
+        m.setValues(QJsonObject{{"export_decode_threads", 2}, {"sharpness", 7}});
+        QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 8);
+        QCOMPARE(m.value(QStringLiteral("sharpness")).toInt(), 7);
+        m.setValue(QStringLiteral("export_decode_threads"), 3);
+        QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 3);
+        m.resetMachine();
+        QVERIFY(m.isDefault(QStringLiteral("export_decode_threads")));
+    }
+    void groupsInPipelineOrder()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        const QStringList g = m.groups();
+        const QStringList want{QStringLiteral("rf_demod"), QStringLiteral("sync_tbc"), QStringLiteral("chroma_decode"),
+                               QStringLiteral("dropouts"), QStringLiteral("dropout_correction"), QStringLiteral("chroma_decoder"),
+                               QStringLiteral("framing"), QStringLiteral("output"), QStringLiteral("preview"),
+                               QStringLiteral("export"), QStringLiteral("audio")};
+        int last = -1;
+        for (const QString &k : want) {
+            const int i = int(g.indexOf(k));
+            QVERIFY2(i > last, qPrintable(k));
+            last = i;
+        }
+        QCOMPARE(SettingsModel::groupLabel(QStringLiteral("sync_tbc")), QStringLiteral("Sync & Time Base"));
+    }
+    void valueTexts()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        QCOMPARE(SettingsModel::valueText(*m.def(QStringLiteral("notch")), 1.4), QStringLiteral("1.4 MHz"));
+        QCOMPARE(SettingsModel::valueText(*m.def(QStringLiteral("notch")), QJsonValue()), QStringLiteral("Off"));
+        QCOMPARE(SettingsModel::valueText(*m.def(QStringLiteral("cafc")), QJsonValue()), QStringLiteral("Auto"));
+        QCOMPARE(SettingsModel::valueText(*m.def(QStringLiteral("chroma_trap")), true), QStringLiteral("On"));
+        QCOMPARE(m.changeSummary(QJsonObject{}, QJsonObject{{"sharpness", 10}, {"cafc", false}}),
+                 QStringLiteral("Sharpness = 10, Chroma AFC = Off"));
+        QCOMPARE(m.changeSummary(QJsonObject{{"sharpness", 10}}, QJsonObject{{"sharpness", 10}}), QString());
+        TrimmedDoubleSpinBox spin;
+        spin.setDecimals(4);
+        spin.setRange(0, 100);
+        spin.setSuffix(QStringLiteral(" MHz"));
+        spin.setValue(20);
+        QCOMPARE(spin.text(), QStringLiteral("20 MHz"));
+        spin.setValue(28.636);
+        QCOMPARE(spin.text(), QStringLiteral("28.636 MHz"));
+        QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(0.05), 2);
+        QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(1), 0);
+    }
+    // Tape profile IDs as System + Format.
+    void tapeProfileNames()
+    {
+        struct Case
+        {
+            const char *id, *system, *format, *family;
+        };
+        const Case cases[] = {
+            {"PAL_VHS", "PAL", "VHS", "VHS"},
+            {"PAL_VHS_LP", "PAL", "VHS (LP)", "VHS"},
+            {"NTSC_HI8_EP", "NTSC", "Hi8 (EP)", "Hi8"},
+            {"PAL_SVHS_ET", "PAL", "S-VHS ET", "S-VHS"},
+            {"PAL_UMATIC_HI", "PAL", "U-matic (High Band)", "U-matic"},
+            {"PAL_UMATIC_SP", "PAL", "U-matic SP", "U-matic"},
+            {"MESECAM_VHS", "MESECAM", "VHS", "VHS"},
+            {"MPAL_VHS_EP", "PAL-M", "VHS (EP)", "VHS"},
+            {"NLINHA_VHS_LP", "PAL-N", "VHS (LP)", "VHS"},
+            {"SECAM_VHS", "SECAM", "VHS", "VHS"},
+            {"405_BETAMAX", "405-line", "Betamax", "Betamax"},
+            {"819_QUADRUPLEX", "819-line", "Quadruplex", "Quadruplex"},
+            {"PAL_VIDEO2000_VP", "PAL", "Video 2000 (VP)", "Video 2000"},
+            {"NTSC_BETAMAX_HIFI", "NTSC", "Betamax HiFi", "Betamax"},
+            {"NTSC_SUPERBETA", "NTSC", "SuperBeta", "SuperBeta"},
+            {"NTSC_VHD", "NTSC", "VHD", "VHD"},
+            {"PAL_EIAJ", "PAL", "EIAJ", "EIAJ"},
+            {"PAL_VCR_LP", "PAL", "VCR (LP)", "VCR"},
+            {"PAL_TYPEB", "PAL", "1\" Type B", "1\" Type B"},
+            {"NTSC_TYPEC", "NTSC", "1\" Type C", "1\" Type C"},
+        };
+        for (const Case &c : cases) {
+            const profiles::TapeInfo t = profiles::describe(QString::fromUtf8(c.id));
+            QCOMPARE(t.system, QString::fromUtf8(c.system));
+            QCOMPARE(t.format, QString::fromUtf8(c.format));
+            QCOMPARE(t.family, QString::fromUtf8(c.family));
+            QVERIFY2(t.known, c.id);
+        }
+        // Unknown IDs still get a system and a format.
+        const profiles::TapeInfo u = profiles::describe(QStringLiteral("ZZ_NEWTAPE_XP"));
+        QCOMPARE(u.system, QStringLiteral("ZZ"));
+        QVERIFY(u.format.startsWith(QStringLiteral("Newtape")));
+        QVERIFY(!u.known);
+        QCOMPARE(profiles::describe(QStringLiteral("WEIRD")).format, QStringLiteral("WEIRD"));
+        QCOMPARE(profiles::tapeDisplayName(QStringLiteral("PAL_VHS_LP")), QStringLiteral("PAL VHS (LP)"));
+        QCOMPARE(profiles::tapeDisplayName(QStringLiteral("/x/my.json")), QStringLiteral("my.json"));
+
+        // Every built-in profile is recognised and has its own System + Format.
+        const QStringList ids = td::profileNames();
+        QVERIFY(ids.size() > 20);
+        QSet<QString> seen;
+        for (const QString &id : ids) {
+            const profiles::TapeInfo t = profiles::describe(id);
+            QVERIFY2(t.known, qPrintable(id));
+            const QString pair = t.system + QLatin1Char('|') + t.format;
+            QVERIFY2(!seen.contains(pair), qPrintable(pair));
+            seen.insert(pair);
+        }
+        const QStringList systems = profiles::systems(ids);
+        QCOMPARE(systems.value(0), QStringLiteral("PAL"));
+        QCOMPARE(systems.value(1), QStringLiteral("NTSC"));
+        QCOMPARE(profiles::formats(QStringLiteral("PAL"), ids).first().format, QStringLiteral("VHS"));
+
+        // System change: keep the format, else the family, else VHS.
+        QString note;
+        QCOMPARE(profiles::pickForSystem(QStringLiteral("NTSC"), QStringLiteral("PAL_HI8_LP"), ids, &note), QStringLiteral("NTSC_HI8_LP"));
+        QVERIFY(note.isEmpty());
+        QCOMPARE(profiles::pickForSystem(QStringLiteral("NTSC"), QStringLiteral("PAL_VIDEO2000_VP"), ids, &note), QStringLiteral("NTSC_VHS"));
+        QVERIFY(!note.isEmpty());
+        QCOMPARE(profiles::pickForSystem(QStringLiteral("MESECAM"), QStringLiteral("PAL_VHS_EP"), ids, &note), QStringLiteral("MESECAM_VHS"));
+        QVERIFY(note.contains(QStringLiteral("VHS (EP)")));
+        QCOMPARE(profiles::pickForSystem(QStringLiteral("405-line"), QStringLiteral("PAL_VHS"), ids, &note), QStringLiteral("405_BETAMAX"));
+    }
+    void presets()
+    {
+        QDir(profiles::presetDir()).removeRecursively();
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        QWidget window;
+        profiles::PresetController c(&m, &window);
+        c.setTapeProfile(QStringLiteral("PAL_VHS"));
+        QCOMPARE(c.displayName(), QStringLiteral("Default"));
+        m.setValue(QStringLiteral("sharpness"), 20);
+        QVERIFY(c.isModified());
+        QCOMPARE(c.combo()->currentText(), QStringLiteral("Default (Modified)"));
+        m.setValue(QStringLiteral("export_decode_threads"), 9); // machine-level: no effect on presets
+        profiles::Preset p;
+        p.base = QStringLiteral("NTSC_VHS");
+        p.settings = QJsonObject{{"sharpness", 30}, {"export_decode_threads", 1}};
+        QVERIFY(profiles::savePresetFile(profiles::presetPath(QStringLiteral("Test preset")), p, nullptr));
+        QSignalSpy tape(&c, &profiles::PresetController::tapeProfileRequested);
+        c.selectPreset(QStringLiteral("Test preset"));
+        QCOMPARE(m.value(QStringLiteral("sharpness")).toInt(), 30);
+        QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 9);
+        QCOMPARE(tape.size(), 1);
+        QCOMPARE(tape.first().first().toString(), QStringLiteral("NTSC_VHS"));
+        QVERIFY(c.isModified()); // the tape profile is still PAL_VHS
+        c.setTapeProfile(QStringLiteral("NTSC_VHS"));
+        QVERIFY(!c.isModified());
+        QCOMPARE(c.combo()->currentText(), QStringLiteral("Test preset"));
+        m.setValue(QStringLiteral("sharpness"), 31);
+        QCOMPARE(c.displayName(), QStringLiteral("Test preset (Modified)"));
+        c.revertToSaved();
+        QCOMPARE(m.value(QStringLiteral("sharpness")).toInt(), 30);
+        QVERIFY(!c.isModified());
+        c.selectPreset(QString()); // Default: everything at its default
+        QVERIFY(m.isDefault(QStringLiteral("sharpness")));
+        QVERIFY(!c.isModified());
+        QCOMPARE(profiles::legacyPresetName(QStringLiteral("user:Old")), QStringLiteral("Old"));
+        QVERIFY(profiles::legacyPresetName(QStringLiteral("PAL_VHS")).isEmpty());
+        QDir(profiles::presetDir()).removeRecursively();
     }
 };
 

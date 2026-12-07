@@ -25,13 +25,15 @@ struct InputGuess
 // Format and rate for `path`, starting from `format`/`rfHz` (the last-used
 // values) for whatever the name does not say.
 InputGuess guessInput(const QString &path, td::InputFormat format, double rfHz);
-// "Format and rate from the name." etc.; empty for an empty path.
+// "Format and rate guessed from the name: check them." etc.; empty for an
+// empty path and when there is nothing to check.
 QString hintText(const InputGuess &g, const QString &path);
 
-// "1.9 GB · 0:00:50 at u8, 40 MHz"; empty when the file does not exist.
-// FLAC: the length is the stream's real sample count, and the file is checked
-// the way opening it checks it (td::probeFlac). rfHz 0 = the rate the FLAC states.
-QString fileSummary(const QString &path, td::InputFormat format, double rfHz);
+// "1.9 GB · 00:00:50.000" (withFormat: "... · u8, 40 MHz"); empty when the
+// file does not exist. FLAC: the length is the stream's real sample count,
+// and the file is checked the way opening it checks it (td::probeFlac).
+// rfHz 0 = the rate the FLAC states.
+QString fileSummary(const QString &path, td::InputFormat format, double rfHz, bool withFormat = false);
 // The same for a HiFi RF capture (its format and rate from its name or FLAC
 // header); empty for no file.
 QString hifiSummary(const QString &path);

@@ -37,6 +37,9 @@ class LineScopePanel;
 class VectorscopePanel;
 
 struct Project;
+namespace profiles {
+class PresetController;
+}
 
 struct OpenRequest
 {
@@ -86,6 +89,9 @@ public:
     SourcePanel *sourcePanel() const { return m_sourcePanel; }
     SettingsModel *settings() const { return m_settings; }
     QTabWidget *scopeTabs() const { return m_scopeTabs; }
+    profiles::PresetController *presets() const { return m_presets; }
+    // Preferences… (machine-level settings), window-modal.
+    void showPreferences();
     // Seek by RF sample and keep the timeline in sync.
     void seekTo(quint64 sample);
 
@@ -125,13 +131,11 @@ private:
     void updateRenderer();
     void updateSourceModes(const VideoParams &p);
     void applyPreviewThreads();
-    void savePreset();
-    void loadPreset();
     void scheduleAutoSave();
     void applyProjectState(const Project &p);
     void onSettingChanged(const QString &key, const QString &consumer);
+    // The tape profile (built-in name or profile file) from the Source panel or a preset.
     void selectProfile(const QString &key);
-    void saveUserProfile();
     void updateProfileDefaults();
     void updateExportChoices();
     void addAudioTrackDialog();
@@ -176,7 +180,7 @@ private:
     QTimer m_messageTimer;
     SettingsModel *m_settings = nullptr;
     SettingsPanel *m_settingsPanel = nullptr;
-    QComboBox *m_profileCombo = nullptr;
+    profiles::PresetController *m_presets = nullptr; // the Preset combo and menu
     QTimer m_respecTimer;
     struct SpecJob
     {
@@ -215,9 +219,7 @@ private:
     QLabel *m_inOutLabel = nullptr;
     QToolButton *m_errorButton = nullptr;
     QStringList m_errors;               // "hh:mm:ss  message", newest first
-    QAction *m_saveProfileAction = nullptr;
-    QAction *m_deleteProfileAction = nullptr;
-    QAction *m_resetSettingsAction = nullptr;
+    QAction *m_preferencesAction = nullptr;
     QAction *m_loopAction = nullptr;
     QAction *m_fullScreenAction = nullptr;
     QAction *m_exitFullScreenAction = nullptr;
@@ -233,7 +235,6 @@ private:
     bool m_seekPending = false;
     OpenRequest m_open;
     FramePtr m_frame;
-    QString m_profileKey;           // selected entry of the profile list (built-in or user)
     QVector<qint64> m_playFrameTimes; // ms of recent frames shown while playing
     QElapsedTimer m_playClock;
     QString m_playText;

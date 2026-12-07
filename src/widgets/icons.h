@@ -20,4 +20,6 @@ QIcon nextMarker();
 QIcon loop();         // loop in/out
 QIcon reset();        // counter-clockwise arrow: revert to the default
 QIcon warning();      // last error (transport bar)
+QIcon revert();       // undo arrow: reset a setting to its default
+QIcon copy();         // two sheets: copy to the clipboard
 } // namespace icons

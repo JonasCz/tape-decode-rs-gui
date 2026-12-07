@@ -28,6 +28,14 @@ struct SettingDef
     QString help;
     QString consumer;  // source | decoder | preview | chroma | dropout | framing | export | audio
     bool hidden = false;
+    // A negative option ("no_comb") shown as its positive ("Chroma comb"):
+    // the check box is ticked when the value is false. Values are unchanged.
+    bool invert = false;
+    // Machine-level (schema "scope": "machine"): threads, ffmpeg path, buffers.
+    // Edited in Preferences, not in the panel; not part of presets, not reset
+    // by Reset All.
+    bool machine = false;
+    QString cliFlag;   // tape-decode option (decoder options only)
 };
 
 class SettingsModel : public QObject
@@ -40,8 +48,18 @@ public:
     bool loadSchema(const QByteArray &json, QString *error = nullptr);
     const QVector<SettingDef> &defs() const { return m_defs; }
     const SettingDef *def(const QString &key) const;
+    // Group keys in pipeline order (RF & Demodulation ... Export Audio).
     QStringList groups() const;
     static QString groupLabel(const QString &group);
+    // Nullable numbers whose null means "not applied" rather than "the tape
+    // profile's value" (RF notch, absolute dropout threshold, SECAM LO trim).
+    static bool nullMeansOff(const QString &key);
+    // A value as the UI shows it: "On"/"Off" (inverted options as shown),
+    // choice labels, numbers with their unit, null as "Auto" or "Off".
+    static QString valueText(const SettingDef &d, const QJsonValue &v);
+    // "Sharpness = 10, Chroma AFC = Off": the keys that differ between two
+    // value sets (e.g. the decoder options before and after a rebuild).
+    QString changeSummary(const QJsonObject &from, const QJsonObject &to) const;
     // Load the application's schemas (decoder options + GUI settings) from the resources.
     void loadBuiltinSchemas();
 
@@ -49,7 +67,16 @@ public:
     bool isDefault(const QString &key) const;
     void setValue(const QString &key, const QJsonValue &v);
     void reset(const QString &key);
+    // Every setting except the machine-level ones (Preferences).
     void resetAll();
+    // Only the machine-level ones (Preferences ▸ Restore Defaults).
+    void resetMachine();
+    bool isMachine(const QString &key) const;
+    // MainWindow: machine-level values come from Preferences only, so
+    // setValues() (projects, presets, remembered settings) leaves them
+    // alone; setValue() still changes them. Off by default (job runner,
+    // tests: a project's values apply in full).
+    void setMachineValuesLocked(bool locked) { m_machineLocked = locked; }
 
     // Context for link rules (from the decoder spec).
     void setContext(const QString &system, bool profileHasColour);
@@ -75,7 +102,9 @@ public:
     // Only non-default values of one consumer, as a JSON object (e.g. the
     // decoder options JSON passed to tdgui-core).
     QJsonObject changedValues(const QString &consumer) const;
-    QJsonObject allValues() const; // every non-default value (project/preset)
+    QJsonObject allValues() const; // every non-default value (project, job spec)
+    QJsonObject presetValues() const;  // allValues() without the machine-level ones
+    QJsonObject machineValues() const; // only the machine-level ones (Preferences)
     void setValues(const QJsonObject &values); // unknown keys ignored
 
     // Effective boolean for convenience.
@@ -97,4 +126,5 @@ private:
     QHash<QString, QString> m_external;
     QHash<QString, QStringList> m_allowed;
     QJsonObject m_profileDefaults;
+    bool m_machineLocked = false;
 };

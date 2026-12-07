@@ -37,6 +37,9 @@ qt_add_library(tdgui-app STATIC
     settings/settingsmodel.cpp settings/settingsmodel.h
     settings/settingspanel.cpp settings/settingspanel.h
     settings/stageoptions.cpp settings/stageoptions.h
+    settings/preferencesdialog.cpp settings/preferencesdialog.h
+    settings/rowlayout.cpp settings/rowlayout.h
+    settings/spinboxes.h
     widgets/audiowaveform.cpp widgets/audiowaveform.h
     widgets/elidedlabel.h
     widgets/icons.cpp widgets/icons.h

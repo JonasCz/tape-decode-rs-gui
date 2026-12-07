@@ -14,10 +14,16 @@ QString tr(const char *s)
     return QCoreApplication::translate("captureguess", s);
 }
 
+// The timeline's time format: 00:01:02.500.
 QString durationText(double seconds)
 {
-    const qint64 t = qint64(seconds + 0.5);
-    return QStringLiteral("%1:%2:%3").arg(t / 3600).arg((t / 60) % 60, 2, 10, QLatin1Char('0')).arg(t % 60, 2, 10, QLatin1Char('0'));
+    const qint64 ms = qint64(seconds * 1000 + 0.5);
+    const qint64 t = ms / 1000;
+    return QStringLiteral("%1:%2:%3.%4")
+        .arg(t / 3600, 2, 10, QLatin1Char('0'))
+        .arg((t / 60) % 60, 2, 10, QLatin1Char('0'))
+        .arg(t % 60, 2, 10, QLatin1Char('0'))
+        .arg(ms % 1000, 3, 10, QLatin1Char('0'));
 }
 
 // The capture's base name as MISRC-GUI builds it ("rfA_<base>_12-bit.flac",
@@ -78,7 +84,7 @@ QString hintText(const InputGuess &g, const QString &path)
     if (path.isEmpty())
         return QString();
     switch (g.from) {
-    case InputGuess::From::FlacHeader: return tr("Format from the name, rate from the FLAC itself.");
+    case InputGuess::From::FlacHeader: return QString(); // nothing to check: the FLAC states its rate
     case InputGuess::From::Name: return tr("Format and rate guessed from the name: check them.");
     case InputGuess::From::NameNoRate: return tr("Format guessed from the name; no rate in it, last rate kept: check it.");
     case InputGuess::From::Nothing: break;
@@ -86,7 +92,7 @@ QString hintText(const InputGuess &g, const QString &path)
     return tr("Nothing guessed from the name; last format and rate used: check them.");
 }
 
-QString fileSummary(const QString &path, td::InputFormat fmt, double rfHz)
+QString fileSummary(const QString &path, td::InputFormat fmt, double rfHz, bool withFormat)
 {
     const QFileInfo fi(path);
     if (path.isEmpty() || !fi.isFile())
@@ -106,15 +112,20 @@ QString fileSummary(const QString &path, td::InputFormat fmt, double rfHz)
         const double hz = rfHz > 0 ? rfHz : info.statedRfHz;
         // Untagged kHz-rate FLAC: an unfinalized MISRC-GUI capture or an ld-decode .ldf.
         const QString kind = info.misrc ? (info.misrcTags ? tr("MISRC-GUI FLAC") : tr("FLAC, rate stored / 1000")) : tr("FLAC");
-        return tr("%1 · %2 (%3, %4-bit, %5 MHz)")
-            .arg(size, durationText(double(info.lenSamples) / hz), kind)
-            .arg(info.bitsPerSample)
-            .arg(hz / 1e6, 0, 'g', 6);
+        if (withFormat)
+            return tr("%1 · %2 · %3, %4-bit, %5 MHz")
+                .arg(size, durationText(double(info.lenSamples) / hz), kind)
+                .arg(info.bitsPerSample)
+                .arg(hz / 1e6, 0, 'g', 6);
+        return tr("%1 · %2 · %3, %4-bit").arg(size, durationText(double(info.lenSamples) / hz), kind).arg(info.bitsPerSample);
     }
     const int bps = bytesPerSample(fmt);
     if (bps <= 0 || rfHz <= 0)
         return size;
-    return tr("%1 · %2 at %3, %4 MHz").arg(size, durationText(double(fi.size()) / bps / rfHz), td::formatName(fmt)).arg(rfHz / 1e6, 0, 'g', 6);
+    // The format and rate are in the fields above; with them, the length.
+    if (withFormat)
+        return tr("%1 · %2 · %3, %4 MHz").arg(size, durationText(double(fi.size()) / bps / rfHz), td::formatName(fmt)).arg(rfHz / 1e6, 0, 'g', 6);
+    return tr("%1 · %2").arg(size, durationText(double(fi.size()) / bps / rfHz));
 }
 
 QString hifiSummary(const QString &path)
@@ -125,10 +136,10 @@ QString hifiSummary(const QString &path)
     td::InputFormat hf = td::InputFormat::Flac;
     double hz = 0;
     if (!td::guessStatedFormat(path, &hf, &hz))
-        return tr("format not recognised from its name");
+        return tr("Format not recognised from its name");
     if (hf != td::InputFormat::Flac && hz <= 0) // FLAC: fileSummary uses the rate it states
         return tr("%1, rate not in its name").arg(td::formatName(hf));
-    return fileSummary(path, hf, hz);
+    return fileSummary(path, hf, hz, true);
 }
 
 // MISRC-GUI writes its audio as "<base>[_tag]_stereo_ch1_ch2.wav" (the audio

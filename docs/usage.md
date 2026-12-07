@@ -15,31 +15,31 @@ layout is remembered.
 ## Opening a capture
 
 Choose the capture with *File > Open RF capture* (`Ctrl+O`), the folder button of the **Source** panel (top of
-the Settings dock), *File > Open recent*, a click in the empty picture, by dropping it on the window, or give it
+the Decode Settings dock), *File > Open recent*, a click in the empty picture, by dropping it on the window, or give it
 on the command line (`tape-decode-gui capture.flac`). It opens at once with the format and rate guessed from its
 name and the sidecar / HiFi RF files guessed next to it; the Source panel shows what was used, and changing it
 reopens the capture. A `.tdproj` chosen the same way opens as a project ([Projects](#projects)).
 
-The **Source** section:
+The dock starts with the **Preset** row ([Presets](#presets)), then the **Source** section:
 
 | Field | Meaning |
 |---|---|
-| File | The capture's path (its end, the file name, is shown; the tooltip has the full path). The folder button opens the file chooser (`*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin *.lds *.ldf`, projects, any file). Type a path and press `Enter` to open it. |
-| Format | `u8`, `s8`, `s16le`, `u16le`, `f32le`, `flac`. Changing it reopens the capture. |
+| File | The capture's file name (shortened in the middle when it does not fit; the tooltip and the field while editing have the full path). The folder button opens the file chooser (`*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin *.lds *.ldf`, projects, any file). Type a path and press `Enter` to open it. |
+| Sample format | `u8`, `s8`, `s16le`, `u16le`, `f32le`, FLAC. Changing it reopens the capture. Shown once a file is chosen. |
 | Sample rate | RF sample rate in MHz (1 to 200; default 40). A typed value applies on `Enter` or when leaving the field; arrow steps apply once they pause. Changing it reopens the capture. |
-| Tape profile | A tape-decode profile (default `PAL_VHS`, or the last one used): a type-to-filter list with the user profiles; type a path to use a custom profile file. The `⋯` button holds the profile commands ([Tape profiles](#tape-profiles)). |
-| Summary | Under the fields, in small text: the file size and the duration it gives with the chosen format and rate (size / sample width / rate; for FLAC, the real sample count of the stream, with the kind of FLAC, its bit depth and rate), and what was guessed from the name. It updates as the format or rate changes, so a wrong rate or format shows up at once as an odd length. A FLAC that does not open at the chosen rate says why here ([FLAC captures](#flac-captures)). |
+| Summary | Under the rate, in small text: the file size and the length it gives with the chosen format and rate (`100.0 MB · 00:00:05.000`; for FLAC, the real sample count of the stream, with the kind of FLAC and its bit depth). It updates as the format or rate changes, so a wrong rate or format shows up at once as an odd length. A FLAC that does not open at the chosen rate says why here ([FLAC captures](#flac-captures)). What was only guessed from the name (and should be checked) follows as an amber warning. With no capture open the line says that the settings apply to the next capture opened. |
+| System, Tape format | The tape profile ([Tape profiles](#tape-profiles)). |
 
-The **Audio** section below it:
+The **Audio Tracks** section below it (shown with a capture open; folded up while it has no track):
 
 | Field | Meaning |
 |---|---|
-| Sidecar | The same-clock audio file (WAV, FLAC, W64, AIFF, RF64) of the open capture: the first sidecar track. Choose another with the folder button (or type a path and press `Enter`) to replace it; clear the field to remove the track. |
+| Sidecar audio | The same-clock audio file (WAV, FLAC, W64, AIFF, RF64) of the open capture: the first sidecar track. Choose another with the folder button (or type a path and press `Enter`) to replace it; clear the field to remove the track. |
 | HiFi RF | The same-clock HiFi RF capture, decoded to audio on the fly ([HiFi RF tracks](#hifi-rf-tracks)): the first HiFi track, replaced and removed the same way. Its size and duration are shown under it. |
 | A/V offset | Nudges the monitored audio track (-2000 to +2000 ms; positive = the audio starts later in the file). Disabled without an audio track. |
 
-The audio fields need an open capture; more tracks and their details are in *File > Audio tracks...*
-([Sidecar audio](#sidecar-audio)). Both sections fold up with their headers (remembered).
+The file fields show the file name; the tooltip has the full path. More tracks and their details are in
+*Audio tracks…* ([Sidecar audio](#sidecar-audio)). The sections fold up with their headers (Source: remembered).
 
 **Reopening with another format or rate.** The same capture is reopened with the new values and keeps its
 settings, audio tracks, in/out points, markers and playhead (they are RF sample positions, so they keep their
@@ -117,80 +117,107 @@ for this capture exists with the same profile, restores it ([Projects](#projects
 
 ## Tape profiles
 
-The *Tape profile* combo in the Source panel at the top of the Settings dock selects the tape format (system, speed, deck type). Choosing
-one rebuilds the decoder and re-seeks. The profile sets the video system (PAL, NTSC, PAL-M, SECAM, ...), which
-decides which chroma decoders and system-specific options apply. The `⋯` button beside it and the *Settings*
-menu hold the same commands: *Save current settings as user profile…*, *Delete this user profile…* and *Reset
-all settings to the profile defaults*.
+The **System** and **Tape format** combos in the Source section select the tape-decode profile: System is the
+television system (PAL, NTSC, SECAM, MESECAM, PAL-M, PAL-N, 405-line, 819-line), Tape format the format and speed
+that exist for it (`VHS`, `VHS (LP)`, `S-VHS ET`, `Hi8 (EP)`, `Betamax HiFi`, `U-matic (High Band)`, `1" Type B`,
+...). The profile's ID (for example `PAL_VHS_LP`) is in their tooltips. Choosing one rebuilds the decoder and
+re-seeks. Changing the system keeps the tape format when the new system has it, else the same format at another
+speed, else VHS; the summary line says when the format changed. *Custom Profile File…* at the end of the System
+list uses a tape-decode profile file (JSON) instead; it is then listed as *File: <name>*. The profile decides
+which chroma decoders and system-specific options apply.
 
 ## The settings panel
 
-Settings are listed by group. A setting that differs from its default has an italic label, and the small
-reset arrow at the right end of its row is enabled; click it to restore the default (it is greyed out while the
-value is the default).
-Below the filter field a badge counts the changed settings (*7 changed* / *No changes*). The *Changed* button
-next to the filter shows only the changed settings; it combines with the filter text and is remembered. With no
-capture open, the help box under the list says the settings apply to the next capture opened.
+The **Decode Settings** dock lists the Preset row, Source, Audio Tracks and then the settings groups in one
+scrolling list, in the order of the decode pipeline. The row at the top stays in place:
 
-The **⋯** button next to the filter copies the changed settings to the clipboard: *Copy changed settings* as text, one `Group / Label: value`
-per line, and *Copy as command line* as a `tape-decode decode` command with the profile, input format and rate
-and the changed decoder options spelled as the CLI flags (`--sharpness 20 --no-comb ...`). Placeholders such
-as `<input>` stand for what the GUI does not know; settings with no CLI equivalent (preview, chroma
-decoder, export, audio) trail as `#` comment lines.
-Fields with an *auto* or empty value use the profile's value (for example `Notch`, `High boost`,
-`Fallback vsync`, `Field order action`, `First/last active frame line`, `Export black level`,
-`Audio profile`).
+- **Filter settings…** shows the settings whose label, key or group contains the text (else whose help does);
+  Preset, Source and Audio Tracks are hidden meanwhile.
+- **Changed Only (n)** shows only the settings that differ from their defaults (n of them); it combines with the
+  filter text and is remembered.
+- The **copy** button copies the changed settings: *Copy Changed Settings* as text, one `Group / Label: value` per
+  line, and *Copy as Command Line* as a `tape-decode decode` command with the profile, input format and rate and
+  the changed decoder options spelled as the CLI flags (`--sharpness 20 --no-comb ...`). Placeholders such as
+  `<input>` stand for what the GUI does not know; settings with no CLI equivalent (preview, colour decoding,
+  export) trail as `#` comment lines.
+- The **reset** button is *Reset All to Defaults* (as in the Preset menu; it asks first).
+
+A changed setting has a bold label in the accent colour and a reset arrow at the end of its row (click it, or
+Tab to it and press Space, to restore the default); a group header counts its changed settings
+(*Sync & Time Base (2)*). Labels are shown positively: *Chroma comb* ticked is the default, unticked is
+`--no-comb` (likewise *Differential demod*, *Burst hsync fix*, *Right-edge hsync fix*, *Hsync refinement*,
+*Chroma phase fix*, *Dropout detection*). Units are in the fields (`1.4 MHz`, `100%`).
+Settings whose value is *Auto* use the tape profile's value, shown greyed next to the *Auto* box or in the
+*Auto (…)* entry (for example *RF high boost*, *Fallback vsync*, *Field order repair*, *First/last active frame
+line*, *Black level*, *Audio codec*); *RF notch* and the absolute dropout threshold have an *On* box instead.
+The help box under the list describes the setting under the pointer or with the keyboard focus, its default
+and why it is unavailable, when it is.
 
 | Group | Contents |
 |---|---|
-| RF / demod | RF notch and Q, high boost, sharpness, chroma trap, nonlinear and sub-deemphasis, FM audio notch, differential demod off |
-| Sync / TBC | NTSC-J, level adjust, IRE 0 adjust, burst/right hsync off, fallback vsync, relaxed line 0, field order confidence and action, saved levels, skip hsync refine, wow smoothing and interpolation |
-| Chroma (decode) | Y comb, chroma AFC, track phase and detection, colour killer, phase correction off, SECAM servo and LO trim, CTI mix and width, comb off |
-| Dropout detection | Detection off, thresholds (fractional, absolute), hysteresis |
-| Decode output | Luma only (skip chroma) |
-| Preview quality | Luma only in preview, 2D chroma decoder in preview, frames decoded ahead (default 50), preview decode threads (0 = automatic), playback buffer (default 15 s, [Playback](#playback)), converge fields. Never applied to export. |
-| Chroma decoder (preview + export) | Decoder (`auto`, `pal2d`, `transform2d`, `transform3d`, `ntsc1d`, `ntsc2d`, `ntsc3d`, `ntsc3dnoadapt`, `nntsc3d`, `mono`, `secam`, `secam-predemod`), luma decoder (for separate Y/C), chroma gain and phase, luma and chroma NR, transform threshold, simple PAL, NTSC phase compensation, adaptive threshold, SECAM first line red |
-| Framing | Pad, full frame, first/last active frame line, reverse field order |
-| Dropout correction | Corrector (`none` or `tbc`), inter-field mode (`none`, `luma`, `chroma`, `combined`), overcorrect (`auto`, `off`, `on`), show correction in preview |
-| Export | Profile, hardware encoder, luma only, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, checksum, side outputs, decode/chroma/ffmpeg threads |
-| Audio | Output rate, bit depth, audio profile |
+| RF & Demodulation | Chroma trap, sharpness, RF notch and Q, RF high boost, differential demod, FM audio notch, non-linear and sub de-emphasis |
+| Sync & Time Base | NTSC-J, level margin, 0 IRE level, burst / right-edge hsync fixes, fallback vsync, relaxed line 0, field order confidence and repair, saved levels, hsync refinement, wow smoothing and interpolation |
+| Chroma Demodulation | Luma comb clamp, chroma AFC, track phase and detection, colour killer, chroma phase fix, SECAM servo and LO trim, CTI mix and width, chroma comb |
+| Dropout Detection | Detection, thresholds (relative, absolute), hysteresis |
+| Dropout Correction | Corrector (None or `tbc`), inter-field correction, overcorrect, correct in preview |
+| Colour Decoding | Decoder (`auto`, `pal2d`, `transform2d`, `transform3d`, `ntsc1d`, `ntsc2d`, `ntsc3d`, `ntsc3dnoadapt`, `nntsc3d`, `mono`, `secam`, `secam-predemod`), luma decoder (for separate Y/C), chroma gain and phase, luma and chroma NR, transform threshold, simple PAL, NTSC phase compensation, adaptive threshold, SECAM first line red (preview and export) |
+| Framing & Cropping | Pad, full frame, first/last active frame line, reverse field order |
+| Decode Output | Luma-only decode |
+| Preview | Luma-only preview, 2D chroma in preview. Never applied to export. |
+| Export Video | Export profile, hardware encoder, luma-only export, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, checksum, report, no-signal stretches, side outputs |
+| Export Audio | Sample rate, PCM bit depth, audio codec |
 
 The `auto` chroma decoder follows tbc-video-export's choice for the system. `nntsc3d` (*NTSC NN Transform 3D*) is tbc-tools' neural-network 3D chroma filter for NTSC, run with the
-bundled ONNX Runtime on the CPU. It is much slower than the comb filters, so the preview may lag (*2D chroma decoder in preview* replaces it with `ntsc2d` there; the export always uses it).
+bundled ONNX Runtime on the CPU. It is much slower than the comb filters, so the preview may lag (*2D chroma in preview* replaces it with `ntsc2d` there; the export always uses it).
 Builds without ONNX Runtime do not offer it. The input format, rate and tape profile are in
-the Source panel above the settings ([Opening a capture](#opening-a-capture)).
+the Source section above the settings ([Opening a capture](#opening-a-capture)).
 
 ### Link rules
 
-Some settings disable or hide others, with the reason shown as a tooltip:
+Some settings disable or hide others, with the reason shown in the help box:
 
 | When | Effect |
 |---|---|
-| Decode is luma only (*Luma only (skip chroma)*), or the profile has no colour | The *Chroma (decode)* and *Chroma decoder* groups are disabled. Export is luma-only (mono decoder, gray pixel format). *Skip chroma* itself is disabled for monochrome profiles. |
-| Profile system is not NTSC / PAL-M | *NTSC-J* and *NTSC phase comp* are hidden. |
-| Profile system is not SECAM | The `secam_*` options are hidden. |
-| Dropout detection is off | Detection thresholds and the whole *Dropout correction* group are disabled (nothing to correct). |
-| *Raw 4fsc luma* export | *Dropout correction* and *Chroma decoder* groups are disabled; both stages are bypassed. |
+| *Luma-only decode*, or the profile has no colour | The *Chroma Demodulation* and *Colour Decoding* groups are disabled. Export is luma-only (mono decoder, gray pixel format). *Luma-only decode* itself is disabled for monochrome profiles. |
+| Profile system is not NTSC / PAL-M | *NTSC-J* and *NTSC phase compensation* are hidden. |
+| Profile system is not SECAM | The SECAM options are hidden. |
+| *Dropout detection* is off | Detection thresholds and the whole *Dropout Correction* group are disabled (nothing to correct). |
+| *Raw 4fsc luma export* | *Dropout Correction* and *Colour Decoding* are disabled; both stages are bypassed. |
 
 ### What re-runs when a setting changes
 
 | Setting kind | Effect |
 |---|---|
-| RF/demod, Sync/TBC, Chroma (decode), Dropout detection, Decode output (decoder options) | The decoder is rebuilt in the background (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the transport bar shows the options applied; an invalid combination is reported there and the old decoder stays. |
-| Chroma decoder, Framing, Dropout correction, *Preview quality* luma-only / 2D | Only the chroma stage re-runs on the cached fields: near-instant. |
+| RF & Demodulation, Sync & Time Base, Chroma Demodulation, Dropout Detection, Decode Output (decoder options) | The decoder is rebuilt in the background (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the transport bar names what was applied (*Applied: Sharpness = 10, Chroma AFC = Off*; the tooltip has the options JSON); an invalid combination is reported there and the old decoder stays. |
+| Colour Decoding, Framing & Cropping, Dropout Correction, Preview | Only the chroma stage re-runs on the cached fields: near-instant. |
+| Preferences: frames decoded ahead, preview threads | Applied immediately to the read-ahead and worker count. |
+| Export Video and Export Audio | Used when the export is started. |
 
 Settings never block the window: decoders are built and frames rendered on worker threads. When a value
 changes again before its picture is ready (a spin box held down), the render of the older value is abandoned
 and the newest value's picture is shown first.
-| Frames decoded ahead, preview threads | Applied immediately to the read-ahead and worker count. |
-| Export and Audio groups | Used when the export is started. |
 
 ### Presets
 
-*Settings > Export settings to file…* writes a `.tdpreset` file (the profile plus all changed settings) to a presets
-folder in the application data directory (you can choose another place). *Import settings from file…* resets all
-settings, applies the file and switches to its profile. *Save as user profile…* keeps the current settings as a
-profile in the tape profile list. *Reset to profile defaults* clears every changed setting.
+A **preset** is a tape profile plus the changed settings, saved under a name as a `.tdpreset` file in the
+presets folder of the application data directory (former user profiles and exported settings files are
+presets). The **Preset** combo at the top of the dock lists *Default* (every setting at its default), the saved
+presets and *Load Preset from File…*; choosing a preset resets all settings, applies its settings and selects its
+tape profile. When the settings or the tape profile differ from the selected preset, it reads
+*<name> (Modified)*. The **Preset** menu (also the `▾` button beside the combo) has *Save Preset* (into the
+selected preset; for Default it asks for a name), *Save Preset As…*, *Delete Preset…*, *Revert to Saved*,
+*Reset All to Defaults*, *Load Preset from File…* (a file from elsewhere is added to the presets),
+*Export Preset to File…* and *Show Presets Folder*. Resetting never touches the tape profile, the source, the
+audio tracks or the Preferences.
+
+### Preferences
+
+*Preferences…* (`Ctrl+,`; on macOS in the application menu) holds the settings of this computer rather than of
+a capture: preview decode threads, frames decoded ahead, the buffer before playing, seek refinement, the ffmpeg
+executable, the export decode / chroma / ffmpeg threads, the decode worker spacing and the free space below
+which an export pauses. They apply at once, are remembered separately and are not part of presets; *Reset All*
+leaves them alone (*Restore Defaults* in the dialog resets them). Projects still record them, so queued export
+jobs use them, but opening a project does not change them. `--set` sets them too.
 
 ## The preview
 
@@ -282,7 +309,7 @@ at the beginning, without an out point it runs to the end.
 
 **Two-stage seek.** A seek is shown from a decoder started 2 fields before the target, as soon as the two
 fields of the frame exist (typically 1–2 field decodes). A second "converge" decoder then starts *Converge
-fields* (Preview quality, default 4) plus 8 fields earlier: it replaces the first frames of the fast pass only
+fields* (Preferences ▸ *Seek refinement*, default 4) plus 8 fields earlier: it replaces the first frames of the fast pass only
 where its output differs, and leaves a few decoded frames before the seek point so stepping back is instant.
 A newer seek cancels both. tape-decode keeps very little state between fields: on the sample capture the fast
 pass was already bit-identical to a long-running decode, so a replacement is rare (`TDGUI_DEBUG_ENGINE=1`
@@ -325,7 +352,7 @@ before.
 | Loop in/out (`Ctrl+L`, loop button) | While on, Play jumps back to the in point (or the start) when it reaches the out point (or the end) and goes on. Remembered. |
 
 Decoding may be slower than real time (roughly 0.4x for PAL VHS on four cores, faster on a desktop). The
-**Playback buffer** setting (*Preview quality* group, default 15 s, 0 to 120) says how many seconds of video
+**Buffer before playing** setting (Preferences, default 15 s, 0 to 120) says how many seconds of video
 must be available before playing:
 
 1. **Buffering.** Play decodes ahead until the buffer can play without running dry. With decode speed *r*
@@ -423,14 +450,14 @@ pauses while an export runs.
 Each defines codec, pixel format, container and audio profile. *Hardware encoder* (`vaapi`, `nvenc`,
 `quicksync`, `amf`, `videotoolbox`) picks the hardware variant where the profile has one.
 
-**Export settings** (Settings panel, group *Export*):
+**Export settings** (Decode Settings dock, groups *Export Video* and *Export Audio*; threads, the ffmpeg executable and the low-space pause are in Preferences):
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Profile | `ffv1` | Export profile |
-| Hardware encoder | none | Hardware variant of the profile |
-| Luma only | off | Gray output with the mono decoder |
-| Raw 4fsc luma | off | Full 4fsc frame, 16-bit gray; bypasses chroma decoding and dropout correction |
+| Export profile | `ffv1` | Export profile |
+| Hardware encoder | None | Hardware variant of the profile |
+| Luma-only export | Off | Gray output with the mono decoder |
+| Raw 4fsc luma export | Off | Full 4fsc frame, 16-bit gray; bypasses chroma decoding and dropout correction |
 | Field order | `tff` | `tff`, `bff` or `progressive` flag in the stream |
 | Anamorphic | off | Mark as 16:9 instead of 4:3 |
 | Black level | `auto` | `auto`, `16`, `0` |
@@ -440,15 +467,15 @@ Each defines codec, pixel format, container and audio profile. *Hardware encoder
 | Checksum | off | Writes `<output>.sha256` |
 | Side outputs | off | Also keeps the TBC(s) and metadata of the exported range for other tools |
 | Write export report | on | Writes `<output>.report.json` and `<output>.report.txt` after every export (see below) |
-| Pause below free space | 10 GB | Pauses the export while the output disk has this much free space or less (0 = never) |
-| Decode threads / MT distance | 4 / 30 | tape-decode multithreaded workers (0 = serial) and the field spacing between worker starts |
-| Chroma threads | 4 | Parallel chroma decoder instances |
-| ffmpeg threads | 0 | ffmpeg `-threads` (0 = default) |
+| Pause export below (Preferences) | 10 GB | Pauses the export while the output disk has this much free space or less (0 = never) |
+| Export decode threads / Decode worker spacing (Preferences) | 4 / 30 | tape-decode multithreaded workers (0 = serial) and the field spacing between worker starts |
+| Export chroma threads (Preferences) | 4 | Parallel chroma decoder instances |
+| ffmpeg threads (Preferences) | 0 | ffmpeg `-threads` (0 = default) |
 
-Group *Audio*: output rate (48000), bit depth of the PCM piped to ffmpeg (16, 24, 32) and audio profile
-(`auto` = the export profile's, or `flac`, `pcm_16`, `pcm_24`, `aac`).
+Group *Export Audio*: sample rate (48000), bit depth of the PCM piped to ffmpeg (16, 24, 32) and audio codec
+(Auto = the export profile's, or FLAC, PCM 16-bit, PCM 24-bit, AAC).
 
-The chroma decoder, framing and dropout correction settings apply to the export as well. The *Preview quality*
+The colour decoding, framing and dropout correction settings apply to the export as well. The *Preview* group's
 shortcuts never do.
 
 **Pipeline.** The export runs in-process: RF reader, multithreaded tape-decode (the same deterministic
@@ -627,6 +654,7 @@ window stays open afterwards. A missing frame or timeout prints `script: ...` on
 | `--wait <ms>` | Wait before screenshots (default 300) |
 | `--show-export <png>` | Open the export dialog and save its screenshot |
 | `--show-audio-tracks <png>` | Open the audio tracks dialog and save its screenshot |
+| `--show-preferences <png>` | Open the Preferences dialog and save its screenshot (also without `--open`) |
 | `--screenshot <png>` | Save a screenshot of the main window; alone (no `--open`), of the empty window |
 | `--frame-png <png>` | Save the displayed picture |
 | `--quit` | Exit after the steps |
@@ -670,6 +698,6 @@ TDGUI_SAMPLE_DIR=/data/samples xvfb-run -a tape-decode-gui --selftest
 | "Cannot open ... " | Format and rate must match the file: correct them in the Source panel (it reopens). |
 | Export shows "ffmpeg not found" | Install ffmpeg on `PATH` or set `TDGUI_FFMPEG`. |
 | Picture is noise or "No valid fields" everywhere | Wrong profile or sample rate; try another profile or `--rate`. |
-| Playback goes into slow motion | Raise *Playback buffer*, lower the decoder cost (Preview quality: luma only, 2D chroma), raise *Preview threads*. |
-| Audio is early or late | Adjust *A/V offset* (Source panel, Audio); check that the sidecar was recorded on the same clock. |
+| Playback goes into slow motion | Raise *Buffer before playing* (Preferences), lower the decoder cost (Preview: luma-only preview, 2D chroma in preview), raise *Preview decode threads* (Preferences). |
+| Audio is early or late | Adjust *A/V offset* (Audio Tracks); check that the sidecar was recorded on the same clock. |
 | HiFi track is noise or silent | Check its RF rate and the *Standard* (PAL/NTSC) in *File > Audio tracks...*. |

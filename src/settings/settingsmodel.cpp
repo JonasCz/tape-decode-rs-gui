@@ -4,6 +4,9 @@
 
 #include <QFile>
 #include <QJsonDocument>
+#include <QLocale>
+
+#include <algorithm>
 
 SettingsModel::SettingsModel(QObject *parent) : QObject(parent) {}
 
@@ -51,6 +54,9 @@ bool SettingsModel::loadSchema(const QByteArray &json, QString *error)
         d.help = o.value("help").toString();
         d.consumer = o.value("consumer").toString();
         d.hidden = o.value("hidden").toBool() || d.consumer == QLatin1String("source");
+        d.invert = o.value("invert").toBool() && d.type == QLatin1String("bool") && !d.nullable;
+        d.machine = o.value("scope").toString() == QLatin1String("machine");
+        d.cliFlag = o.value("cli_flag").toString();
         m_index.insert(d.key, m_defs.size());
         m_defs.push_back(d);
     }
@@ -64,12 +70,29 @@ const SettingDef *SettingsModel::def(const QString &key) const
     return it == m_index.end() ? nullptr : &m_defs[*it];
 }
 
+namespace {
+// Pipeline order: demodulation, time base, chroma, dropouts, decoding, output.
+const QStringList kGroupOrder{
+    QStringLiteral("input"),          QStringLiteral("rf_demod"),       QStringLiteral("sync_tbc"),
+    QStringLiteral("chroma_decode"),  QStringLiteral("dropouts"),       QStringLiteral("dropout_correction"),
+    QStringLiteral("chroma_decoder"), QStringLiteral("framing"),        QStringLiteral("output"),
+    QStringLiteral("preview"),        QStringLiteral("export"),         QStringLiteral("audio"),
+};
+} // namespace
+
 QStringList SettingsModel::groups() const
 {
     QStringList out;
     for (const auto &d : m_defs)
         if (!out.contains(d.group))
             out << d.group;
+    std::stable_sort(out.begin(), out.end(), [](const QString &a, const QString &b) {
+        const auto rank = [](const QString &g) {
+            const int i = kGroupOrder.indexOf(g);
+            return i < 0 ? int(kGroupOrder.size()) : i;
+        };
+        return rank(a) < rank(b);
+    });
     return out;
 }
 
@@ -77,19 +100,61 @@ QString SettingsModel::groupLabel(const QString &g)
 {
     static const QHash<QString, QString> labels{
         {"input", tr("Input")},
-        {"rf_demod", tr("RF / demod")},
-        {"sync_tbc", tr("Sync / TBC")},
-        {"chroma_decode", tr("Chroma (decode)")},
-        {"dropouts", tr("Dropout detection")},
-        {"output", tr("Decode output")},
-        {"preview", tr("Preview quality")},
-        {"chroma_decoder", tr("Chroma decoder (preview + export)")},
-        {"framing", tr("Framing")},
-        {"dropout_correction", tr("Dropout correction")},
-        {"export", tr("Export")},
-        {"audio", tr("Audio")},
+        {"rf_demod", tr("RF & Demodulation")},
+        {"sync_tbc", tr("Sync & Time Base")},
+        {"chroma_decode", tr("Chroma Demodulation")},
+        {"dropouts", tr("Dropout Detection")},
+        {"dropout_correction", tr("Dropout Correction")},
+        {"chroma_decoder", tr("Colour Decoding")},
+        {"framing", tr("Framing & Cropping")},
+        {"output", tr("Decode Output")},
+        {"preview", tr("Preview")},
+        {"export", tr("Export Video")},
+        {"audio", tr("Export Audio")},
     };
     return labels.value(g, labelFromKey(g));
+}
+
+bool SettingsModel::nullMeansOff(const QString &key)
+{
+    return key == QLatin1String("notch") || key == QLatin1String("dod_threshold_a") || key == QLatin1String("secam_lo_trim");
+}
+
+QString SettingsModel::valueText(const SettingDef &d, const QJsonValue &v)
+{
+    if (v.isNull() || v.isUndefined())
+        return nullMeansOff(d.key) ? tr("Off") : tr("Auto");
+    if (v.isBool())
+        return v.toBool() != d.invert ? tr("On") : tr("Off");
+    if (v.isDouble()) {
+        const QString n = QLocale().toString(v.toDouble(), 'g', 6);
+        return d.unit.isEmpty() ? n : (d.unit == QStringLiteral("°") || d.unit == QStringLiteral("%") ? n + d.unit : n + QLatin1Char(' ') + d.unit);
+    }
+    if (v.isArray()) {
+        QStringList parts;
+        for (const QJsonValue &e : v.toArray())
+            parts << valueText(d, e);
+        return parts.join(QStringLiteral(" + "));
+    }
+    const QString s = v.toVariant().toString();
+    const int i = d.choices.indexOf(s);
+    if (i >= 0 && i < d.choiceLabels.size() && !d.choiceLabels[i].isEmpty())
+        return d.choiceLabels[i];
+    if (d.type == QLatin1String("string") && s.isEmpty())
+        return tr("None");
+    return s;
+}
+
+QString SettingsModel::changeSummary(const QJsonObject &from, const QJsonObject &to) const
+{
+    QStringList parts;
+    for (const SettingDef &d : m_defs) {
+        const QJsonValue a = from.contains(d.key) ? from.value(d.key) : d.def;
+        const QJsonValue b = to.contains(d.key) ? to.value(d.key) : d.def;
+        if (a != b)
+            parts << QStringLiteral("%1 = %2").arg(d.label, valueText(d, b));
+    }
+    return parts.join(QStringLiteral(", "));
 }
 
 QJsonValue SettingsModel::value(const QString &key) const
@@ -132,7 +197,22 @@ void SettingsModel::resetAll()
 {
     const QStringList keys = m_values.keys();
     for (const QString &k : keys)
-        reset(k);
+        if (!isMachine(k))
+            reset(k);
+}
+
+void SettingsModel::resetMachine()
+{
+    const QStringList keys = m_values.keys();
+    for (const QString &k : keys)
+        if (isMachine(k))
+            reset(k);
+}
+
+bool SettingsModel::isMachine(const QString &key) const
+{
+    const SettingDef *d = def(key);
+    return d && d->machine;
 }
 
 void SettingsModel::setContext(const QString &system, bool profileHasColour)
@@ -158,15 +238,44 @@ QJsonObject SettingsModel::allValues() const
     return m_values;
 }
 
+QJsonObject SettingsModel::presetValues() const
+{
+    QJsonObject out;
+    for (auto it = m_values.begin(); it != m_values.end(); ++it)
+        if (!isMachine(it.key()))
+            out.insert(it.key(), it.value());
+    return out;
+}
+
+QJsonObject SettingsModel::machineValues() const
+{
+    QJsonObject out;
+    for (auto it = m_values.begin(); it != m_values.end(); ++it)
+        if (isMachine(it.key()))
+            out.insert(it.key(), it.value());
+    return out;
+}
+
 void SettingsModel::setValues(const QJsonObject &values)
 {
-    for (auto it = values.begin(); it != values.end(); ++it)
-        if (def(it.key()))
+    auto accepted = [this](const QString &key) {
+        const SettingDef *d = def(key);
+        return d && !(m_machineLocked && d->machine);
+    };
+    QStringList changed;
+    for (auto it = values.begin(); it != values.end(); ++it) {
+        if (!accepted(it.key()))
+            continue;
+        const SettingDef *d = def(it.key());
+        if (it.value() == d->def)
+            m_values.remove(it.key());
+        else
             m_values.insert(it.key(), it.value());
+        changed << it.key();
+    }
     applyLinks();
-    for (auto it = values.begin(); it != values.end(); ++it)
-        if (const SettingDef *d = def(it.key()))
-            emit valueChanged(it.key(), d->consumer);
+    for (const QString &k : std::as_const(changed))
+        emit valueChanged(k, def(k)->consumer);
 }
 
 // Link rules (plan §4.7 table).
@@ -191,7 +300,7 @@ void SettingsModel::applyLinks()
     const bool lumaOnly = flag(QStringLiteral("skip_chroma")) || !m_colour;
 
     if (lumaOnly) {
-        const QString why = m_colour ? tr("Decode is luma only (skip chroma)") : tr("Profile has no colour");
+        const QString why = m_colour ? tr("Luma-only decode is on (Decode Output)") : tr("Profile has no colour");
         disableGroup(QStringLiteral("chroma_decode"), why);
         disableGroup(QStringLiteral("chroma_decoder"), why);
         if (!m_colour)

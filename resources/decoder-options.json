@@ -24,6 +24,14 @@
       "u16le": "Unsigned little-endian 16-bit samples.",
       "f32le": "Little-endian 32-bit float samples.",
       "flac": "Mono FLAC stream (decoded to its native bit depth)."
+    },
+    "choice_labels": {
+      "u8": "u8 (unsigned 8-bit)",
+      "s8": "s8 (signed 8-bit)",
+      "s16le": "s16le (signed 16-bit)",
+      "u16le": "u16le (unsigned 16-bit)",
+      "f32le": "f32le (32-bit float)",
+      "flac": "FLAC"
     }
   },
   {
@@ -75,7 +83,8 @@
     "unit": "MHz",
     "help": "Apply an RF notch filter at this frequency; off unless set.",
     "group": "rf_demod",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "step": 0.01
   },
   {
     "key": "notch_q",
@@ -101,14 +110,15 @@
   },
   {
     "key": "disable_diff_demod",
-    "label": "No differential demod",
+    "label": "Differential demod",
     "cli_flag": "--disable-diff-demod",
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Disable differential video demodulation.",
+    "help": "Differential video demodulation. Unticked = --disable-diff-demod.",
     "group": "rf_demod",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "invert": true
   },
   {
     "key": "fm_audio_notch",
@@ -185,30 +195,36 @@
     "choice_help": {
       "backporch": "Set the black level from each field's back porch level.",
       "hsync": "Scale the levels from each field's sync tip to back porch distance, which corrects AGC errors on second-generation tapes."
+    },
+    "choice_labels": {
+      "backporch": "Back porch",
+      "hsync": "Hsync"
     }
   },
   {
     "key": "disable_burst_hsync",
-    "label": "No burst hsync fix",
+    "label": "Burst hsync fix",
     "cli_flag": "--disable-burst-hsync",
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Disable burst-based hsync correction. (Also off when the profile disables burst hsync.)",
+    "help": "Burst-based hsync correction (also off when the tape profile disables it). Unticked = --disable-burst-hsync.",
     "group": "sync_tbc",
     "consumer": "decoder",
-    "profile_default": true
+    "profile_default": true,
+    "invert": true
   },
   {
     "key": "disable_right_hsync",
-    "label": "No right-edge hsync fix",
+    "label": "Right-edge hsync fix",
     "cli_flag": "--disable-right-hsync",
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Disable the right-edge hsync zero-crossing refinement.",
+    "help": "Right-edge hsync zero-crossing refinement. Unticked = --disable-right-hsync.",
     "group": "sync_tbc",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "invert": true
   },
   {
     "key": "fallback_vsync",
@@ -263,7 +279,13 @@
     "help": "Action to take when consecutive fields have the same detected order; auto = the tape profile's setting.",
     "group": "sync_tbc",
     "consumer": "decoder",
-    "profile_default": true
+    "profile_default": true,
+    "choice_labels": {
+      "detect": "Detect",
+      "duplicate": "Duplicate",
+      "drop": "Drop",
+      "none": "None"
+    }
   },
   {
     "key": "use_saved_levels",
@@ -278,14 +300,15 @@
   },
   {
     "key": "skip_hsync_refine",
-    "label": "Skip hsync refinement",
+    "label": "Hsync refinement",
     "cli_flag": "--skip-hsync-refine",
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Skip hsync location refinement after initial pulse detection.",
+    "help": "Refine the hsync locations after the initial pulse detection. Unticked = --skip-hsync-refine.",
     "group": "sync_tbc",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "invert": true
   },
   {
     "key": "wow_level_adjust_smoothing",
@@ -314,7 +337,12 @@
     "nullable": false,
     "help": "Interpolation method for wow correction.",
     "group": "sync_tbc",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "choice_labels": {
+      "linear": "Linear",
+      "quadratic": "Quadratic",
+      "cubic": "Cubic"
+    }
   },
   {
     "key": "y_comb",
@@ -378,14 +406,15 @@
   },
   {
     "key": "disable_phase_correction",
-    "label": "No chroma phase fix",
+    "label": "Chroma phase fix",
     "cli_flag": "--disable-phase-correction",
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Disable chroma phase correction.",
+    "help": "Chroma phase correction. Unticked = --disable-phase-correction.",
     "group": "chroma_decode",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "invert": true
   },
   {
     "key": "secam_servo_passes",
@@ -438,29 +467,31 @@
   },
   {
     "key": "no_comb",
-    "label": "No chroma comb",
+    "label": "Chroma comb",
     "cli_flag": "--no-comb",
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Disable chroma comb filtering.",
+    "help": "Chroma comb filtering. Unticked = --no-comb.",
     "group": "chroma_decode",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "invert": true
   },
   {
     "key": "no_dod",
-    "label": "No dropout detection",
+    "label": "Dropout detection",
     "cli_flag": "--no-dod",
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Disable RF dropout detection.",
+    "help": "RF dropout detection. Unticked = --no-dod; with it off there is nothing to correct.",
     "group": "dropouts",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "invert": true
   },
   {
     "key": "dod_threshold_p",
-    "label": "Dropout threshold (rel.)",
+    "label": "Dropout threshold",
     "cli_flag": "--dod-threshold-p",
     "type": "float",
     "default": 0.18,
@@ -472,7 +503,7 @@
   },
   {
     "key": "dod_threshold_a",
-    "label": "Dropout threshold (abs.)",
+    "label": "Absolute dropout threshold",
     "cli_flag": "--dod-threshold-a",
     "type": "float",
     "default": null,
@@ -496,7 +527,7 @@
   },
   {
     "key": "skip_chroma",
-    "label": "Luma only (skip chroma)",
+    "label": "Luma-only decode",
     "cli_flag": null,
     "type": "bool",
     "default": false,
