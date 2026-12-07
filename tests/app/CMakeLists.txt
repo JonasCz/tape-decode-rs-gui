@@ -13,6 +13,9 @@ tdgui_add_test(test_jobqueue)
 tdgui_add_test(test_chromarenderer)
 tdgui_add_test(test_settingspanel)
 tdgui_add_test(test_hifi)
+tdgui_add_test(test_uiperf)
+tdgui_add_test(test_previewengine)
+set_tests_properties(test_previewengine PROPERTIES TIMEOUT 300)
 set_tests_properties(test_hifi PROPERTIES TIMEOUT 300)
 
 # Headless GUI self-test (plan §11): opens the sample slice, seeks, steps and

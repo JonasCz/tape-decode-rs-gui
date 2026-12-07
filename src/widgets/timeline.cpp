@@ -7,6 +7,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -33,7 +34,11 @@ void Timeline::setIndex(FieldIndex *index)
         disconnect(m_index, nullptr, this, nullptr);
     m_index = index;
     if (m_index)
-        connect(m_index, &FieldIndex::changed, this, qOverload<>(&QWidget::update));
+        connect(m_index, &FieldIndex::changed, this, [this] {
+            m_bgIndexDirty = true;
+            update();
+        });
+    m_bgIndexDirty = true;
     update();
 }
 
@@ -376,6 +381,44 @@ quint64 Timeline::sampleForX(double x) const
 void Timeline::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
+    // Ruler, coverage strip and quality graph (a walk over the field index)
+    // come from a cached pixmap: rebuilt when the view, size or look change,
+    // and at most every 250 ms for index growth. Playhead moves, window
+    // activation and hover only repaint the overlays.
+    const qreal dpr = devicePixelRatioF();
+    const QSize devSize = size() * dpr;
+    const bool keyChanged = m_bg.size() != devSize || !qFuzzyCompare(m_bg.devicePixelRatio(), dpr)
+        || m_bgViewBegin != m_viewBegin || m_bgViewEnd != m_viewEnd || m_bgLength != m_length || m_bgRfHz != m_rfHz
+        || m_bgQuality != m_showQuality || m_bgPalette != palette().cacheKey() || m_bgFont != font().key();
+    if (keyChanged || (m_bgIndexDirty && (!m_bgClock.isValid() || m_bgClock.elapsed() >= 250))) {
+        m_bg = QPixmap(devSize);
+        m_bg.setDevicePixelRatio(dpr);
+        {
+            QPainter bp(&m_bg);
+            paintBackground(bp);
+        }
+        m_bgViewBegin = m_viewBegin;
+        m_bgViewEnd = m_viewEnd;
+        m_bgLength = m_length;
+        m_bgRfHz = m_rfHz;
+        m_bgQuality = m_showQuality;
+        m_bgPalette = palette().cacheKey();
+        m_bgFont = font().key();
+        m_bgIndexDirty = false;
+        m_bgClock.start();
+    } else if (m_bgIndexDirty && !m_bgRefreshQueued) {
+        m_bgRefreshQueued = true;
+        QTimer::singleShot(std::max<qint64>(1, 250 - m_bgClock.elapsed()), this, [this] {
+            m_bgRefreshQueued = false;
+            update();
+        });
+    }
+    p.drawPixmap(0, 0, m_bg);
+    paintOverlay(p);
+}
+
+void Timeline::paintBackground(QPainter &p)
+{
     const QPalette pal = palette();
     const int w = width(), h = height();
     p.fillRect(rect(), pal.color(QPalette::Base));
@@ -456,6 +499,14 @@ void Timeline::paintEvent(QPaintEvent *)
             }
         }
     }
+
+}
+
+void Timeline::paintOverlay(QPainter &p)
+{
+    const QPalette pal = palette();
+    const int w = width(), h = height();
+    const int stripY = kRulerH;
 
     // In/out region
     if (m_hasIn || m_hasOut) {

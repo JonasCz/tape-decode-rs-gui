@@ -1,6 +1,8 @@
 #include "widgets/videoview.h"
 
+#include <QFutureWatcher>
 #include <QMouseEvent>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QPainter>
 #include <QWheelEvent>
 
@@ -25,6 +27,49 @@ VideoView::VideoView(QWidget *parent) : QWidget(parent)
     // the single-key commands do not end up in a text field.
     setFocusPolicy(Qt::ClickFocus);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    connect(&m_scaleWatcher, &QFutureWatcher<QImage>::finished, this, &VideoView::onScaled);
+}
+
+VideoView::~VideoView()
+{
+    m_scaleWatcher.waitForFinished();
+}
+
+void VideoView::requestScaled(const QImage &img, const QSize &size, qreal dpr)
+{
+    const ScaleRequest req{img, size, dpr};
+    if (m_scaling) {
+        m_scalePending = req; // replaces an older waiting request
+        m_hasScalePending = true;
+        return;
+    }
+    m_scaling = true;
+    m_scaleRunning = req;
+    m_scaleWatcher.setFuture(QtConcurrent::run([req] {
+        const QImage src = req.image.format() == QImage::Format_RGB32 ? req.image : req.image.convertToFormat(QImage::Format_RGB32);
+        QImage out = src.size() == req.size ? src : src.scaled(req.size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        out.setDevicePixelRatio(req.dpr);
+        return out;
+    }));
+}
+
+void VideoView::onScaled()
+{
+    m_scaling = false;
+    m_scaled = m_scaleWatcher.result();
+    m_scaledKey = m_scaleRunning.image.cacheKey();
+    m_scaleRunning = ScaleRequest{};
+    if (m_hasScalePending) {
+        m_hasScalePending = false;
+        const ScaleRequest req = m_scalePending;
+        m_scalePending = ScaleRequest{};
+        // Still the shown picture, and not the one just scaled?
+        const bool done = req.image.cacheKey() == m_scaledKey && req.size == m_scaled.size()
+            && qFuzzyCompare(req.dpr, m_scaled.devicePixelRatio());
+        if (!done && req.image.cacheKey() == m_layoutCache.cacheKey())
+            requestScaled(req.image, req.size, req.dpr);
+    }
+    update();
 }
 
 void VideoView::setFrame(const FramePtr &frame, const QImage &image, const VideoParams &params)
@@ -204,12 +249,36 @@ QRectF VideoView::targetRect(const QSize &imageSize) const
 void VideoView::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), QColor(24, 24, 24));
     const QImage img = layout();
-    const QRectF target = targetRect(img.size());
+    QRectF target = targetRect(img.size());
+    {
+        // Background around the picture only (the picture is opaque).
+        QRegion bg(rect());
+        if (!img.isNull())
+            bg -= QRect(QPoint(int(std::ceil(target.left())), int(std::ceil(target.top()))),
+                        QPoint(int(std::floor(target.right())) - 1, int(std::floor(target.bottom())) - 1));
+        for (const QRect &r : bg)
+            p.fillRect(r, QColor(24, 24, 24));
+    }
     if (!img.isNull()) {
-        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        p.drawImage(target, img);
+        // The picture is scaled to the target's device pixels once per
+        // picture and size, on a worker thread (newest request wins), and
+        // cached: repaints (window activation, overlays, hover) only blit it.
+        const qreal dpr = devicePixelRatioF();
+        const QRect dev(qRound(target.left() * dpr), qRound(target.top() * dpr), std::max(1, qRound(target.width() * dpr)),
+                        std::max(1, qRound(target.height() * dpr)));
+        target = QRectF(dev.left() / dpr, dev.top() / dpr, dev.width() / dpr, dev.height() / dpr);
+        if (m_scaledKey == img.cacheKey() && m_scaled.size() == dev.size() && qFuzzyCompare(m_scaled.devicePixelRatio(), dpr)) {
+            p.drawImage(target.topLeft(), m_scaled);
+        } else {
+            requestScaled(img, dev.size(), dpr);
+            // Meanwhile: the previous picture if it fits (one picture late for
+            // a few ms, e.g. in playback), else this one without smoothing.
+            if (m_scaled.size() == dev.size() && qFuzzyCompare(m_scaled.devicePixelRatio(), dpr))
+                p.drawImage(target.topLeft(), m_scaled);
+            else
+                p.drawImage(target, img);
+        }
         const QRect src = sourceRect();
         const double sx = target.width() / img.width();
         const double sy = target.height() / img.height();

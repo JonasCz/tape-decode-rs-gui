@@ -2,6 +2,8 @@
 // in/out handles, markers, coverage strip and an optional quality graph.
 #pragma once
 
+#include <QElapsedTimer>
+#include <QPixmap>
 #include <QVector>
 #include <QWidget>
 
@@ -101,6 +103,8 @@ private:
     quint64 sampleForX(double x) const;
     void clampView();
     QString hoverText(double x, double y) const;
+    void paintBackground(QPainter &p); // ruler, coverage, quality (cached in m_bg)
+    void paintOverlay(QPainter &p);    // in/out, markers, playhead
 
     FieldIndex *m_index = nullptr;
     quint64 m_length = 0;
@@ -117,4 +121,14 @@ private:
     quint64 m_panStartBegin = 0;
     QList<QAction *> m_extraActions;
     CommandActions m_commands;
+    // paintBackground() cache and what it was drawn for.
+    QPixmap m_bg;
+    quint64 m_bgViewBegin = 0, m_bgViewEnd = 0, m_bgLength = 0;
+    double m_bgRfHz = 0;
+    bool m_bgQuality = false;
+    qint64 m_bgPalette = 0;
+    QString m_bgFont;
+    bool m_bgIndexDirty = true;
+    bool m_bgRefreshQueued = false;
+    QElapsedTimer m_bgClock;
 };

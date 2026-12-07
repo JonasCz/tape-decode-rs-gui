@@ -2,11 +2,13 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPainterPath>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -81,46 +83,108 @@ void drawIreGraticule(QPainter &p, const QRectF &r, double lo, double hi, bool l
 
 } // namespace
 
+// Runs trace computations on the global thread pool, one at a time; a request
+// made while one runs replaces any request still waiting (latest wins).
+class AsyncTrace
+{
+public:
+    explicit AsyncTrace(QWidget *owner) : m_owner(owner)
+    {
+        QObject::connect(&m_watcher, &QFutureWatcher<QImage>::finished, owner, [this] {
+            m_image = m_watcher.result();
+            m_running = false;
+            m_owner->update();
+            if (m_pending) {
+                auto job = std::move(m_pending);
+                m_pending = nullptr;
+                start(std::move(job));
+            }
+        });
+    }
+    ~AsyncTrace()
+    {
+        m_pending = nullptr;
+        m_watcher.waitForFinished();
+    }
+    void request(std::function<QImage()> job)
+    {
+        if (m_running)
+            m_pending = std::move(job);
+        else
+            start(std::move(job));
+    }
+    const QImage &image() const { return m_image; }
+    void wait()
+    {
+        while (m_running || m_pending) {
+            m_watcher.waitForFinished();
+            QCoreApplication::processEvents();
+        }
+    }
+
+private:
+    void start(std::function<QImage()> job)
+    {
+        m_running = true;
+        m_watcher.setFuture(QtConcurrent::run(std::move(job)));
+    }
+    QWidget *m_owner;
+    QFutureWatcher<QImage> m_watcher;
+    std::function<QImage()> m_pending;
+    bool m_running = false;
+    QImage m_image;
+};
+
 // --- Waveform monitor ---------------------------------------------------------
 
-WaveformScope::WaveformScope(QWidget *parent) : QWidget(parent)
+WaveformScope::WaveformScope(QWidget *parent) : QWidget(parent), m_async(std::make_unique<AsyncTrace>(this))
 {
     setMinimumSize(240, 160);
 }
+
+WaveformScope::~WaveformScope() = default;
 
 void WaveformScope::setInput(const ScopeInput &in)
 {
     m_in = in;
     rebuild();
-    update();
 }
 
 void WaveformScope::setMode(Mode m)
 {
     m_mode = m;
     rebuild();
-    update();
 }
 
 void WaveformScope::setFullLine(bool full)
 {
     m_fullLine = full;
     rebuild();
-    update();
+}
+
+void WaveformScope::waitForTrace()
+{
+    m_async->wait();
 }
 
 static constexpr double kWfmLo = -45, kWfmHi = 115;
 
 QImage WaveformScope::renderTrace(const QSize &size) const
 {
+    return renderTrace(m_in, m_mode, m_fullLine, size);
+}
+
+QImage WaveformScope::renderTrace(const ScopeInput &m_in, Mode mode, bool fullLine, const QSize &size)
+{
     const VideoParams &p = m_in.params;
     if (!m_in.frame || !p.isValid() || size.isEmpty())
         return {};
     const int W = size.width(), H = size.height();
-    const int x0 = m_fullLine ? 0 : p.activeVideoStart;
-    const int x1 = m_fullLine ? p.fieldWidth : p.activeVideoEnd;
+    const int x0 = fullLine ? 0 : p.activeVideoStart;
+    const int x1 = fullLine ? p.fieldWidth : p.activeVideoEnd;
     int l0, l1;
     scopes::activeLines(p, &l0, &l1);
+    const Mode m_mode = mode;
     const int channels = m_mode == Mode::RgbParade ? 3 : 1;
     QVector<quint32> hist(size_t(W) * H * channels / channels * 1, 0);
     QVector<quint32> histR, histG, histB;
@@ -197,7 +261,10 @@ QImage WaveformScope::renderTrace(const QSize &size) const
 
 void WaveformScope::rebuild()
 {
-    m_trace = renderTrace(QSize(std::max(64, width() - 30), std::max(64, height() - 8)));
+    m_async->request([in = m_in, mode = m_mode, full = m_fullLine,
+                      size = QSize(std::max(64, width() - 30), std::max(64, height() - 8))] {
+        return renderTrace(in, mode, full, size);
+    });
 }
 
 void WaveformScope::paintEvent(QPaintEvent *)
@@ -205,8 +272,8 @@ void WaveformScope::paintEvent(QPaintEvent *)
     QPainter p(this);
     p.fillRect(rect(), QColor(8, 8, 8));
     const QRectF r(28, 4, width() - 30, height() - 8);
-    if (!m_trace.isNull())
-        p.drawImage(r, m_trace);
+    if (!m_async->image().isNull())
+        p.drawImage(r, m_async->image());
     // Without a frame the graticule is only a faint outline.
     p.setOpacity(m_in.frame ? 1.0 : 0.3);
     drawIreGraticule(p, r, kWfmLo, kWfmHi, true);
@@ -248,6 +315,7 @@ LineScope::LineScope(QWidget *parent) : QWidget(parent)
 void LineScope::setInput(const ScopeInput &in)
 {
     m_in = in;
+    m_traceDirty = true;
     update();
 }
 
@@ -256,14 +324,78 @@ void LineScope::setLine(int frameLine)
     if (frameLine == m_line)
         return;
     m_line = frameLine;
+    m_traceDirty = true;
     update();
     emit lineChanged(frameLine);
+}
+
+void LineScope::setShown(bool *flag, bool on)
+{
+    *flag = on;
+    m_traceDirty = true;
+    update();
 }
 
 void LineScope::mouseMoveEvent(QMouseEvent *e)
 {
     m_hoverX = int(e->position().x());
-    update();
+    update(); // the cached trace is only blitted again
+}
+
+static constexpr double kLineLo = -50, kLineHi = 120;
+
+QRectF LineScope::plotRect() const
+{
+    return QRectF(28, 4, width() - 32, height() - 22);
+}
+
+void LineScope::rebuildTrace(const QRectF &r)
+{
+    m_traceDirty = false;
+    m_trace = QImage();
+    const VideoParams &vp = m_in.params;
+    const quint16 *y = scopes::lineSamples(m_in, m_line, false);
+    const quint16 *c = scopes::lineSamples(m_in, m_line, true);
+    const int W = vp.fieldWidth;
+    const qreal dpr = devicePixelRatioF();
+    const int dw = int(std::ceil(r.width() * dpr)), dh = int(std::ceil(r.height() * dpr));
+    if (!y || W < 2 || dw < 2 || dh < 2)
+        return;
+    m_trace = QImage(dw, dh, QImage::Format_ARGB32_Premultiplied);
+    m_trace.setDevicePixelRatio(dpr);
+    m_trace.fill(Qt::transparent);
+    const double cBase = vp.blanking16bIre > 0 ? vp.blanking16bIre : vp.black16bIre;
+    std::vector<float> rows(static_cast<size_t>(W));
+    // One trace: per device column, a vertical span from the lowest to the
+    // highest sample it covers (including the neighbours it connects to), so
+    // dense signals such as the chroma subcarrier cost the same as flat ones.
+    auto trace = [&](auto value, QRgb color) {
+        const double scale = (dh - 1) / (kLineHi - kLineLo);
+        for (int x = 0; x < W; ++x)
+            rows[size_t(x)] = float((kLineHi - value(x)) * scale);
+        const double perCol = double(W - 1) / (dw - 1);
+        auto *bits = reinterpret_cast<QRgb *>(m_trace.bits());
+        const qsizetype stride = m_trace.bytesPerLine() / 4;
+        for (int col = 0; col < dw; ++col) {
+            const int s0 = int(std::floor(col * perCol));
+            const int s1 = std::min(W - 1, int(std::ceil((col + 1) * perCol)));
+            float lo = rows[size_t(s0)], hi = lo;
+            for (int s = s0 + 1; s <= s1; ++s) {
+                lo = std::min(lo, rows[size_t(s)]);
+                hi = std::max(hi, rows[size_t(s)]);
+            }
+            const int y0 = std::clamp(int(std::floor(lo)), 0, dh - 1);
+            const int y1 = std::clamp(int(std::ceil(hi)), 0, dh - 1);
+            for (int yy = y0; yy <= y1; ++yy)
+                bits[yy * stride + col] = color;
+        }
+    };
+    if (m_showY)
+        trace([&](int x) { return scopes::ire(vp, y[x]); }, qRgb(120, 230, 120));
+    if (c && m_showC)
+        trace([&](int x) { return scopes::ire(vp, double(c[x]) - 32768.0 + cBase); }, qRgb(230, 120, 230));
+    if (c && m_showComposite)
+        trace([&](int x) { return scopes::ire(vp, double(y[x]) + double(c[x]) - 32768.0); }, qRgb(240, 240, 120));
 }
 
 void LineScope::paintEvent(QPaintEvent *)
@@ -271,11 +403,10 @@ void LineScope::paintEvent(QPaintEvent *)
     QPainter p(this);
     p.fillRect(rect(), QColor(8, 8, 8));
     const VideoParams &vp = m_in.params;
-    const QRectF r(28, 4, width() - 32, height() - 22);
-    const double lo = -50, hi = 120;
+    const QRectF r = plotRect();
+    const double lo = kLineLo, hi = kLineHi;
     const FieldData *field = nullptr;
     const quint16 *y = scopes::lineSamples(m_in, m_line, false, &field);
-    const quint16 *c = scopes::lineSamples(m_in, m_line, true);
     p.setOpacity(y ? 1.0 : 0.3);
     drawIreGraticule(p, r, lo, hi, true);
     p.setOpacity(1.0);
@@ -286,7 +417,6 @@ void LineScope::paintEvent(QPaintEvent *)
     }
     const int W = vp.fieldWidth;
     auto xFor = [&](double x) { return r.left() + x / (W - 1) * r.width(); };
-    auto yFor = [&](double ire) { return r.bottom() - (ire - lo) / (hi - lo) * r.height(); };
     // Burst and active markers.
     p.fillRect(QRectF(xFor(vp.colourBurstStart), r.top(), xFor(vp.colourBurstEnd) - xFor(vp.colourBurstStart), r.height()),
                QColor(255, 200, 80, 35));
@@ -300,28 +430,11 @@ void LineScope::paintEvent(QPaintEvent *)
             if (d.fieldLine == fieldLine)
                 p.fillRect(QRectF(xFor(d.startx), r.bottom() - 6, xFor(d.endx) - xFor(d.startx), 6), QColor(255, 40, 40));
     }
-    auto trace = [&](auto value, const QColor &color) {
-        QPainterPath path;
-        const int step = std::max(1, int(W / r.width() / 2));
-        for (int x = 0; x < W; x += step) {
-            const QPointF pt(xFor(x), yFor(value(x)));
-            if (x == 0)
-                path.moveTo(pt);
-            else
-                path.lineTo(pt);
-        }
-        p.setPen(QPen(color, 1));
-        p.drawPath(path);
-    };
-    p.setRenderHint(QPainter::Antialiasing, true);
-    if (m_showY)
-        trace([&](int x) { return scopes::ire(vp, y[x]); }, QColor(120, 230, 120));
-    if (c && m_showC)
-        trace([&](int x) { return scopes::ire(vp, double(c[x]) - 32768.0 + (vp.blanking16bIre > 0 ? vp.blanking16bIre : vp.black16bIre)); },
-              QColor(230, 120, 230));
-    if (c && m_showComposite)
-        trace([&](int x) { return scopes::ire(vp, double(y[x]) + double(c[x]) - 32768.0); }, QColor(240, 240, 120));
-    p.setRenderHint(QPainter::Antialiasing, false);
+    if (m_traceDirty || m_trace.isNull() || !qFuzzyCompare(m_trace.devicePixelRatio(), devicePixelRatioF())
+        || m_trace.size() != QSize(int(std::ceil(r.width() * devicePixelRatioF())), int(std::ceil(r.height() * devicePixelRatioF()))))
+        rebuildTrace(r);
+    if (!m_trace.isNull())
+        p.drawImage(r.topLeft(), m_trace);
     p.setPen(QColor(180, 180, 180));
     QString label = tr("Frame line %1 (field %2, line %3)").arg(m_line + 1).arg(m_line % 2 == 0 ? 1 : 2).arg(m_line / 2 + 1);
     if (m_hoverX >= r.left() && m_hoverX <= r.right()) {
@@ -356,15 +469,15 @@ LineScopePanel::LineScopePanel(QWidget *parent) : QWidget(parent)
     v->addLayout(bar);
     m_scope = new LineScope;
     v->addWidget(m_scope, 1);
-    m_scope->m_line = 100;
+    m_scope->m_line = 100; // (the trace is still dirty)
     connect(m_lineSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int v) { m_scope->setLine(v - 1); });
     connect(m_scope, &LineScope::lineChanged, this, [this](int l) {
         QSignalBlocker b(m_lineSpin);
         m_lineSpin->setValue(l + 1);
     });
-    connect(y, &QCheckBox::toggled, this, [this](bool on) { m_scope->m_showY = on; m_scope->update(); });
-    connect(c, &QCheckBox::toggled, this, [this](bool on) { m_scope->m_showC = on; m_scope->update(); });
-    connect(comp, &QCheckBox::toggled, this, [this](bool on) { m_scope->m_showComposite = on; m_scope->update(); });
+    connect(y, &QCheckBox::toggled, this, [this](bool on) { m_scope->setShown(&m_scope->m_showY, on); });
+    connect(c, &QCheckBox::toggled, this, [this](bool on) { m_scope->setShown(&m_scope->m_showC, on); });
+    connect(comp, &QCheckBox::toggled, this, [this](bool on) { m_scope->setShown(&m_scope->m_showComposite, on); });
 }
 
 void LineScopePanel::setInput(const ScopeInput &in)
@@ -381,36 +494,61 @@ void LineScopePanel::setLine(int frameLine)
 
 // --- Vectorscope --------------------------------------------------------------
 
-Vectorscope::Vectorscope(QWidget *parent) : QWidget(parent)
+Vectorscope::Vectorscope(QWidget *parent) : QWidget(parent), m_async(std::make_unique<AsyncTrace>(this))
 {
     setMinimumSize(200, 200);
 }
+
+Vectorscope::~Vectorscope() = default;
 
 void Vectorscope::setInput(const ScopeInput &in)
 {
     m_in = in;
     rebuild();
-    update();
+}
+
+void Vectorscope::waitForTrace()
+{
+    m_async->wait();
 }
 
 void Vectorscope::rebuild()
 {
     const int side = std::max(64, std::min(width(), height()) - 8);
-    m_trace = QImage();
-    if (m_in.rgb.isNull() || !m_in.params.isValid())
-        return;
+    m_async->request([in = m_in, gain = m_gain, side] { return renderTrace(in, gain, side); });
+    update(); // graticule (gain) now; the trace when computed
+}
+
+QImage Vectorscope::renderTrace(const ScopeInput &in, double gain, int side)
+{
+    if (in.rgb.isNull() || !in.params.isValid())
+        return {};
     QVector<quint32> hist(side * side, 0);
     int l0, l1;
-    scopes::activeLines(m_in.params, &l0, &l1);
-    const int x0 = m_in.params.activeVideoStart, x1 = std::min(m_in.params.activeVideoEnd, m_in.rgb.width());
-    const double scale = side / 2.0 / 0.5 * 0.9 * m_gain; // |UV| of 0.5 reaches ~90% radius
-    for (int line = l0; line < l1 && line < m_in.rgb.height(); ++line) {
-        const uchar *row = m_in.rgb.constScanLine(line);
+    scopes::activeLines(in.params, &l0, &l1);
+    const int x0 = in.params.activeVideoStart, x1 = std::min(in.params.activeVideoEnd, in.rgb.width());
+    const double scale = side / 2.0 / 0.5 * 0.9 * gain; // |UV| of 0.5 reaches ~90% radius
+    const bool rgb888 = in.rgb.format() == QImage::Format_RGB888;
+    const QImage rgb = rgb888 ? in.rgb : in.rgb.convertToFormat(QImage::Format_RGB888);
+    // U and V are linear in R, G, B: per-channel tables in pixels.
+    const double half = side / 2.0;
+    float uR[256], uG[256], uB[256], vR[256], vG[256], vB[256];
+    for (int i = 0; i < 256; ++i) {
+        const double c = i / 255.0;
+        // U = 0.492 (B - Y), V = 0.877 (R - Y), Y = 0.299 R + 0.587 G + 0.114 B
+        uR[i] = float(0.492 * -0.299 * c * scale);
+        uG[i] = float(0.492 * -0.587 * c * scale);
+        uB[i] = float(0.492 * (1 - 0.114) * c * scale);
+        vR[i] = float(-0.877 * (1 - 0.299) * c * scale);
+        vG[i] = float(-0.877 * -0.587 * c * scale);
+        vB[i] = float(-0.877 * -0.114 * c * scale);
+    }
+    for (int line = l0; line < l1 && line < rgb.height(); ++line) {
+        const uchar *row = rgb.constScanLine(line);
         for (int x = x0; x < x1; ++x) {
-            const double R = row[x * 3] / 255.0, G = row[x * 3 + 1] / 255.0, B = row[x * 3 + 2] / 255.0;
-            const double Y = 0.299 * R + 0.587 * G + 0.114 * B;
-            const double U = 0.492 * (B - Y), V = 0.877 * (R - Y);
-            const int px = int(side / 2.0 + U * scale), py = int(side / 2.0 - V * scale);
+            const uchar R = row[x * 3], G = row[x * 3 + 1], B = row[x * 3 + 2];
+            const int px = int(half + double(uR[R] + uG[G] + uB[B]));
+            const int py = int(half + double(vR[R] + vG[G] + vB[B]));
             if (px >= 0 && px < side && py >= 0 && py < side)
                 hist[py * side + px]++;
         }
@@ -419,12 +557,13 @@ void Vectorscope::rebuild()
     for (quint32 v : hist)
         mx = std::max(mx, v);
     const double norm = std::log1p(double(mx) * 0.2);
-    m_trace = QImage(side, side, QImage::Format_RGB32);
-    m_trace.fill(QColor(10, 12, 10));
-    QRgb *bits = reinterpret_cast<QRgb *>(m_trace.bits());
+    QImage trace(side, side, QImage::Format_RGB32);
+    trace.fill(QColor(10, 12, 10));
+    QRgb *bits = reinterpret_cast<QRgb *>(trace.bits());
     for (int i = 0; i < hist.size(); ++i)
         if (hist[i])
             bits[i] = phosphor(0.3 + std::log1p(double(hist[i])) / norm).rgb();
+    return trace;
 }
 
 void Vectorscope::paintEvent(QPaintEvent *)
@@ -433,8 +572,9 @@ void Vectorscope::paintEvent(QPaintEvent *)
     p.fillRect(rect(), QColor(8, 8, 8));
     const int side = std::max(64, std::min(width(), height()) - 8);
     const QRectF r((width() - side) / 2.0, (height() - side) / 2.0, side, side);
-    if (!m_trace.isNull())
-        p.drawImage(r.topLeft(), m_trace);
+    const QImage &trace = m_async->image();
+    if (!trace.isNull() && trace.width() == side)
+        p.drawImage(r.topLeft(), trace);
     const QPointF c = r.center();
     const double scale = side / 2.0 / 0.5 * 0.9 * m_gain;
     p.setRenderHint(QPainter::Antialiasing, true);

@@ -2,6 +2,7 @@
 // layout, range, aspect and zoom options plus dropout/guide/message overlays.
 #pragma once
 
+#include <QFutureWatcher>
 #include <QImage>
 #include <QWidget>
 
@@ -15,6 +16,7 @@ public:
     enum class Range { Active, Full };
 
     explicit VideoView(QWidget *parent = nullptr);
+    ~VideoView() override;
 
     void setFrame(const FramePtr &frame, const QImage &image, const VideoParams &params);
     void clearFrame();
@@ -57,6 +59,8 @@ private:
     QImage layout() const;             // woven/split/single etc. of the shown range
     QRectF targetRect(const QSize &imageSize) const;
     int frameLineAt(const QPointF &pos) const;
+    void requestScaled(const QImage &img, const QSize &size, qreal dpr);
+    void onScaled();
 
     FramePtr m_frame;
     QImage m_image;
@@ -74,4 +78,17 @@ private:
     int m_hoverLine = -1;
     mutable QImage m_layoutCache;
     mutable bool m_layoutDirty = true;
+    // The laid-out picture scaled to the target's device pixels (worker thread).
+    struct ScaleRequest
+    {
+        QImage image;
+        QSize size;
+        qreal dpr = 1;
+    };
+    QImage m_scaled;
+    qint64 m_scaledKey = 0; // cacheKey() of the image m_scaled was made from
+    QFutureWatcher<QImage> m_scaleWatcher;
+    bool m_scaling = false;
+    ScaleRequest m_scaleRunning, m_scalePending;
+    bool m_hasScalePending = false;
 };
