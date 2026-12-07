@@ -18,6 +18,8 @@ class SettingsModel;
 class ExportDialog;
 class JobsWindow;
 class SettingsPanel;
+class SourcePanel;
+class ElidedLabel;
 class QDoubleSpinBox;
 class VideoView;
 class Timeline;
@@ -58,7 +60,9 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
 
-    bool openCapture(const OpenRequest &request, QString *error = nullptr);
+    // resumeAutoSave: restore the auto-saved project beside the capture (its
+    // in/out, markers, tracks, settings), as opening a file does.
+    bool openCapture(const OpenRequest &request, QString *error = nullptr, bool resumeAutoSave = true);
     bool openProject(const QString &path, QString *error = nullptr);
     bool saveProject(const QString &path, QString *error = nullptr);
     Project currentProject() const;
@@ -77,14 +81,17 @@ public:
     VideoView *view() const { return m_view; }
     Timeline *timeline() const { return m_timeline; }
     QDockWidget *settingsDock() const { return m_settingsDock; }
+    SourcePanel *sourcePanel() const { return m_sourcePanel; }
     SettingsModel *settings() const { return m_settings; }
     QTabWidget *scopeTabs() const { return m_scopeTabs; }
     // Seek by RF sample and keep the timeline in sync.
     void seekTo(quint64 sample);
 
-    // Open the Open RF capture options for `path` (file chooser already done:
-    // menu, drag and drop, click in the empty picture).
-    void openDialogFor(const QString &path);
+    // Open `path` (file chooser already done: menu, Source panel, drag and
+    // drop, recent list, click in the empty picture): a project, or an RF
+    // capture with the format and rate guessed from its name (Source panel)
+    // and its guessed sidecar / HiFi RF audio (or `sidecar` / `hifi`).
+    void openFile(const QString &path, const QString &sidecar = QString(), const QString &hifi = QString());
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -95,7 +102,14 @@ protected:
 private:
     void buildUi();
     void buildMenus();
-    void openDialog();
+    // File ▸ Open: choose an RF capture or project, then openFile().
+    void openFileDialog();
+    // The Source panel's format or rate changed: (re)open the capture with them.
+    void applySourceInput();
+    // The Source panel's sidecar / HiFi field: replace or remove that track.
+    void setSidecarTrack(const QString &path);
+    void setHiFiTrack(const QString &path);
+    void updateAudioFields();
     void onFrame(const FramePtr &frame, const QImage &image);
     void onNoSignal(quint64 from, quint64 to, bool searching);
     void updateTimeLabel();
@@ -129,12 +143,13 @@ private:
     void showShortcuts();
     // Enable what needs an open capture.
     void updateSourceState();
-    // "<project or capture> — <profile> — Tape Decode GUI".
+    // "<project or capture> — <profile> — Jonas's Tape-decode GUI".
     void updateWindowTitle();
     QString profileDisplayName() const;
-    // A transient status message; `tip` (e.g. the full path) as its tooltip.
+    // A transient message in the transport bar; its tooltip is the full text
+    // and `tip` (e.g. the full path).
     void showStatus(const QString &text, int ms, const QString &tip = QString());
-    // An error: a status message, and kept behind the status bar's warning button.
+    // An error: a transient message, and kept behind the transport bar's warning button.
     void reportError(const QString &message);
     void showErrors();
     // The in/out readout under the timeline and the loop range.
@@ -148,10 +163,11 @@ private:
     PlaybackController *m_playback = nullptr;
     AudioWaveform *m_wave = nullptr;
     QAction *m_playAction = nullptr;
-    QComboBox *m_modeCombo = nullptr;
-    QDoubleSpinBox *m_previewSecs = nullptr;
-    QDoubleSpinBox *m_offsetMs = nullptr;
+    QDoubleSpinBox *m_offsetMs = nullptr; // in the Source panel's Audio section
     QLabel *m_playState = nullptr;
+    SourcePanel *m_sourcePanel = nullptr;
+    ElidedLabel *m_messageLabel = nullptr; // transient messages (showStatus)
+    QTimer m_messageTimer;
     SettingsModel *m_settings = nullptr;
     SettingsPanel *m_settingsPanel = nullptr;
     QComboBox *m_profileCombo = nullptr;
@@ -190,7 +206,7 @@ private:
     QRect m_preFullScreenRect;
     bool m_preFullScreenMaximized = false;
     QLabel *m_frameLabel = nullptr;
-    QLabel *m_infoLabel = nullptr;
+    ElidedLabel *m_infoLabel = nullptr;
     QLabel *m_bufferLabel = nullptr;
     QTimer m_seekTimer;
     quint64 m_pendingSeek = 0;
@@ -201,7 +217,6 @@ private:
     QVector<qint64> m_playFrameTimes; // ms of recent frames shown while playing
     QElapsedTimer m_playClock;
     QString m_playText;
-    QString m_pendingSidecar, m_pendingHiFi; // dropped with an RF capture
     QMenu *m_recentMenu = nullptr;
     QList<QAction *> m_sourceActions;  // disabled without a capture
     QList<QWidget *> m_sourceWidgets;

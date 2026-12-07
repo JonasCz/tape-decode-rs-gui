@@ -202,7 +202,9 @@ void PreviewEngine::setReadAheadFrames(int frames)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_readAhead = std::max(2, frames);
-        m_maxCache = std::max(m_maxCache, m_readAhead * 2 + 20);
+        // Follows the read-ahead down again (the playback buffer raises it while
+        // playing); at most 100 frames of history: a frame takes several MB.
+        m_maxCache = std::max(160, m_readAhead + std::min(m_readAhead, 100) + 20);
     }
     m_cv.notify_all();
 }

@@ -12,13 +12,13 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QSettings>
-#include <QStatusBar>
 #include <QStyle>
 #include <QTabWidget>
 #include <QToolBar>
 #include <QVBoxLayout>
 
-#include "app/opendialog.h"
+#include "app/captureguess.h"
+#include "app/sourcepanel.h"
 #include "app/audiotracksdialog.h"
 #include <QStandardPaths>
 #include <QDir>
@@ -45,6 +45,7 @@
 #include "widgets/scopes.h"
 #include "widgets/timeline.h"
 #include "widgets/videoview.h"
+#include "widgets/elidedlabel.h"
 #include "widgets/icons.h"
 #include "export/ffmpegargs.h"
 #include "export/exportplan.h"
@@ -73,7 +74,7 @@
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
-    setWindowTitle(QStringLiteral("Tape Decode GUI"));
+    setWindowTitle(QStringLiteral("Jonas's Tape-decode GUI"));
     m_engine = new PreviewEngine(this);
     m_audio = new AudioEngine(this);
     m_playback = new PlaybackController(m_engine, m_audio, this);
@@ -98,6 +99,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
             [this](const QString &msg) { reportError(tr("Decode error: %1").arg(msg)); });
     connect(m_engine, &PreviewEngine::bufferChanged, this, [this](int ahead) {
         m_bufferLabel->setText(tr("buffered %1 · %2 fps").arg(ahead).arg(m_engine->framesPerSecond(), 0, 'f', 1));
+        m_bufferLabel->setVisible(m_engine->source() != nullptr);
     });
     connect(m_timeline, &Timeline::seekRequested, this, &MainWindow::requestSeek);
 
@@ -117,18 +119,16 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     indexSave->start();
 
     setAcceptDrops(true);
-    connect(m_view, &VideoView::emptyClicked, this, &MainWindow::openDialog);
+    connect(m_view, &VideoView::emptyClicked, this, &MainWindow::openFileDialog);
     connect(m_view, &VideoView::messageActionClicked, this, [this] {
-        if (!m_open.path.isEmpty())
-            openDialogFor(m_open.path);
+        m_settingsDock->show();
+        m_settingsDock->raise();
+        m_sourcePanel->reveal();
     });
     connect(m_audio, &AudioEngine::tracksChanged, this, &MainWindow::updateSourceState);
+    connect(m_audio, &AudioEngine::tracksChanged, this, &MainWindow::updateAudioFields);
     connect(m_timeline, &Timeline::inOutChanged, this, &MainWindow::updateInOut);
     connect(m_timeline, &Timeline::inOutDragged, this, &MainWindow::updateInOut);
-    connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString &m) {
-        if (m.isEmpty())
-            statusBar()->setToolTip(QString());
-    });
     updateSourceState();
     connect(m_timeline, &Timeline::markersChanged, this, &MainWindow::updateExportChoices);
 
@@ -139,6 +139,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_restoring = true;
     m_settings->setValues(QJsonDocument::fromJson(s.value(QStringLiteral("settings/last")).toByteArray()).object());
     m_restoring = false;
+    m_playback->setBufferSeconds(m_settings->value(QStringLiteral("playback_buffer_seconds")).toDouble());
     m_profileKey = s.value(QStringLiteral("profile/last"), s.value(QStringLiteral("open/profile"), QStringLiteral("PAL_VHS"))).toString();
     profiles::UserProfile up;
     m_open.profile = profiles::findUserProfile(m_profileKey, &up) ? up.base : m_profileKey;
@@ -181,16 +182,30 @@ void MainWindow::buildUi()
     m_settings = new SettingsModel(this);
     m_settings->loadBuiltinSchemas();
     m_settingsPanel = new SettingsPanel(m_settings);
-    auto *profileRow = new QWidget;
-    auto *pv = new QVBoxLayout(profileRow);
-    pv->setContentsMargins(0, 0, 0, 0);
-    pv->setSpacing(2);
-    pv->addWidget(new QLabel(tr("Tape profile:")));
-    auto *pr = new QHBoxLayout;
-    pr->setContentsMargins(0, 0, 0, 0);
+    // The Source panel (capture file, format, rate, tape profile; audio) above the settings.
+    m_sourcePanel = new SourcePanel;
+    m_offsetMs = m_sourcePanel->offsetBox();
+    m_offsetLabel = m_sourcePanel->offsetLabel();
+    connect(m_sourcePanel, &SourcePanel::browseRequested, this, &MainWindow::openFileDialog);
+    connect(m_sourcePanel, &SourcePanel::pathEntered, this, [this](const QString &path) {
+        if (m_engine->source() && QFileInfo(path) == QFileInfo(m_open.path))
+            return; // already open (its format and rate are as shown)
+        if (!QFileInfo(path).isFile()) {
+            reportError(tr("No such file: %1").arg(path));
+            return;
+        }
+        openFile(path);
+    });
+    connect(m_sourcePanel, &SourcePanel::inputChanged, this, &MainWindow::applySourceInput);
+    connect(m_sourcePanel, &SourcePanel::sidecarChosen, this, &MainWindow::setSidecarTrack);
+    connect(m_sourcePanel, &SourcePanel::hifiChosen, this, &MainWindow::setHiFiTrack);
+    connect(m_offsetMs, &QDoubleSpinBox::valueChanged, this, [this](double ms) {
+        const int t = m_audio->monitorTrack();
+        if (t >= 0)
+            m_audio->setOffset(t, ms / 1000.0);
+    });
     m_profileCombo = new QComboBox;
     profiles::setupCombo(m_profileCombo);
-    pr->addWidget(m_profileCombo, 1);
     auto *profileMenuButton = new QToolButton;
     profileMenuButton->setText(tr("⋯"));
     profileMenuButton->setToolTip(tr("Save the current settings as a user profile, reset to the profile defaults"));
@@ -221,9 +236,10 @@ void MainWindow::buildUi()
     profileMenu->addSeparator();
     profileMenu->addAction(m_resetSettingsAction);
     profileMenuButton->setMenu(profileMenu);
-    pr->addWidget(profileMenuButton);
-    pv->addLayout(pr);
-    m_settingsPanel->setHeader(profileRow);
+    profileMenuButton->setAutoRaise(true);
+    profileMenuButton->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
+    m_sourcePanel->setProfileWidgets(m_profileCombo, profileMenuButton);
+    m_settingsPanel->setHeader(m_sourcePanel);
     m_settingsDock->setWidget(m_settingsPanel);
     connect(m_profileCombo, &QComboBox::activated, this, [this] { selectProfile(profiles::currentKey(m_profileCombo)); });
     connect(m_profileCombo->lineEdit(), &QLineEdit::returnPressed, this, [this] { selectProfile(profiles::currentKey(m_profileCombo)); });
@@ -312,18 +328,36 @@ void MainWindow::buildUi()
     m_timeLabel->setFont(mono);
     m_frameLabel = new QLabel;
     m_frameLabel->setFont(mono);
-    m_infoLabel = new QLabel;
-    m_bufferLabel = new QLabel;
-    m_infoLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    statusBar()->addPermanentWidget(m_infoLabel);
-    statusBar()->addPermanentWidget(m_bufferLabel);
+    // The status line lives in the transport bar (there is no status bar):
+    // transient messages, play state, the error button, buffer and capture info.
+    // Text that changes all the time gets a fixed width so nothing jumps.
+    m_messageLabel = new ElidedLabel;
+    m_messageLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_messageTimer.setSingleShot(true);
+    connect(&m_messageTimer, &QTimer::timeout, this, [this] {
+        m_messageLabel->setText(QString());
+        m_messageLabel->setToolTip(QString());
+    });
+    m_playState = new QLabel;
+    m_playState->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_playState->setFixedWidth(m_playState->fontMetrics().horizontalAdvance(tr("slow motion · 29.9 of 29.97 fps")) + 12);
+    m_playState->hide();
     // The last errors stay reachable here after their message is gone.
     m_errorButton = new QToolButton;
     m_errorButton->setIcon(icons::warning());
     m_errorButton->setAutoRaise(true);
     m_errorButton->hide();
     connect(m_errorButton, &QToolButton::clicked, this, &MainWindow::showErrors);
-    statusBar()->addPermanentWidget(m_errorButton);
+    m_bufferLabel = new QLabel;
+    m_bufferLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_bufferLabel->setFixedWidth(m_bufferLabel->fontMetrics().horizontalAdvance(tr("buffered 999 · 999.9 fps")) + 12);
+    m_bufferLabel->setToolTip(tr("Frames decoded ahead of the shown one · the preview's decode speed"));
+    m_bufferLabel->hide();
+    m_infoLabel = new ElidedLabel;
+    // Up to ~44 characters (long user profile names elide), down to ~22 in a narrow window.
+    m_infoLabel->setMaximumTextWidth(m_infoLabel->fontMetrics().averageCharWidth() * 44);
+    m_infoLabel->setMinimumTextWidth(m_infoLabel->fontMetrics().averageCharWidth() * 22);
+    m_infoLabel->hide();
 }
 
 void MainWindow::buildMenus()
@@ -346,12 +380,12 @@ void MainWindow::buildMenus()
 
     // --- File ---
     QMenu *file = menuBar()->addMenu(tr("&File"));
-    file->addAction(act(none, tr("&Open RF capture…"), {QKeySequence::Open}, tr("Open an RF capture"), false, [this] { openDialog(); }));
+    file->addAction(act(none, tr("&Open RF capture…"), {QKeySequence::Open}, tr("Open an RF capture (or a project): it opens at once, the Source panel shows its options"), false, [this] { openFileDialog(); }));
     file->addAction(act(none, tr("Open &project…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_O}, tr("Open a project"), false, [this] {
         QSettings st;
         const QString dir = m_projectPath.isEmpty() ? st.value(QStringLiteral("project/dir"), st.value(QStringLiteral("open/dir"))).toString()
                                                     : QFileInfo(m_projectPath).absolutePath();
-        const QString f = QFileDialog::getOpenFileName(this, tr("Open project"), dir, tr("Tape Decode projects (*.tdproj)"));
+        const QString f = QFileDialog::getOpenFileName(this, tr("Open project"), dir, tr("Tape-decode GUI projects (*.tdproj)"));
         if (f.isEmpty())
             return;
         st.setValue(QStringLiteral("project/dir"), QFileInfo(f).absolutePath());
@@ -373,7 +407,7 @@ void MainWindow::buildMenus()
                                 QMessageBox::critical(this, tr("Save project"), err);
                         }));
     file->addAction(act(none, tr("Save project &as…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_S}, tr("Save the project under a new name"), true, [this] {
-        const QString f = QFileDialog::getSaveFileName(this, tr("Save project"), m_projectPath, tr("Tape Decode projects (*.tdproj)"));
+        const QString f = QFileDialog::getSaveFileName(this, tr("Save project"), m_projectPath, tr("Tape-decode GUI projects (*.tdproj)"));
         QString err;
         if (f.isEmpty())
             return;
@@ -413,24 +447,14 @@ void MainWindow::buildMenus()
 
     // --- Playback and navigation (keys as in DaVinci Resolve / VirtualDub where they exist) ---
     auto here = [this] { return m_frame ? m_frame->begin : m_timeline->playhead(); };
-    m_playAction = act(style->standardIcon(QStyle::SP_MediaPlay), tr("Play / stop"), {Qt::Key_Space}, tr("Play or stop"), true, [this] {
-        m_playback->setMode(PlaybackController::Mode(m_modeCombo->currentIndex()));
-        m_playback->toggle();
-    });
+    m_playAction = act(style->standardIcon(QStyle::SP_MediaPlay), tr("Play / stop"), {Qt::Key_Space},
+                       tr("Play or stop (Preview quality ▸ Playback buffer: seconds decoded ahead first)"), true,
+                       [this] { m_playback->toggle(); });
     QAction *play = act(none, tr("Play"), {Qt::Key_L}, tr("Play"), true, [this] {
-        if (m_playback->state() == PlaybackController::State::Stopped) {
-            m_playback->setMode(PlaybackController::Mode(m_modeCombo->currentIndex()));
+        if (m_playback->state() == PlaybackController::State::Stopped)
             m_playback->play();
-        }
     });
     QAction *stop = act(none, tr("Stop"), {Qt::Key_K}, tr("Stop"), true, [this] { m_playback->stop(); });
-    QAction *preview = act(icons::preview(), tr("Preview"), {Qt::Key_P},
-                           tr("Preview: buffer, then play the next few seconds (set beside it) in real time with audio"), true, [this] {
-                               if (m_playback->state() != PlaybackController::State::Stopped)
-                                   m_playback->stop();
-                               m_playback->setMode(PlaybackController::Mode::SlowMotion);
-                               m_playback->previewSeconds(m_previewSecs->value());
-                           });
     QAction *home = act(icons::goToStart(), tr("Go to start"), {Qt::Key_Home, Qt::CTRL | Qt::Key_Left}, tr("Go to the start of the capture"),
                         true, [this] { seekTo(0); });
     QAction *end = act(icons::goToEnd(), tr("Go to end"), {Qt::Key_End, Qt::CTRL | Qt::Key_Right}, tr("Go to the end of the capture"), true,
@@ -493,59 +517,25 @@ void MainWindow::buildMenus()
                                       seekTo(m);
                               });
 
-    // Transport toolbar: buttons | slow-playback mode | preview | A/V offset | ... timecode, frame info.
+    // Transport toolbar: buttons | messages ... play state, errors, buffer, capture info | timecode, frame info.
     for (QAction *a : {home, back, m_playAction, fwd, end, m_loopAction})
         m_transport->addAction(a);
     m_transport->addSeparator();
-    auto *slowLabel = new QLabel(tr(" If decoding lags: "));
-    const QString slowTip = tr("What Play does when decoding is slower than real time:\n"
-                               "Slow motion: show every frame, slower than real time (audio mutes while behind)\n"
-                               "Drop frames: keep real time, skip frames that are not decoded yet\n"
-                               "Buffer then play: decode a few seconds ahead, then play; re-buffer when it runs dry");
-    slowLabel->setToolTip(slowTip);
-    m_transport->addWidget(slowLabel);
-    m_modeCombo = new QComboBox;
-    m_modeCombo->addItems({tr("Slow motion"), tr("Drop frames"), tr("Buffer then play")});
-    m_modeCombo->setToolTip(slowTip);
-    m_modeCombo->setCurrentIndex(std::clamp(QSettings().value(QStringLiteral("playback/mode"), 0).toInt(), 0, 2));
-    connect(m_modeCombo, &QComboBox::currentIndexChanged, this,
-            [](int i) { QSettings().setValue(QStringLiteral("playback/mode"), i); });
-    m_transport->addWidget(m_modeCombo);
+    m_sourceWidgets << m_timeLabel;
+    // One box (widgets inside a toolbar cannot be hidden one by one): the
+    // message expands, the rest sits on the right.
+    auto *statusBox = new QWidget;
+    statusBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto *sb = new QHBoxLayout(statusBox);
+    sb->setContentsMargins(6, 0, 6, 0);
+    sb->setSpacing(8);
+    sb->addWidget(m_messageLabel, 1);
+    sb->addWidget(m_playState);
+    sb->addWidget(m_errorButton);
+    sb->addWidget(m_bufferLabel);
+    sb->addWidget(m_infoLabel);
+    m_transport->addWidget(statusBox);
     m_transport->addSeparator();
-    // Preview: a real button, then how many seconds it plays.
-    auto *previewButton = new QToolButton;
-    previewButton->setDefaultAction(preview);
-    previewButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    previewButton->setAutoRaise(false);
-    m_transport->addWidget(previewButton);
-    m_previewSecs = new QDoubleSpinBox;
-    m_previewSecs->setRange(1, 30);
-    m_previewSecs->setDecimals(0);
-    m_previewSecs->setValue(QSettings().value(QStringLiteral("playback/previewSeconds"), 5.0).toDouble());
-    m_previewSecs->setSuffix(tr(" s"));
-    m_previewSecs->setToolTip(tr("Seconds played by Preview (P): it buffers first, so they play in real time with audio"));
-    connect(m_previewSecs, &QDoubleSpinBox::valueChanged, this,
-            [](double v) { QSettings().setValue(QStringLiteral("playback/previewSeconds"), v); });
-    m_transport->addWidget(m_previewSecs);
-    m_transport->addSeparator();
-    m_offsetLabel = new QLabel(tr(" A/V offset: "));
-    m_transport->addWidget(m_offsetLabel);
-    m_offsetMs = new QDoubleSpinBox;
-    m_offsetMs->setRange(-2000, 2000);
-    m_offsetMs->setDecimals(1);
-    m_offsetMs->setSingleStep(1);
-    m_offsetMs->setSuffix(tr(" ms"));
-    m_offsetMs->setToolTip(tr("Manual audio nudge: positive = audio starts later in the sidecar file"));
-    m_transport->addWidget(m_offsetMs);
-    connect(m_offsetMs, &QDoubleSpinBox::valueChanged, this, [this](double ms) {
-        const int t = m_audio->monitorTrack();
-        if (t >= 0)
-            m_audio->setOffset(t, ms / 1000.0);
-    });
-    m_sourceWidgets << m_modeCombo << previewButton << m_previewSecs << m_timeLabel;
-    auto *spacer = new QWidget;
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    m_transport->addWidget(spacer);
     // Timecode and frame info: one fixed-width block (fixed-pitch digits), so
     // nothing moves as they change. Clicking the timecode opens Go to.
     QFont tc = m_timeLabel->font();
@@ -565,8 +555,6 @@ void MainWindow::buildMenus()
     pb->addWidget(m_timeLabel);
     pb->addWidget(m_frameLabel);
     m_transport->addWidget(posBlock);
-    m_playState = new QLabel;
-    statusBar()->insertPermanentWidget(0, m_playState);
 
     // Under the timeline: in/out and marker buttons.
     for (QAction *a : {setIn, setOut, clearIo})
@@ -598,7 +586,7 @@ void MainWindow::buildMenus()
     connect(m_timeline, &Timeline::addMarkerRequested, m_timeline, &Timeline::addMarker);
 
     QMenu *playback = menuBar()->addMenu(tr("&Playback"));
-    playback->addActions({m_playAction, play, stop, preview});
+    playback->addActions({m_playAction, play, stop});
     playback->addSeparator();
     playback->addActions({back, fwd, back50, fwd50, back1s, fwd1s});
     playback->addSeparator();
@@ -615,20 +603,28 @@ void MainWindow::buildMenus()
         m_playAction->setIcon(QApplication::style()->standardIcon(st == PlaybackController::State::Stopped ? QStyle::SP_MediaPlay : QStyle::SP_MediaStop));
         m_playFrameTimes.clear();
         m_playClock.restart();
+        m_playState->setVisible(st != PlaybackController::State::Stopped);
         if (st == PlaybackController::State::Stopped) {
             m_playText.clear();
             m_playState->clear();
+            m_playState->setToolTip(QString());
+        } else if (st == PlaybackController::State::Buffering) {
+            m_playState->setText(tr("buffering"));
         } else if (st == PlaybackController::State::Playing) {
             m_playText = tr("playing");
             updatePlayRate();
         }
     });
-    connect(m_playback, &PlaybackController::bufferingProgress, this, [this](double left, int buffered, int needed) {
-        m_playState->setText(left >= 0 ? tr("starting in ~%1 s (%2/%3)").arg(left, 0, 'f', 1).arg(buffered).arg(needed)
-                                       : tr("buffering %1/%2").arg(buffered).arg(needed));
+    connect(m_playback, &PlaybackController::bufferingProgress, this, [this](double seconds, double target, int buffered, int needed) {
+        m_playState->setText(tr("buffering %1/%2 s").arg(seconds, 0, 'f', 1).arg(target, 0, 'f', 0));
+        m_playState->setToolTip(tr("Decoding ahead before playing: %1 of %2 frames (fewer than the full buffer when decoding is "
+                                   "fast enough to fill the rest while playing)").arg(buffered).arg(needed));
     });
     connect(m_playback, &PlaybackController::behindChanged, this, [this](bool behind) {
-        m_playText = behind ? tr("behind — audio muted") : tr("playing");
+        m_playText = behind ? tr("slow motion") : tr("playing");
+        m_playState->setToolTip(behind ? tr("Decoding is slower than real time: every frame is shown as it arrives, audio is muted "
+                                            "until playback catches up")
+                                       : QString());
         updatePlayRate();
     });
 
@@ -726,9 +722,9 @@ void MainWindow::buildMenus()
     help->addAction(act(none, tr("&Keyboard shortcuts"), {QKeySequence::HelpContents, Qt::CTRL | Qt::Key_Slash}, tr("List the keyboard shortcuts"),
                         false, [this] { showShortcuts(); }));
     help->addSeparator();
-    help->addAction(tr("&About Tape Decode GUI"), this, [this] {
-        QMessageBox::about(this, tr("About Tape Decode GUI"),
-            tr("<h3>Tape Decode GUI %1</h3>"
+    help->addAction(tr("&About Jonas's Tape-decode GUI"), this, [this] {
+        QMessageBox::about(this, tr("About Jonas's Tape-decode GUI"),
+            tr("<h3>Jonas's Tape-decode GUI %1</h3>"
                "<p>Preview, align and export analog tape RF captures.</p>"
                "<p>Built on <a href='https://github.com/namazso/tape-decode-rs'>tape-decode-rs</a> (tdgui-core %2) and "
                "<a href='https://github.com/harrypm/tbc-tools'>tbc-tools</a>; export through ffmpeg.</p>"
@@ -753,21 +749,51 @@ void MainWindow::buildMenus()
             attach(a->menu());
 }
 
-void MainWindow::openDialog()
+namespace {
+// The same capture reopened with another format or rate. Positions are RF
+// sample numbers: places in the file for raw captures of the same sample
+// size (a new rate keeps them), rescaled between raw sample sizes, dropped to
+// and from FLAC. The field index (decode results) is dropped.
+void adaptProjectToInput(Project *p, td::InputFormat fmt, double rfHz)
 {
-    // The file first, then the options for it.
+    td::InputFormat old = fmt;
+    td::formatFromName(p->format, &old);
+    if (old == fmt && p->rfHz == rfHz)
+        return;
+    p->fieldIndex.clear();
+    if (old != fmt) {
+        const int ob = captureguess::bytesPerSample(old), nb = captureguess::bytesPerSample(fmt);
+        if (ob > 0 && nb > 0) {
+            auto scale = [ob, nb](quint64 &v) { v = quint64(double(v) * ob / nb); };
+            scale(p->in);
+            scale(p->out);
+            scale(p->playhead);
+            for (quint64 &m : p->markers)
+                scale(m);
+        } else {
+            p->hasIn = p->hasOut = false;
+            p->markers.clear();
+            p->playhead = 0;
+        }
+    }
+    p->format = td::formatName(fmt);
+    p->rfHz = rfHz;
+}
+} // namespace
+
+void MainWindow::openFileDialog()
+{
     QSettings s;
     const QString dir = m_open.path.isEmpty() ? s.value(QStringLiteral("open/dir"), QDir::homePath()).toString()
                                               : QFileInfo(m_open.path).absolutePath();
-    const QString f = QFileDialog::getOpenFileName(this, tr("Open RF capture"), dir,
-        tr("RF captures (*.flac *.u8 *.s8 *.s16 *.u16 *.f32 *.raw *.bin *.lds *.ldf);;Projects (*.tdproj);;All files (*)"));
+    const QString f = QFileDialog::getOpenFileName(this, tr("Open RF capture"), dir, captureguess::rfFileFilter(true));
     if (f.isEmpty())
         return;
     s.setValue(QStringLiteral("open/dir"), QFileInfo(f).absolutePath());
-    openDialogFor(f);
+    openFile(f);
 }
 
-void MainWindow::openDialogFor(const QString &path)
+void MainWindow::openFile(const QString &path, const QString &sidecar, const QString &hifi)
 {
     if (path.endsWith(QLatin1String(".tdproj"), Qt::CaseInsensitive)) {
         QString err;
@@ -775,41 +801,146 @@ void MainWindow::openDialogFor(const QString &path)
             QMessageBox::critical(this, tr("Open project"), err);
         return;
     }
-    OpenDialog dlg(this);
-    dlg.setProfile(m_profileKey);
-    dlg.setPath(path);
-    if (!m_pendingSidecar.isEmpty())
-        dlg.setSidecarPath(m_pendingSidecar);
-    if (!m_pendingHiFi.isEmpty())
-        dlg.setHiFiPath(m_pendingHiFi);
-    if (dlg.exec() != QDialog::Accepted)
-        return;
+    // The format and rate from the name (a FLAC's own rate first), else the
+    // last ones; shown in the Source panel, where they can be corrected.
+    const captureguess::InputGuess g = captureguess::guessInput(path, m_sourcePanel->format(), m_sourcePanel->rfHz());
+    m_sourcePanel->setInput(path, g.format, g.rfHz);
+    const QString hint = captureguess::hintText(g, path);
+    m_sourcePanel->setHint(hint);
     OpenRequest r;
-    r.path = dlg.path();
-    r.format = dlg.format();
-    r.rfHz = dlg.rfHz();
-    const QString key = dlg.profile();
-    profiles::UserProfile up;
-    if (profiles::findUserProfile(key, &up)) {
-        m_restoring = true;
-        m_settings->resetAll();
-        m_settings->setValues(up.settings);
-        m_restoring = false;
-        r.profile = up.base;
-    } else {
-        r.profile = key;
-    }
-    r.sidecar = dlg.sidecarPath();
+    r.path = path;
+    r.format = g.format;
+    r.rfHz = g.rfHz;
+    r.profile = m_open.profile;
+    r.sidecar = sidecar.isEmpty() ? captureguess::guessSidecar(path) : sidecar;
     OpenRequest::HiFi h;
-    h.path = dlg.hifiPath();
+    h.path = hifi.isEmpty() ? captureguess::guessHiFi(path) : hifi;
     if (!h.path.isEmpty() && AudioTracksDialog::resolveHiFi(this, h.path, &h.params))
         r.hifi << h; // (no rate given: open without the HiFi track)
-    m_profileKey = key;
-    QSettings().setValue(QStringLiteral("profile/last"), key);
-    QSettings().setValue(QStringLiteral("open/dir"), QFileInfo(r.path).absolutePath());
+    QSettings().setValue(QStringLiteral("open/dir"), QFileInfo(path).absolutePath());
     QString error;
-    if (!openCapture(r, &error))
-        QMessageBox::critical(this, tr("Open RF capture"), error);
+    if (!openCapture(r, &error)) {
+        closeCapture();
+        m_sourcePanel->setInput(path, g.format, g.rfHz); // (closeCapture cleared it) correct and retry from there
+        m_sourcePanel->setHint(hint);
+        reportError(error);
+        m_view->setMessage(tr("%1\nCheck the input format, sample rate and tape profile in the Source panel.").arg(error),
+                           tr("Show the source options"));
+        return;
+    }
+    m_sourcePanel->setHint(hint);
+    m_sourcePanel->rememberInput();
+}
+
+void MainWindow::applySourceInput()
+{
+    const td::InputFormat fmt = m_sourcePanel->format();
+    const double hz = m_sourcePanel->rfHz();
+    const QString path = m_sourcePanel->path();
+    if (!m_engine->source()) {
+        // Nothing open (or the last try failed): try this file with the new values.
+        if (!path.isEmpty() && QFileInfo(path).isFile()) {
+            OpenRequest r;
+            r.path = path;
+            r.format = fmt;
+            r.rfHz = hz;
+            r.profile = m_open.profile;
+            r.sidecar = captureguess::guessSidecar(path);
+            QString error;
+            if (openCapture(r, &error)) {
+                m_sourcePanel->rememberInput();
+            } else {
+                reportError(error);
+                m_view->setMessage(tr("%1\nCheck the input format, sample rate and tape profile in the Source panel.").arg(error),
+                                   tr("Show the source options"));
+            }
+        }
+        return;
+    }
+    if (fmt == m_open.format && hz == m_open.rfHz)
+        return;
+    // Reopen the same capture with the new format or rate; the project state
+    // (settings, tracks, in/out, markers, playhead) carries over.
+    Project p = currentProject();
+    const QString projectPath = m_projectPath;
+    if (!projectPath.isEmpty())
+        saveProject(projectPath);
+    OpenRequest r = m_open;
+    r.format = fmt;
+    r.rfHz = hz;
+    r.optionsJson = "{}";
+    r.sidecar.clear();
+    r.hifi.clear();
+    QString error;
+    if (!openCapture(r, &error, false)) {
+        reportError(error);
+        m_sourcePanel->setInput(m_open.path, m_open.format, m_open.rfHz); // still open as it was
+        return;
+    }
+    adaptProjectToInput(&p, fmt, hz);
+    applyProjectState(p);
+    m_projectPath = projectPath;
+    if (!m_projectPath.isEmpty())
+        saveProject(m_projectPath);
+    updateWindowTitle();
+    updateInOut();
+    m_sourcePanel->setHint(QString());
+    m_sourcePanel->rememberInput();
+    showStatus(tr("Reopened as %1, %2 MHz").arg(td::formatName(fmt)).arg(hz / 1e6, 0, 'g', 6), 5000);
+}
+
+void MainWindow::setSidecarTrack(const QString &path)
+{
+    if (!m_engine->source())
+        return;
+    const QVector<AudioTrack> tracks = m_audio->tracks();
+    for (int i = 0; i < tracks.size(); ++i)
+        if (!tracks[i].isHiFi()) {
+            m_audio->removeTrack(i); // the field shows the first one: replace it
+            break;
+        }
+    QString err;
+    if (!path.isEmpty() && !addAudioTrack(path, &err))
+        reportError(tr("Cannot open sidecar audio: %1").arg(err));
+    updateAudioFields();
+}
+
+void MainWindow::setHiFiTrack(const QString &path)
+{
+    if (!m_engine->source())
+        return;
+    HiFiParams hp;
+    if (!path.isEmpty() && !AudioTracksDialog::resolveHiFi(this, path, &hp)) {
+        updateAudioFields();
+        return;
+    }
+    const QVector<AudioTrack> tracks = m_audio->tracks();
+    for (int i = 0; i < tracks.size(); ++i)
+        if (tracks[i].isHiFi()) {
+            m_audio->removeTrack(i);
+            break;
+        }
+    QString err;
+    if (!path.isEmpty() && !addHiFiTrack(path, hp, &err))
+        reportError(tr("Cannot open HiFi RF %1: %2").arg(path, err));
+    updateAudioFields();
+}
+
+void MainWindow::updateAudioFields()
+{
+    // The Source panel's audio fields show the first track of each kind.
+    QString sidecar, hifi;
+    for (const AudioTrack &t : m_audio->tracks()) {
+        if (t.isHiFi() && hifi.isEmpty())
+            hifi = t.path;
+        else if (!t.isHiFi() && sidecar.isEmpty())
+            sidecar = t.path;
+    }
+    m_sourcePanel->setSidecarPath(sidecar);
+    m_sourcePanel->setHiFiPath(hifi);
+    const int mt = m_audio->monitorTrack();
+    QSignalBlocker b(m_offsetMs);
+    m_offsetMs->setValue(mt >= 0 ? m_audio->tracks()[mt].offsetSeconds * 1000 : 0);
 }
 
 void MainWindow::selectProfile(const QString &key)
@@ -865,7 +996,7 @@ void MainWindow::saveUserProfile()
     profiles::selectKey(m_profileCombo, m_profileKey);
     QSettings().setValue(QStringLiteral("profile/last"), m_profileKey);
     updateWindowTitle();
-    statusBar()->showMessage(tr("Saved user profile “%1”").arg(name), 5000);
+    showStatus(tr("Saved user profile “%1”").arg(name), 5000);
 }
 
 void MainWindow::updateProfileDefaults()
@@ -950,14 +1081,14 @@ void MainWindow::fillRecentMenu()
             continue;
         const QString text = QStringLiteral("&%1  %2").arg(++n % 10).arg(QFileInfo(f).fileName());
         QAction *a = m_recentMenu->addAction(text, this, [this, f] {
-            // A capture with an auto-saved project reopens as it was; otherwise the open options.
+            // A capture with an auto-saved project reopens as it was; otherwise it opens with guessed options.
             const QString project = f.endsWith(QLatin1String(".tdproj"), Qt::CaseInsensitive) ? f : Project::autoSavePath(f);
             if (QFileInfo::exists(project)) {
                 QString err;
                 if (!openProject(project, &err))
                     QMessageBox::critical(this, tr("Open recent"), err);
             } else {
-                openDialogFor(f);
+                openFile(f);
             }
         });
         a->setToolTip(f);
@@ -988,8 +1119,12 @@ void MainWindow::closeCapture()
     const QString profile = m_open.profile;
     m_open = OpenRequest();
     m_open.profile = profile;
-    m_infoLabel->clear();
+    m_infoLabel->setText(QString());
+    m_infoLabel->hide();
     m_bufferLabel->clear();
+    m_bufferLabel->hide();
+    m_sourcePanel->setInput(QString(), m_sourcePanel->format(), m_sourcePanel->rfHz());
+    m_sourcePanel->setHint(QString());
     updateWindowTitle();
     updateTimeLabel();
     m_wave->update();
@@ -1014,9 +1149,10 @@ void MainWindow::updateSourceState()
     m_offsetMs->setEnabled(audio);
     m_offsetLabel->setEnabled(audio);
     const QString offsetTip = audio ? tr("Manual audio nudge: positive = audio starts later in the sidecar file")
-                                    : tr("No audio track: add one in File ▸ Add audio track or by clicking the audio strip");
+                                    : tr("No audio track: add one with the Sidecar or HiFi RF field above, File ▸ Add audio track or by clicking the audio strip");
     m_offsetMs->setToolTip(offsetTip);
     m_offsetLabel->setToolTip(offsetTip);
+    m_sourcePanel->setCaptureOpen(open);
     m_wave->setHasVideo(open);
     if (m_settingsPanel) {
         m_settingsPanel->setHasCapture(open);
@@ -1037,7 +1173,7 @@ QString MainWindow::profileDisplayName() const
 
 void MainWindow::updateWindowTitle()
 {
-    const QString app = QStringLiteral("Tape Decode GUI");
+    const QString app = QStringLiteral("Jonas's Tape-decode GUI");
     if (!m_engine->source()) {
         setWindowFilePath(QString());
         setWindowTitle(app);
@@ -1054,8 +1190,9 @@ void MainWindow::updateWindowTitle()
 
 void MainWindow::showStatus(const QString &text, int ms, const QString &tip)
 {
-    statusBar()->showMessage(text, ms);
-    statusBar()->setToolTip(tip);
+    m_messageLabel->setText(text);
+    m_messageLabel->setToolTip(tip.isEmpty() || tip == text ? text : QStringLiteral("%1\n%2").arg(text, tip));
+    m_messageTimer.start(std::max(ms, 1000));
 }
 
 void MainWindow::reportError(const QString &message)
@@ -1064,8 +1201,7 @@ void MainWindow::reportError(const QString &message)
     m_errors.prepend(stamped);
     while (m_errors.size() > 20)
         m_errors.removeLast();
-    statusBar()->showMessage(message, 10000);
-    statusBar()->setToolTip(message);
+    showStatus(message, 10000);
     m_errorButton->setToolTip(tr("Last error (%1 in all): %2\nClick for details").arg(m_errors.size()).arg(stamped));
     m_errorButton->show();
 }
@@ -1139,12 +1275,10 @@ void MainWindow::setFullScreenMode(bool on)
         for (QWidget *w : bars)
             w->hide();
         menuBar()->hide();
-        statusBar()->hide();
         showFullScreen();
     } else {
         m_exitFullScreenAction->setEnabled(false); // (changeEvent: this is not a window-manager exit)
         menuBar()->show();
-        statusBar()->show();
         if (m_preFullScreenMaximized) {
             showMaximized();
         } else {
@@ -1166,7 +1300,6 @@ void MainWindow::changeEvent(QEvent *event)
         && m_exitFullScreenAction->isEnabled()) {
         m_exitFullScreenAction->setEnabled(false);
         menuBar()->show();
-        statusBar()->show();
         restoreState(m_preFullScreenState);
         QSignalBlocker b(m_fullScreenAction);
         m_fullScreenAction->setChecked(false);
@@ -1179,7 +1312,7 @@ void MainWindow::copyFrame()
     if (img.isNull())
         return;
     QGuiApplication::clipboard()->setImage(img);
-    statusBar()->showMessage(tr("Copied the frame (%1×%2)").arg(img.width()).arg(img.height()), 3000);
+    showStatus(tr("Copied the frame (%1×%2)").arg(img.width()).arg(img.height()), 3000);
 }
 
 void MainWindow::saveFrameDialog()
@@ -1367,7 +1500,7 @@ void MainWindow::setExporting(bool running)
     if (running)
         m_playback->stop();
     m_engine->setPaused(running);
-    statusBar()->showMessage(running ? tr("Exporting… preview decoding paused") : tr("Export finished"), 5000);
+    showStatus(running ? tr("Exporting… preview decoding paused") : tr("Export finished"), 5000);
 }
 
 void MainWindow::runExport()
@@ -1384,8 +1517,8 @@ void MainWindow::updatePlayRate()
         const double secs = (m_playFrameTimes.last() - m_playFrameTimes.first()) / 1000.0;
         const double fps = secs > 0 ? (m_playFrameTimes.size() - 1) / secs : 0;
         const double nominal = m_playback->frameRate();
-        if (m_playback->mode() == PlaybackController::Mode::SlowMotion && fps < nominal * 0.95)
-            text = tr("slow motion · %1 of %2 fps").arg(fps, 0, 'f', 1).arg(nominal, 0, 'f', 2);
+        if (fps < nominal * 0.95)
+            text = tr("slow motion · %1 of %2 fps").arg(fps, 0, 'f', 1).arg(nominal, 0, 'g', 4);
         else
             text = tr("%1 · %2 fps").arg(m_playText).arg(fps, 0, 'f', 1);
     }
@@ -1425,7 +1558,7 @@ void MainWindow::dropEvent(QDropEvent *event)
     event->acceptProposedAction();
     for (const QString &f : files)
         if (f.endsWith(QLatin1String(".tdproj"), Qt::CaseInsensitive)) {
-            openDialogFor(f);
+            openFile(f);
             return;
         }
     // Onto the timeline/audio area of an open capture, or only audio files: audio tracks.
@@ -1462,18 +1595,13 @@ void MainWindow::dropEvent(QDropEvent *event)
     }
     if (rf.isEmpty()) {
         if (!sidecar.isEmpty() || !hifi.isEmpty())
-            statusBar()->showMessage(tr("Open an RF capture first, then drop audio onto it"), 8000);
+            showStatus(tr("Open an RF capture first, then drop audio onto it"), 8000);
         return;
     }
-    QSettings().setValue(QStringLiteral("open/dir"), QFileInfo(rf).absolutePath());
-    m_pendingSidecar = sidecar;
-    m_pendingHiFi = hifi;
-    openDialogFor(rf);
-    m_pendingSidecar.clear();
-    m_pendingHiFi.clear();
+    openFile(rf, sidecar, hifi);
 }
 
-bool MainWindow::openCapture(const OpenRequest &request, QString *error)
+bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool resumeAutoSave)
 {
     QString err;
     td::SourcePtr source = td::Source::open(request.path, request.format, request.rfHz, &err);
@@ -1514,7 +1642,10 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
                              .arg(request.rfHz / 1e6, 0, 'g', 6)
                              .arg(request.profile, p.system)
                              .arg(p.fieldRate / 2, 0, 'g', 4));
-    m_infoLabel->setToolTip(tr("%1\nField %2×%3 samples (4fsc)").arg(request.path).arg(p.fieldWidth).arg(p.fieldHeight));
+    m_infoLabel->setToolTip(tr("%1\n%2\nField %3×%4 samples (4fsc)").arg(m_infoLabel->text(), request.path).arg(p.fieldWidth).arg(p.fieldHeight));
+    m_infoLabel->show();
+    m_sourcePanel->setInput(request.path, request.format, request.rfHz);
+    m_sourcePanel->setHint(QString());
     addRecent(request.path);
     m_playback->stop();
     m_playback->setFrameRate(p.fieldRate > 0 ? p.fieldRate / 2 : 25);
@@ -1534,8 +1665,11 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error)
     // Resume an existing (auto-saved) project for this capture.
     m_projectPath = Project::autoSavePath(request.path);
     Project saved;
-    if (QFileInfo::exists(m_projectPath) && Project::load(m_projectPath, &saved, nullptr)
+    if (!resumeAutoSave) {
+        seekTo(0);
+    } else if (QFileInfo::exists(m_projectPath) && Project::load(m_projectPath, &saved, nullptr)
         && QFileInfo(saved.rfPath) == QFileInfo(request.path) && saved.profile == request.profile) {
+        adaptProjectToInput(&saved, request.format, request.rfHz); // opened with other options than last time
         applyProjectState(saved);
         showStatus(tr("Restored the auto-saved project %1").arg(QFileInfo(m_projectPath).fileName()), 8000, m_projectPath);
     } else {
@@ -1729,7 +1863,7 @@ void MainWindow::onNoSignal(quint64 from, quint64 to, bool searching)
         m_view->setMessage(tr("No valid fields found at %1 in %2 — searching… (%3)\nCheck the input format, sample rate and tape profile.")
                                .arg(Timeline::formatTime(from, m_open.rfHz), QFileInfo(m_open.path).fileName(),
                                     Timeline::formatTime(to, m_open.rfHz)),
-                           tr("Reopen with other options…"));
+                           tr("Show the source options"));
     }
 }
 
@@ -1785,6 +1919,8 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         updateRenderer(); // only the chroma stage re-runs on cached fields
     else if (key == QLatin1String("preview_cache_frames"))
         m_engine->setReadAheadFrames(m_settings->value(key).toInt());
+    else if (key == QLatin1String("playback_buffer_seconds"))
+        m_playback->setBufferSeconds(m_settings->value(key).toDouble());
     else if (key == QLatin1String("preview_threads"))
         applyPreviewThreads();
     else if (key == QLatin1String("preview_converge_fields"))
@@ -1813,7 +1949,7 @@ void MainWindow::rebuildSpec()
     m_audio->setVideo(m_open.rfHz, p.fieldRate, p.rfSamplesPerField, p.is525);
     m_engine->setSpec(spec);
     updateRenderer();
-    statusBar()->showMessage(tr("Decoder settings applied: %1").arg(QString::fromUtf8(options)), 5000);
+    showStatus(tr("Decoder settings applied: %1").arg(QString::fromUtf8(options)), 5000);
 }
 
 void MainWindow::applyPreviewThreads()

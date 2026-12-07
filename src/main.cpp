@@ -50,7 +50,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
-    QApplication::setApplicationDisplayName(QStringLiteral("Tape Decode GUI"));
+    QApplication::setApplicationDisplayName(QStringLiteral("Jonas's Tape-decode GUI"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tape-decode-gui.svg")));
 
@@ -77,15 +77,10 @@ int main(int argc, char *argv[])
         return code >= 0 ? code : rc;
     }
     if (!parser.positionalArguments().isEmpty()) {
+        // As if chosen in the GUI: a project, or a capture with the format, rate
+        // and audio guessed (Source panel).
         const QString file = parser.positionalArguments().first();
-        if (file.endsWith(QLatin1String(".tdproj"), Qt::CaseInsensitive)) {
-            QTimer::singleShot(0, &window, [&window, file] { window.openProject(file); });
-        } else {
-            OpenRequest r;
-            r.path = file;
-            td::guessFormat(r.path, &r.format, &r.rfHz);
-            QTimer::singleShot(0, &window, [&window, r] { window.openCapture(r); });
-        }
+        QTimer::singleShot(0, &window, [&window, file] { window.openFile(file); });
     }
     return app.exec();
 }
