@@ -41,6 +41,7 @@ commit in a header between `UPSTREAM-PROVENANCE` and `END-PROVENANCE`.
 | `profiles/mod.rs` | `crates/tape-decode-cli/src/profiles/mod.rs` | copy | `include_str!` paths point into the submodule | Profile resolution; the JSON tables are **not** copied (D2). |
 | `cli.rs` | `crates/tape-decode-cli/src/cli.rs` | partial | value enums derive serde instead of clap; `run_decode` (cli.rs:383-590) split into `resolve_profile` / `build_request` / `wants_secam_calibration` / `run_secam_calibration`; `inputfreq` from the source, `skip_chroma` an option, `rf_export_raw_tbc` false | `DecodeRequest` construction (D2). |
 | `spec_metadata.rs` | `crates/tape-decode/src/decode/mod.rs` (`Decoder::metadata`), `decode/field.rs` (out scale, line count), `spec.rs` (black IRE, colour system) | derived | re-expressed over the public `DecodeRequest` | TBC video parameters before any field decodes (D5). |
+| `../tap.rs` (`rust/tdgui-core/src/tap.rs`) | `crates/tape-decode-cli/src/decode.rs` (`Tape`) | derived | own module: 16-bit sample storage in blocks, engine-set horizon/reserve, memory budget, cancellable readers, fallback for sessions before the buffered range | One sequential reader shared by the preview sessions of a seek on a spinning disk (D13). |
 
 The CLI-only `writer.rs`, `os.rs`, `main.rs` and the `compare`/`write-profile`
 subcommands are not copied. `src/options.rs` is our own serde mirror of
@@ -157,6 +158,26 @@ after spec construction. The golden session tests assert it equals
 `.tbc.json` equals the CLI's. Review it by hand on every bump
 (`scripts/upstream-diff.sh --upstream-changes spec_metadata`).
 
+### D13 — shared sequential input for preview sessions (tape-decode-rs, derived)
+
+`rust/tdgui-core/src/tap.rs` (`InputTap`) re-expresses upstream's `Tape`
+(`decode.rs`: a forerunner thread owns the only reader and streams the input
+forward into memory; decoders copy samples out and wait on a condvar for
+samples not read yet; everything before the slowest live reader and the
+reserve of a reader still to start is dropped). Local differences: samples of
+integer formats and FLAC up to 16 bits are stored as their 16-bit codes and
+widened on the way out with the readers' exact arithmetic (unit test: every
+code round-trips bit-identically); storage is a deque of 1 M-sample blocks
+(no front drain); reading goes ahead to a horizon set by the preview engine
+(the buffer's end) and at most a byte budget past the floor; readers carry a
+cancel flag (`Session::next` treats an interrupted wait as a cancel); the tap
+starts and keeps `LEAD` samples before a session start (`BLOCKSIZE` +
+`BLOCKCUT`); a session whose start the tap no longer holds opens its own
+reader. Used by `Session::open_tap` / `td_session_open_tap` (preview only;
+the export keeps the upstream `Tape`). Equivalence: `tap::tests`, and
+`tests::golden::tap_sessions_synth` / `golden_session_seek_slice` compare
+fields of tap sessions with sessions reading on their own. Review it by hand
+on a bump if upstream's `Tape` changes.
 ## 5. Bump procedure
 
 1. `git -C third_party/<name> fetch && git -C third_party/<name> checkout <rev>`.

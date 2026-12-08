@@ -85,7 +85,8 @@ private slots:
         if (path.isEmpty() || !QFileInfo::exists(path))
             QSKIP("needs $TDGUI_SYNTH_SAMPLE (synthetic PAL VHS capture, u8 20 MHz)");
         QString err;
-        m_source = td::Source::open(path, td::InputFormat::U8, 20e6, &err);
+        const bool flac = path.endsWith(QLatin1String(".flac"), Qt::CaseInsensitive);
+        m_source = td::Source::open(path, flac ? td::InputFormat::Flac : td::InputFormat::U8, flac ? 40e6 : 20e6, &err);
         QVERIFY2(m_source, qPrintable(err));
         m_spec = td::Spec::create(m_source, QStringLiteral("PAL_VHS"), "{}", &err);
         QVERIFY2(m_spec, qPrintable(err));
@@ -366,6 +367,55 @@ private slots:
         e->setCacheConfig(c);
         QVERIFY(e->diskCacheDirectory().isEmpty());
         QVERIFY(!QDir(dir).exists());
+    }
+
+    // Seek / buffer-fill / play-start timings on a real capture, for tuning the
+    // preview on a given disk (skipped unless TDGUI_MEASURE_SEEKS=1).
+    // TDGUI_MEASURE_THREADS (default 31), TDGUI_MEASURE_OFFSET (percent added
+    // to the seek places: fresh, uncached places per run), TDGUI_MEASURE_SEQ
+    // (on/off: sequential input read-ahead; default Auto). Use a .flac
+    // $TDGUI_SYNTH_SAMPLE (opened as 40 MHz FLAC) for a real capture.
+    void measureSeeks()
+    {
+        if (!qEnvironmentVariableIsSet("TDGUI_MEASURE_SEEKS"))
+            QSKIP("measurement only: set TDGUI_MEASURE_SEEKS=1");
+        const int threads = qEnvironmentVariableIsSet("TDGUI_MEASURE_THREADS") ? qEnvironmentVariableIntValue("TDGUI_MEASURE_THREADS") : 31;
+        const quint64 len = m_source->lengthSamples();
+        const int off = qEnvironmentVariableIntValue("TDGUI_MEASURE_OFFSET"); // percent: fresh (uncached) places per run
+        for (double buf : {2.0, 15.0}) {
+            auto e = std::make_unique<PreviewEngine>();
+            e->setDecodeThreads(threads);
+            e->setBufferSeconds(buf);
+            const QByteArray seq = qgetenv("TDGUI_MEASURE_SEQ");
+            if (seq == "on" || seq == "off")
+                e->setSequentialRead(seq == "on" ? PreviewEngine::SequentialRead::On : PreviewEngine::SequentialRead::Off);
+            e->setInput(m_source, m_spec);
+            qInfo("storage %s, sequential read-ahead %s", qPrintable(storageKindName(e->inputStorage())), e->sequentialReadActive() ? "on" : "off");
+            QElapsedTimer t;
+            for (int pct : {10, 30, 50, 70}) {
+                t.start();
+                e->seek(len / 100 * (pct + off));
+                const bool ok = e->waitForFrame(60000);
+                qInfo("threads %d buf %g: seek %d%%: %lld ms%s", threads, buf, pct, t.elapsed(), ok ? "" : " (TIMEOUT)");
+                QTest::qWait(1000);
+            }
+            t.start();
+            e->seek(len / 100 * (5 + off));
+            const bool ok = e->waitForFrame(60000);
+            qInfo("threads %d buf %g: seek 5%%: %lld ms%s", threads, buf, t.elapsed(), ok ? "" : " (TIMEOUT)");
+            for (int s = 2; s <= 30; s += 2) {
+                QTest::qWait(2000);
+                qInfo("  t=%2d s: ahead %d / readAhead %d, ready %.1f fps", s, e->framesBufferedAhead(), e->readAheadFrames(),
+                      e->readyFramesPerSecond());
+            }
+            PlaybackController pc(e.get(), nullptr);
+            pc.setBufferSeconds(buf);
+            t.start();
+            pc.play();
+            QTRY_VERIFY_WITH_TIMEOUT(pc.state() == PlaybackController::State::Playing, 120000);
+            qInfo("threads %d buf %g: play start %lld ms", threads, buf, t.elapsed());
+            pc.stop();
+        }
     }
 };
 

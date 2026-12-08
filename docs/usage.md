@@ -222,7 +222,8 @@ audio tracks or the Preferences.
 ### Preferences
 
 *Preferences…* (*Edit ▸ Preferences…*, `Ctrl+,`; on macOS in the application menu) holds the settings of this computer rather than of
-a capture, on tabs: *Preview & Playback* (preview decode threads, the buffer before playing, seek refinement),
+a capture, on tabs: *Preview & Playback* (preview decode threads, the buffer before playing, seek refinement,
+sequential input read-ahead),
 *Frame Cache* (the decoded frame cache), *Project* (autosave) and *Export* (the ffmpeg executable, the export
 decode / chroma / ffmpeg threads, the decode worker spacing and the free space below which an export pauses).
 The help text under the tabs describes the setting under the mouse or with the focus. They apply at once, are remembered separately and are not part of presets; *Reset All*
@@ -365,6 +366,30 @@ playing, by the main decoder first and then by helper sessions on staggered segm
 many seconds without running dry, at least 2 s of frames (when the buffer is that long) plus a few more, so
 these frames are both the stepping cache and the playback buffer. Stepping forward uses the cache; stepping back uses cached frames, or seeks one field
 before.
+
+### Captures on a hard disk (sequential input read-ahead)
+
+With many preview threads, each decoder would read its own place of the capture: on a hard disk (a spinning
+drive) the head then jumps between up to *Preview threads* places, the disk delivers a fraction of its speed and
+seeks take seconds. With **Sequential input read-ahead** (Preferences ▸ *Preview & Playback*) on, a seek
+instead starts one reader that seeks once, to a little before the target, and reads the capture strictly
+forward into memory, as far as the buffer before playing needs; the main decoder and the helper sessions all
+take their input from that memory (a decoder waits for samples not read yet) and never touch the file
+themselves. When the buffer is full the reader stops too; when playback moves on it continues where it was,
+without seeking again. A seek elsewhere stops it at once and starts a new one. The seek-refinement pass, which
+starts before the target, still reads on its own.
+
+- **Auto** (default): on when the capture is on a rotational drive. The drive type is detected when a capture
+  is opened (Windows: the seek penalty the volume's disk reports; Linux: the disk's queue/rotational;
+  network shares, macOS and drives that do not say: treated as SSD, off).
+- **On** / **Off**: always / never. Off is the right choice for SSDs and fast arrays, where parallel reads cost
+  nothing.
+
+Memory: the reader holds at most 1 GB of input samples (16-bit samples for integer and up-to-16-bit FLAC
+captures: 512 M samples, about 13 s of a 40 MSPS capture; f32 captures half that), dropping samples once
+every decoder is past them. This comes on top of the frame cache. On a hard disk a seek to a place not read
+before still costs the disk's seek time plus, for FLAC captures without a seek table, the FLAC seek (a binary
+search over the file: tens to a few hundred ms).
 
 ### Decoded frame cache
 

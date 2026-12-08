@@ -76,7 +76,8 @@ PreferencesDialog::PreferencesDialog(SettingsModel *model, QWidget *parent) : QD
         QStringList keys;
     } sections[] = {
         {QStringLiteral("preview"), tr("Preview && Playback"),
-         {QStringLiteral("preview_threads"), QStringLiteral("playback_buffer_seconds"), QStringLiteral("preview_converge_fields")}},
+         {QStringLiteral("preview_threads"), QStringLiteral("playback_buffer_seconds"), QStringLiteral("preview_converge_fields"),
+          QStringLiteral("preview_sequential_read")}},
         {QStringLiteral("cache"), tr("Frame Cache"),
          {QStringLiteral("frame_cache_mode"), QStringLiteral("frame_cache_ram_mb"), QStringLiteral("frame_cache_disk_mb"),
           QStringLiteral("frame_cache_dir")}},

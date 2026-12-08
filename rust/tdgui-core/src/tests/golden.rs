@@ -127,8 +127,42 @@ fn golden_session_seek_slice() {
     check_seeks(&source, &spec, &targets, 0, 2.5, "slice --offset");
     // With a two-field warm-up the first field at/after the target comes out.
     check_seeks(&source, &spec, &targets, 2 * spf, 1.5, "slice warm-up");
+    check_tap_sessions(&source, &spec, &[7_000_000, 7_777_777, 31_000_000]);
 }
 
+/// Sessions reading from one shared input tap decode the same fields as
+/// sessions with readers of their own.
+fn check_tap_sessions(source: &SourceDesc, spec: &Spec, starts: &[u64]) {
+    let tap = crate::tap::InputTap::new(source, starts[0], 1 << 30);
+    tap.set_horizon(source.len_samples);
+    for &start in starts {
+        let mut own = Session::open(source, spec, start, None).unwrap();
+        let mut tapped = Session::open_tap(source, spec, start, &tap, None).unwrap();
+        assert!(tapped.uses_tap(), "session from {start} did not read from the tap");
+        let a = own.next(6, 0, None).unwrap();
+        let b = tapped.next(6, 0, None).unwrap();
+        assert!(!a.is_empty(), "no fields from {start}");
+        assert_eq!(a.len(), b.len(), "tap session from {start}");
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.inner.info.file_loc, y.inner.info.file_loc);
+            assert!(x.luma() == y.luma() && x.chroma() == y.chroma(), "tap session from {start}: output differs");
+        }
+    }
+}
+
+/// The same on the synthetic PAL VHS capture ($TDGUI_SYNTH_SAMPLE, u8 20 MHz).
+#[test]
+fn tap_sessions_synth() {
+    let Ok(path) = std::env::var("TDGUI_SYNTH_SAMPLE") else {
+        eprintln!("SKIP: set TDGUI_SYNTH_SAMPLE");
+        return;
+    };
+    let source = SourceDesc::open(Path::new(&path), InputFormat::U8, 20e6).unwrap();
+    let spec = Spec::new(&source, "PAL_VHS", None).unwrap();
+    let spf = spec.info.rf_samples_per_field;
+    let mid = source.len_samples / 2;
+    check_tap_sessions(&source, &spec, &[mid, mid + 3 * spf + 12345, mid + 20 * spf]);
+}
 #[test]
 fn golden_session_seek_misrc_flac() {
     let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

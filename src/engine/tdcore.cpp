@@ -293,10 +293,50 @@ QByteArray Spec::tbcJson(const QVector<QByteArray> &fieldInfoJson) const
 
 // --- Session ---
 
-std::unique_ptr<Session> Session::open(const SourcePtr &source, const SpecPtr &spec, quint64 startSample, QString *error)
+// --- Tap ---
+
+TapPtr Tap::open(const SourcePtr &source, quint64 startSample, quint64 budgetBytes)
+{
+    td_tap *h = source ? td_tap_new(source->handle(), startSample, budgetBytes) : nullptr;
+    if (!h)
+        return nullptr;
+    TapPtr t(new Tap);
+    t->m_handle = h;
+    t->m_source = source;
+    return t;
+}
+
+quint64 Tap::leadSamples()
+{
+    return TD_TAP_LEAD_SAMPLES;
+}
+
+Tap::~Tap()
+{
+    td_tap_free(m_handle);
+}
+
+void Tap::setHorizon(quint64 sample) { td_tap_set_horizon(m_handle, sample); }
+void Tap::setReserve(quint64 sample) { td_tap_set_reserve(m_handle, sample, true); }
+void Tap::clearReserve() { td_tap_set_reserve(m_handle, 0, false); }
+void Tap::stop() { td_tap_stop(m_handle); }
+
+Tap::Info Tap::info() const
+{
+    Info i;
+    i.ended = td_tap_info(m_handle, &i.start, &i.frontier, &i.bufferedBytes);
+    return i;
+}
+
+// --- Session ---
+
+std::unique_ptr<Session> Session::open(const SourcePtr &source, const SpecPtr &spec, quint64 startSample, QString *error,
+                                       const TapPtr &tap, const Cancel *cancel)
 {
     char *err = nullptr;
-    td_session *h = td_session_open(source->handle(), spec->handle(), startSample, &err);
+    td_session *h = tap ? td_session_open_tap(source->handle(), spec->handle(), tap->handle(), startSample,
+                                              cancel ? cancel->handle() : nullptr, &err)
+                        : td_session_open(source->handle(), spec->handle(), startSample, &err);
     if (!h) {
         const QString e = takeString(err);
         if (error)
@@ -307,6 +347,7 @@ std::unique_ptr<Session> Session::open(const SourcePtr &source, const SpecPtr &s
     s->m_handle = h;
     s->m_source = source;
     s->m_spec = spec;
+    s->m_tap = tap;
     return s;
 }
 

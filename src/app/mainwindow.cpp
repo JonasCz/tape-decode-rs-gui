@@ -2101,6 +2101,8 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         applyPreviewThreads();
     else if (key == QLatin1String("preview_converge_fields"))
         m_engine->setConvergeFields(m_settings->value(key).toInt());
+    else if (key == QLatin1String("preview_sequential_read"))
+        applyPreviewThreads();
     else if (key.startsWith(QLatin1String("frame_cache_")) && !m_restoring)
         applyFrameCache(); // at startup: once, after all are restored
 }
@@ -2166,6 +2168,10 @@ void MainWindow::applyPreviewThreads()
         n = std::max(1, QThread::idealThreadCount() - 1);
     m_engine->setDecodeThreads(n);
     m_engine->setConvergeFields(m_settings->value(QStringLiteral("preview_converge_fields")).toInt());
+    const QString seq = m_settings->value(QStringLiteral("preview_sequential_read")).toString();
+    m_engine->setSequentialRead(seq == QLatin1String("on") ? PreviewEngine::SequentialRead::On
+                                : seq == QLatin1String("off") ? PreviewEngine::SequentialRead::Off
+                                                               : PreviewEngine::SequentialRead::Auto);
 }
 
 void MainWindow::updateRenderer()

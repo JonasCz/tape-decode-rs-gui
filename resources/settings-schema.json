@@ -56,6 +56,26 @@
   "unit": "fields"
  },
  {
+  "key": "preview_sequential_read",
+  "label": "Sequential input read-ahead",
+  "group": "preview",
+  "type": "enum",
+  "default": "auto",
+  "consumer": "preview",
+  "help": "How the preview reads the capture. On: after a seek, one reader reads the capture strictly forward from there into memory, as far as the buffer needs, and all preview decode threads take their input from it (up to 1 GB of input held in memory), so a hard disk does not seek back and forth between the places the threads decode. Off: every decode thread reads its own part of the file (best on SSDs). Auto: On when the capture is on a hard disk (a rotational drive), else Off. Applies from the next seek.",
+  "choices": [
+   "auto",
+   "on",
+   "off"
+  ],
+  "choice_labels": {
+   "auto": "Auto (hard disks only)",
+   "on": "On",
+   "off": "Off"
+  },
+  "scope": "machine"
+ },
+ {
   "key": "frame_cache_mode",
   "label": "Decoded frame cache",
   "group": "preview",

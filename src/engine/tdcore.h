@@ -16,6 +16,7 @@ struct td_session;
 struct td_export;
 struct td_cancel;
 struct td_hifi;
+struct td_tap;
 
 namespace td {
 
@@ -117,6 +118,44 @@ private:
 };
 using SpecPtr = std::shared_ptr<Spec>;
 
+// An input tap (td_tap_*): one strictly sequential reader of a source,
+// started at a sample, that reads forward into memory (up to the horizon or
+// what its sessions ask for, at most budgetBytes buffered) and is shared by
+// the preview sessions opened on it, which then do not seek or read the file
+// themselves. For spinning disks. Thread-safe; destroying it stops it.
+class Tap
+{
+public:
+    // Reads from `startSample` minus leadSamples() (where a session opened at
+    // startSample starts reading); setReserve() likewise.
+    static std::shared_ptr<Tap> open(const SourcePtr &source, quint64 startSample, quint64 budgetBytes);
+    static quint64 leadSamples();
+    ~Tap();
+    Tap(const Tap &) = delete;
+    Tap &operator=(const Tap &) = delete;
+    // Read ahead without a session asking up to this sample.
+    void setHorizon(quint64 sample);
+    // Keep the samples from `sample` on for sessions still to be opened.
+    void setReserve(quint64 sample);
+    void clearReserve();
+    // Stop reading now (between blocks); sessions waiting for samples fail.
+    void stop();
+    struct Info
+    {
+        quint64 start = 0, frontier = 0; // [start, frontier) is buffered
+        quint64 bufferedBytes = 0;
+        bool ended = false; // end of input, or stopped
+    };
+    Info info() const;
+    td_tap *handle() const { return m_handle; }
+
+private:
+    Tap() = default;
+    td_tap *m_handle = nullptr;
+    SourcePtr m_source;
+};
+using TapPtr = std::shared_ptr<Tap>;
+
 struct DecodeChunk
 {
     QVector<FieldPtr> fields;
@@ -130,8 +169,12 @@ struct DecodeChunk
 class Session
 {
 public:
+    // With `tap`, the session reads from it (unless it no longer holds the
+    // start; then from a reader of its own); `cancel` (the flag later passed
+    // to next()) then also interrupts a wait for the tap.
     static std::unique_ptr<Session> open(const SourcePtr &source, const SpecPtr &spec,
-                                         quint64 startSample, QString *error);
+                                         quint64 startSample, QString *error,
+                                         const std::shared_ptr<Tap> &tap = {}, const Cancel *cancel = nullptr);
     ~Session();
     // Decode until maxFields are produced, maxSamples RF samples have been consumed
     // in this call, cancel is triggered, or EOF.
@@ -143,6 +186,7 @@ private:
     td_session *m_handle = nullptr;
     SourcePtr m_source;
     SpecPtr m_spec;
+    std::shared_ptr<Tap> m_tap; // outlives the session's reads
 };
 
 // Deterministic (multithreaded, stitched) decode of an RF range (export).

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -34,6 +35,17 @@ constexpr double kSegmentFields = 40.0;
 // only a short buffer for playback; and frames on top of what playback needs.
 constexpr double kSteppingSeconds = 2.0;
 constexpr int kReadAheadSlack = 10;
+// Sequential read-ahead: input samples held in memory at most (16-bit codes
+// for integer captures and FLAC: 1 GiB = 512 M samples, 12.8 s of a 40 MHz
+// capture), and how far past the tap's frontier a new job may start and
+// still reuse it (reading through is cheaper than a seek).
+constexpr quint64 kTapBudgetBytes = quint64(1) << 30;
+constexpr double kTapContiguousFields = 4.0;
+bool debugEngine()
+{
+    static const bool debug = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
+    return debug;
+}
 } // namespace
 
 PreviewEngine::PreviewEngine(QObject *parent) : QObject(parent)
@@ -173,6 +185,92 @@ void PreviewEngine::startWorker()
     startHelpers();
 }
 
+void PreviewEngine::setSequentialRead(SequentialRead mode)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_seqMode = mode;
+    m_seqRead = mode == SequentialRead::On || (mode == SequentialRead::Auto && m_storage == StorageKind::Rotational);
+    if (!m_seqRead)
+        m_tap.reset(); // sessions still reading from it keep it until they end
+}
+
+PreviewEngine::SequentialRead PreviewEngine::sequentialRead() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_seqMode;
+}
+
+bool PreviewEngine::sequentialReadActive() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_seqRead;
+}
+
+StorageKind PreviewEngine::inputStorage() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_storage;
+}
+
+td::TapPtr PreviewEngine::acquireTapLocked(quint64 start)
+{
+    if (!m_seqRead || !m_source)
+        return nullptr;
+    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+    if (m_tap) {
+        const td::Tap::Info i = m_tap->info();
+        if (start >= i.start + td::Tap::leadSamples() && start <= i.frontier + quint64(kTapContiguousFields * spf)) {
+            if (debugEngine())
+                qDebug("tap: job at %llu reuses the tap [%llu, %llu) (%llu MB)", start, i.start, i.frontier, i.bufferedBytes >> 20);
+            updateTapReserveLocked();
+            updateTapHorizonLocked();
+            return m_tap;
+        }
+        m_tap->stop(); // its sessions are cancelled with their job
+        m_tap.reset();
+    }
+    m_tap = td::Tap::open(m_source, start, kTapBudgetBytes);
+    if (debugEngine())
+        qDebug("tap: new at %llu", start);
+    updateTapReserveLocked();
+    updateTapHorizonLocked();
+    return m_tap;
+}
+
+void PreviewEngine::updateTapReserveLocked()
+{
+    if (!m_tap)
+        return;
+    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+    quint64 r = std::numeric_limits<quint64>::max();
+    if (m_tapHoldSet)
+        r = m_tapHold;
+    if (!m_tapPending.empty())
+        r = std::min(r, *m_tapPending.begin());
+    if (m_threads > 1) {
+        // The next segment a helper takes (it starts its decoder a few fields earlier).
+        const quint64 warm = quint64(kWarmupFields * spf);
+        r = std::min(r, m_segNext > warm ? m_segNext - warm : 0);
+    }
+    if (r == std::numeric_limits<quint64>::max())
+        m_tap->clearReserve();
+    else
+        m_tap->setReserve(r);
+}
+
+void PreviewEngine::updateTapHorizonLocked()
+{
+    if (!m_tap)
+        return;
+    // As far as the decoders go for the buffer: the read-ahead's fields after
+    // the shown frame (or the seek target), the segment a helper decodes past
+    // it, and its warm-up.
+    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+    const bool delivered = m_current && m_deliveredSerial == m_wantSerial;
+    const quint64 base = delivered ? m_current->end : m_want;
+    m_tap->setHorizon(base + quint64((2.0 * m_readAhead + kSegmentFields + kWarmupFields + 4) * spf));
+}
+
 void PreviewEngine::setConvergeFields(int fields)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -182,8 +280,20 @@ void PreviewEngine::setConvergeFields(int fields)
 void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
 {
     stopWorker();
+    const StorageKind storage = source ? storageKind(source->path()) : StorageKind::Unknown;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (source != m_source || storage != m_storage) {
+            m_tap.reset();
+            m_tapPending.clear();
+            m_tapHoldSet = false;
+        }
+        m_storage = storage;
+        m_seqRead = m_seqMode == SequentialRead::On || (m_seqMode == SequentialRead::Auto && storage == StorageKind::Rotational);
+        if (!m_seqRead)
+            m_tap.reset();
+        if (debugEngine() && source)
+            qDebug("input on %s storage: sequential read-ahead %s", qPrintable(storageKindName(storage)), m_seqRead ? "on" : "off");
         m_source = std::move(source);
         m_spec = std::move(spec);
         ++m_decodeGen;
@@ -442,6 +552,7 @@ void PreviewEngine::updateMaxCacheLocked()
     // history (a frame takes several MB) and some slack.
     const int helpersAhead = std::max(0, m_threads - 1) * int(kSegmentFields / 2);
     m_maxCache = std::max(160, m_readAhead + helpersAhead + std::min(m_readAhead, 100) + 20);
+    updateTapHorizonLocked();
 }
 
 void PreviewEngine::setCacheConfig(const CacheConfig &config)
@@ -585,6 +696,7 @@ quint64 PreviewEngine::restoreFromDisk(quint64 target, quint64 jobGen)
         newSegGenLocked();
         m_segBoundary = resume + quint64(kMainFields * spf);
         m_segNext = m_segBoundary;
+        updateTapReserveLocked();
         m_cv.notify_all();
     }
     return resume;
@@ -1100,6 +1212,7 @@ void PreviewEngine::deliverLocked(const FramePtr &frame, const QImage &image)
     auto it = m_cache.find(frame->begin);
     if (it != m_cache.end())
         it->second.lastUse = ++m_useTick;
+    updateTapHorizonLocked();
     m_cv.notify_all(); // helpers decode relative to the current frame
     QMetaObject::invokeMethod(
         this, [this, frame, image] { emit frameChanged(frame, image); }, Qt::QueuedConnection);
@@ -1124,8 +1237,18 @@ void PreviewEngine::startJobLocked(quint64 target)
     const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
     m_segBoundary = target + quint64(kMainFields * spf);
     m_segNext = m_segBoundary;
+    // Keep what the tap holds for this job's main run (it starts before the
+    // target: the warm-up, and a field more for a retry).
+    const quint64 hold = quint64((kFastWarmupFields + 1) * spf);
+    m_tapHold = target > hold ? target - hold : 0;
+    m_tapHoldSet = true;
+    updateTapReserveLocked();
     if (m_cancel)
         m_cancel->trigger();
+    // The converge pass of the old job reads on its own: stop it before it
+    // competes with the new job for the disk.
+    if (m_convCancel)
+        m_convCancel->trigger();
 }
 
 // --- UI-thread API ---------------------------------------------------------
@@ -1160,6 +1283,7 @@ void PreviewEngine::seek(quint64 sample)
             if (!runWillReach)
                 startJobLocked(sample);
         }
+        updateTapHorizonLocked();
     }
     m_cv.notify_all();
 }
@@ -1215,6 +1339,7 @@ bool PreviewEngine::advanceIfReady()
     m_currentImage = it->second.image;
     m_deliveredSerial = m_wantSerial;
     it->second.lastUse = ++m_useTick;
+    updateTapHorizonLocked();
     const QImage img = m_currentImage;
     lock.unlock();
     m_cv.notify_all();
@@ -1286,6 +1411,9 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
     quint64 runId;
     quint64 decodeGen;
     bool lumaOnly;
+    td::TapPtr tap;
+    double spf = 1000;
+    quint64 start = 0;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (jobGen != m_jobGen || m_stop)
@@ -1299,23 +1427,35 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
         m_runActive = true;
         m_runFrom = target;
         m_runPos = target;
+        spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
+        const quint64 warmup = quint64((kFastWarmupFields + extraFields) * spf);
+        start = target > warmup ? target - warmup : 0;
+        tap = acquireTapLocked(start);
     }
     m_busy = true;
     QMetaObject::invokeMethod(this, [this] { emit busyChanged(true); }, Qt::QueuedConnection);
 
-    const VideoParams params = spec->videoParams();
-    const double spf = std::max(1000.0, params.rfSamplesPerField);
-    const quint64 warmup = quint64((kFastWarmupFields + extraFields) * spf);
-    const quint64 start = target > warmup ? target - warmup : 0;
-
+    // An error of a run superseded meanwhile (its input tap stopped) is not reported.
+    auto superseded = [&] {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_stop || jobGen != m_jobGen || cancel->isTriggered();
+    };
     QString error;
     QElapsedTimer openTimer;
     openTimer.start();
-    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), start, &error);
+    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), start, &error, tap, cancel.get());
+    const qint64 openMs = openTimer.elapsed();
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (jobGen == m_jobGen) {
+            m_tapHoldSet = false; // registered with the tap (or not using it)
+            updateTapReserveLocked();
+        }
+    }
     static const bool debugTiming = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
     if (debugTiming)
-        qDebug("run %llu: open at %llu (target %llu) took %lld ms", runId, start, target, openTimer.elapsed());
-    if (!session) {
+        qDebug("run %llu: open at %llu (target %llu)%s took %lld ms", runId, start, target, tap ? " on the tap" : "", openMs);
+    if (!session && !superseded()) {
         QMetaObject::invokeMethod(this, [this, error] { emit errorOccurred(error); }, Qt::QueuedConnection);
     }
 
@@ -1349,6 +1489,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
             if (b > m_segBoundary) {
                 m_segBoundary = b;
                 m_segNext = std::max(m_segNext, b);
+                updateTapReserveLocked();
             }
         }
         if (m_threads > 1 && m_jobGen == jobGen && done->begin >= m_segBoundary) {
@@ -1426,7 +1567,8 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
                    chunk.fields.isEmpty() ? 0ull : chunk.fields.first()->fileLoc);
         if (chunk.error) {
             const QString msg = chunk.errorText;
-            QMetaObject::invokeMethod(this, [this, msg] { emit errorOccurred(msg); }, Qt::QueuedConnection);
+            if (!superseded())
+                QMetaObject::invokeMethod(this, [this, msg] { emit errorOccurred(msg); }, Qt::QueuedConnection);
             break;
         }
         {
@@ -1605,6 +1747,10 @@ void PreviewEngine::helperLoop(quint64 poolGen)
         m_segNext = segEnd;
         const quint64 gen = m_segGen;
         ++m_segActive;
+        // The tap keeps the segment's input until its session is open.
+        const quint64 warm = quint64(kWarmupFields * spf);
+        m_tapPending.insert(segStart > warm ? segStart - warm : 0);
+        updateTapReserveLocked();
         lock.unlock();
         decodeSegment(segStart, segEnd, gen);
         lock.lock();
@@ -1633,6 +1779,33 @@ void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segG
     td::SpecPtr spec;
     quint64 runId;
     bool lumaOnly;
+    td::TapPtr tap;
+    // The tap keeps this segment's input (helperLoop()) until the session is open.
+    struct PendingOpen
+    {
+        PreviewEngine *e;
+        quint64 key;
+        bool active = true;
+        void release()
+        {
+            if (!active)
+                return;
+            active = false;
+            std::lock_guard<std::mutex> lock(e->m_mutex);
+            auto it = e->m_tapPending.find(key);
+            if (it != e->m_tapPending.end())
+                e->m_tapPending.erase(it);
+            e->updateTapReserveLocked();
+        }
+        ~PendingOpen() { release(); }
+    };
+    double spf = 1000;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        spf = std::max(1000.0, videoParams().rfSamplesPerField);
+    }
+    const quint64 start = segStart > quint64(kWarmupFields * spf) ? segStart - quint64(kWarmupFields * spf) : 0;
+    PendingOpen pending{this, start};
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (segGen != m_segGen)
@@ -1641,16 +1814,17 @@ void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segG
         spec = m_spec;
         lumaOnly = m_lumaDecode;
         runId = ++m_segRunId;
+        if (m_seqRead)
+            tap = m_tap;
     }
     if (!source || !spec)
         return;
-    const double spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
-    const quint64 start = segStart > quint64(kWarmupFields * spf) ? segStart - quint64(kWarmupFields * spf) : 0;
+    td::Cancel cancel; // before the session: it may wait for the tap with it
     QString error;
-    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), start, &error);
+    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), start, &error, tap, &cancel);
+    pending.release();
     if (!session)
         return;
-    td::Cancel cancel;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (segGen != m_segGen)
@@ -1838,11 +2012,26 @@ void PreviewEngine::convergeRange(quint64 from, quint64 to, quint64 gen)
     if (!source || !spec)
         return;
     const double spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
+    td::Cancel cancel;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (gen != m_jobGen || m_stop)
+            return;
+        m_convCancel = &cancel; // a new job triggers it (startJobLocked())
+    }
+    struct Unregister
+    {
+        PreviewEngine *e;
+        ~Unregister()
+        {
+            std::lock_guard<std::mutex> lock(e->m_mutex);
+            e->m_convCancel = nullptr;
+        }
+    } unregister{this};
     QString error;
     std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), from, &error);
     if (!session)
         return;
-    td::Cancel cancel;
     FieldPtr pendingFirst;
     std::shared_ptr<Frame> openFrame;
     bool done = false;
@@ -1879,6 +2068,8 @@ void PreviewEngine::convergeRange(quint64 from, quint64 to, quint64 gen)
                 return; // cancelled by a newer seek
         }
         td::DecodeChunk chunk = session->next(2, quint64(kNoSignalFields * spf), &cancel);
+        if (cancel.isTriggered())
+            return;
         if (chunk.error || (chunk.fields.isEmpty() && (chunk.eof || chunk.position >= to)))
             break;
         for (const FieldPtr &field : chunk.fields) {

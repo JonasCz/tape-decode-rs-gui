@@ -13,7 +13,7 @@
 # `UPSTREAM-PROVENANCE` and `END-PROVENANCE`, naming the upstream commit; the
 # script strips it before diffing.
 
-# --- tape-decode-rs (D1, D2) -------------------------------------------------
+# --- tape-decode-rs (D1, D2, D5, D13) -------------------------------------------------
 copy     rust/tdgui-core/src/upstream/reader.rs         third_party/tape-decode-rs/crates/tape-decode-cli/src/reader.rs
 copy     rust/tdgui-core/src/upstream/flac.rs           third_party/tape-decode-rs/crates/tape-decode-cli/src/flac.rs
 copy     rust/tdgui-core/src/upstream/metadata.rs       third_party/tape-decode-rs/crates/tape-decode-cli/src/metadata.rs
@@ -24,6 +24,7 @@ partial  rust/tdgui-core/src/upstream/cli.rs            third_party/tape-decode-
 derived  rust/tdgui-core/src/upstream/spec_metadata.rs  third_party/tape-decode-rs/crates/tape-decode/src/decode/mod.rs
 derived  rust/tdgui-core/src/upstream/spec_metadata.rs  third_party/tape-decode-rs/crates/tape-decode/src/decode/field.rs
 derived  rust/tdgui-core/src/upstream/spec_metadata.rs  third_party/tape-decode-rs/crates/tape-decode/src/spec.rs
+derived  rust/tdgui-core/src/tap.rs                     third_party/tape-decode-rs/crates/tape-decode-cli/src/decode.rs
 
 # --- tbc-tools (D3, D6, D7) ----------------------------------------------------
 patched  src/thirdparty_patched/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.h    third_party/tbc-tools/src/tbc-dropout-correct/dropoutcorrect.h

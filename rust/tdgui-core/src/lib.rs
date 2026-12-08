@@ -5,6 +5,8 @@
 //!   rules in `flacmeta`) and decoder configuration.
 //! - [`session`] (preview) and [`export`] (deterministic decode) produce
 //!   [`field::Field`]s.
+//! - [`tap`]: one sequential reader shared by the preview sessions of a seek
+//!   (spinning disks).
 //! - [`hifi`]: HiFi RF captures decoded on the fly (tdgui-hifi).
 //! - [`ffi`]: the C ABI (cbindgen → include/tdgui_core.h).
 pub mod upstream;
@@ -22,6 +24,7 @@ pub mod options;
 pub mod session;
 pub mod source;
 pub mod spec;
+pub mod tap;
 
 #[cfg(test)]
 mod tests;

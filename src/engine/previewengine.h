@@ -14,10 +14,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include "engine/fieldindex.h"
 #include "engine/frame.h"
+#include "engine/storageinfo.h"
 #include "engine/tdcore.h"
 
 class DiskFrameStore;
@@ -155,6 +157,24 @@ public:
     // The disk store's session directory (empty in RAM mode).
     QString diskCacheDirectory() const;
 
+    // Sequential input read-ahead (Preferences ▸ Sequential input read-ahead):
+    // a seek job's sessions (the main run and the segment helpers) take their
+    // input from one td::Tap that reads the capture strictly forward from the
+    // job's start, as far as the buffer needs (setBufferSeconds()) and at most
+    // kTapBudgetBytes ahead of the slowest session, instead of each seeking
+    // and reading the file itself: on a spinning disk the head no longer
+    // jumps between up to N places. A job that continues where the tap is
+    // (playback, the buffer topping up) reuses it without a seek. Auto = on
+    // when the capture is on a rotational disk (storageKind()). The converge
+    // pass reads on its own (it starts before the tap). Applies from the next
+    // decode job.
+    enum class SequentialRead { Auto, On, Off };
+    void setSequentialRead(SequentialRead mode);
+    SequentialRead sequentialRead() const;
+    bool sequentialReadActive() const;
+    // The drive the current capture is on (detected by setInput()).
+    StorageKind inputStorage() const;
+
     // Synchronously wait (pumping nothing) until the wanted frame is shown or
     // timeoutMs passes. For scripted/self-test mode only.
     bool waitForFrame(int timeoutMs);
@@ -269,6 +289,13 @@ private:
     void decodeGenChangedLocked();
     void newSegGenLocked();
     void startJobLocked(quint64 target);
+    // Sequential read-ahead (lock held): the tap for a main run starting at
+    // `start` (the current one when it holds `start` or is about to reach
+    // it, else a new one; the old one is stopped), and the tap's reserve
+    // (sessions still to open) and horizon (the buffer's end) updated.
+    td::TapPtr acquireTapLocked(quint64 start);
+    void updateTapReserveLocked();
+    void updateTapHorizonLocked();
     void deliverLocked(const FramePtr &frame, const QImage &image);
     void stopWorker();
     void startWorker();
@@ -346,6 +373,7 @@ private:
     bool m_convPending = false;
     quint64 m_convFrom = 0, m_convTo = 0, m_convGen = 0;
     bool m_convStop = false;
+    td::Cancel *m_convCancel = nullptr; // of the converge pass running
 
     std::map<quint64, Entry> m_cache;
     // Throughput over the last 3 s of work: a gap longer than kIdleMs (a
@@ -367,6 +395,15 @@ private:
     CacheConfig m_cacheConfig;
     std::shared_ptr<DiskFrameStore> m_diskStore; // Disk mode only
     quint64 m_useTick = 0;
+
+    // Sequential read-ahead (see setSequentialRead()).
+    SequentialRead m_seqMode = SequentialRead::Auto;
+    StorageKind m_storage = StorageKind::Unknown;
+    bool m_seqRead = false;          // effective for m_source
+    td::TapPtr m_tap;                // the current job's tap (sessions hold theirs)
+    bool m_tapHoldSet = false;       // a main run will open at m_tapHold
+    quint64 m_tapHold = 0;
+    std::multiset<quint64> m_tapPending; // starts of helper sessions handed out, not open yet
 
     std::atomic<double> m_fps{0};
     std::atomic<double> m_renderFps{0};

@@ -12,6 +12,7 @@ use crate::field::Field;
 use crate::reader::DecodeReader;
 use crate::source::SourceDesc;
 use crate::spec::Spec;
+use crate::tap::{is_interrupted, InputTap};
 
 pub struct Session {
     reader: DecodeReader,
@@ -29,6 +30,8 @@ pub struct Session {
     min_file_loc: u64,
     eof: bool,
     metadata: Option<DecoderMetadata>,
+    /// Reading from an input tap (not a reader of its own).
+    uses_tap: bool,
 }
 
 impl Session {
@@ -40,12 +43,45 @@ impl Session {
         start_sample: u64,
         cancel: Option<&AtomicBool>,
     ) -> Result<Self> {
+        Self::open_with(source, spec, start_sample, cancel, None)
+    }
+
+    /// Like [`Session::open`], reading the input from `tap` (one sequential
+    /// reader shared by several sessions) instead of a reader of its own,
+    /// unless the tap no longer holds the samples from `start_sample` on
+    /// (then it opens its own). `cancel` also interrupts a read waiting for
+    /// the tap: [`Session::next`] then returns what it has, as on a cancel.
+    pub fn open_tap(
+        source: &SourceDesc,
+        spec: &Spec,
+        start_sample: u64,
+        tap: &InputTap,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Self> {
+        Self::open_with(source, spec, start_sample, cancel.as_deref(), Some((tap, cancel.clone())))
+    }
+
+    fn open_with(
+        source: &SourceDesc,
+        spec: &Spec,
+        start_sample: u64,
+        cancel: Option<&AtomicBool>,
+        tap: Option<(&InputTap, Option<Arc<AtomicBool>>)>,
+    ) -> Result<Self> {
         let decoder_spec: Arc<DecoderSpec> = spec.preview_spec(source, start_sample, cancel)?;
         let mut decoder = Decoder::new(Arc::clone(&decoder_spec), start_sample);
         // An empty window does no work and reports the first sample needed.
         let first_needed = decoder.decode(&[], 0, false).0;
-        let mut reader = source.open_reader()?;
-        reader.seek_samples(first_needed)?;
+        let tapped = tap.and_then(|(tap, cancel)| tap.reader(first_needed, cancel).ok());
+        let uses_tap = tapped.is_some();
+        let reader = match tapped {
+            Some(reader) => DecodeReader::new(Box::new(reader)),
+            None => {
+                let mut reader = source.open_reader()?;
+                reader.seek_samples(first_needed)?;
+                reader
+            }
+        };
         let chunk = decoder_spec.readlen() + 4 * BLOCKSIZE;
         Ok(Self {
             reader,
@@ -60,6 +96,7 @@ impl Session {
             min_file_loc: 0,
             eof: false,
             metadata: None,
+            uses_tap,
         })
     }
 
@@ -77,6 +114,11 @@ impl Session {
         let mut session = Self::open(source, spec, target.saturating_sub(warmup), cancel)?;
         session.min_file_loc = target;
         Ok(session)
+    }
+
+    /// Whether the session reads from an input tap ([`Session::open_tap`]).
+    pub fn uses_tap(&self) -> bool {
+        self.uses_tap
     }
 
     pub fn position(&self) -> u64 {
@@ -122,7 +164,12 @@ impl Session {
             {
                 return Ok(out);
             }
-            self.step()?;
+            match self.step() {
+                Ok(()) => {}
+                // A cancel noticed while waiting for the input tap.
+                Err(error) if is_interrupted(&error) => return Ok(out),
+                Err(error) => return Err(error),
+            }
         }
     }
 

@@ -35,6 +35,7 @@ use crate::profiles::profile_names;
 use crate::session::Session;
 use crate::source::{guess_format, InputFormat, SourceDesc};
 use crate::spec::{load_profile_arg, Spec, VideoInfo};
+use crate::tap::InputTap;
 
 // --- Types -------------------------------------------------------------------
 
@@ -101,6 +102,10 @@ pub struct td_field(Field);
 
 /// A cancellation flag shared between threads.
 pub struct td_cancel(Arc<AtomicBool>);
+
+/// An input tap: one sequential reader of a source shared by several preview
+/// sessions (see `td_tap_new`). Thread-safe.
+pub struct td_tap(InputTap);
 
 /// A HiFi RF capture decoded on the fly (see `td_hifi_open`).
 pub struct td_hifi(tdgui_hifi::HifiStream);
@@ -660,6 +665,117 @@ pub unsafe extern "C" fn td_session_open_seek(
         let session = Session::open_seek(&source.0, &spec.0, target_sample, warmup_samples, None)?;
         Ok(Box::into_raw(Box::new(td_session(session))))
     })
+}
+
+/// Like `td_session_open`, but the session reads its input from `tap` (shared
+/// with other sessions) instead of opening its own reader, as long as the tap
+/// still holds the samples the decoder starts at; otherwise it opens its own.
+/// `cancel` (may be NULL) is the flag later passed to `td_session_next`: it
+/// also interrupts a wait for samples the tap has not read yet (the call then
+/// returns what it has, as on a cancel). The tap must outlive the session.
+#[no_mangle]
+pub unsafe extern "C" fn td_session_open_tap(
+    source: *const td_source,
+    spec: *const td_spec,
+    tap: *const td_tap,
+    start_sample: u64,
+    cancel: *const td_cancel,
+    err_out: *mut *mut c_char,
+) -> *mut td_session {
+    guard(err_out, std::ptr::null_mut(), || {
+        let source = handle(source, "source")?;
+        let spec = handle(spec, "spec")?;
+        let tap = handle(tap, "tap")?;
+        check_same_rate(source, spec)?;
+        let cancel = cancel.as_ref().map(|c| Arc::clone(&c.0));
+        let session = Session::open_tap(&source.0, &spec.0, start_sample, &tap.0, cancel)?;
+        Ok(Box::into_raw(Box::new(td_session(session))))
+    })
+}
+
+// --- Input taps ----------------------------------------------------------------
+
+/// A session opened at sample s on a tap reads from s minus this many samples:
+/// a tap holds samples from its start sample (and reserve) minus this.
+pub const TD_TAP_LEAD_SAMPLES: u64 = 65536;
+const _: () = assert!(TD_TAP_LEAD_SAMPLES == crate::tap::LEAD);
+
+/// Start an input tap: a thread that opens `source`, seeks once to
+/// `start_sample` and reads forward into memory (up to the horizon, see
+/// `td_tap_set_horizon`, or further when a session asks), holding at most
+/// `budget_bytes` of samples (16-bit codes for integer formats and FLAC up
+/// to 16 bits, else f32). Sessions opened on it (`td_session_open_tap`) take
+/// their samples from that memory; samples before the slowest session and
+/// the reserve (`td_tap_set_reserve`) are dropped. Never fails here (an
+/// input error reaches the sessions). Free with `td_tap_free`.
+#[no_mangle]
+pub unsafe extern "C" fn td_tap_new(source: *const td_source, start_sample: u64, budget_bytes: u64) -> *mut td_tap {
+    guard_quiet(std::ptr::null_mut(), || match source.as_ref() {
+        Some(source) => Box::into_raw(Box::new(td_tap(InputTap::new(&source.0, start_sample, budget_bytes)))),
+        None => std::ptr::null_mut(),
+    })
+}
+
+/// Read ahead (without a session asking) up to RF sample `horizon`.
+#[no_mangle]
+pub unsafe extern "C" fn td_tap_set_horizon(tap: *const td_tap, horizon: u64) {
+    guard_quiet((), || {
+        if let Some(tap) = tap.as_ref() {
+            tap.0.set_horizon(horizon);
+        }
+    })
+}
+
+/// Keep the samples from `reserve` on for sessions still to be opened
+/// (`has_reserve` false: none announced; only the open sessions keep samples).
+#[no_mangle]
+pub unsafe extern "C" fn td_tap_set_reserve(tap: *const td_tap, reserve: u64, has_reserve: bool) {
+    guard_quiet((), || {
+        if let Some(tap) = tap.as_ref() {
+            tap.0.set_reserve(has_reserve.then_some(reserve));
+        }
+    })
+}
+
+/// Stop reading at once (between blocks). Sessions waiting for samples fail.
+#[no_mangle]
+pub unsafe extern "C" fn td_tap_stop(tap: *const td_tap) {
+    guard_quiet((), || {
+        if let Some(tap) = tap.as_ref() {
+            tap.0.stop();
+        }
+    })
+}
+
+/// The buffered range `[*start, *frontier)` and its size in bytes; returns
+/// true once the input ended or the tap was stopped. Any out pointer may be NULL.
+#[no_mangle]
+pub unsafe extern "C" fn td_tap_info(
+    tap: *const td_tap,
+    start: *mut u64,
+    frontier: *mut u64,
+    buffered_bytes: *mut u64,
+) -> bool {
+    guard_quiet(true, || {
+        let Some(tap) = tap.as_ref() else {
+            return true;
+        };
+        let (s, f, ended, bytes) = tap.0.info();
+        for (ptr, value) in [(start, s), (frontier, f), (buffered_bytes, bytes)] {
+            if let Some(out) = ptr.as_mut() {
+                *out = value;
+            }
+        }
+        ended
+    })
+}
+
+/// Release a tap (stops it). Sessions opened on it must be freed first.
+#[no_mangle]
+pub unsafe extern "C" fn td_tap_free(tap: *mut td_tap) {
+    if !tap.is_null() {
+        guard_quiet((), || drop(Box::from_raw(tap)));
+    }
 }
 
 fn check_same_rate(source: &td_source, spec: &td_spec) -> Result<()> {

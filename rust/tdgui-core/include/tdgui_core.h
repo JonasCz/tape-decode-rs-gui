@@ -10,6 +10,19 @@
 #include <stdlib.h>
 
 /**
+ * A session opened at sample s on a tap reads from s minus this many samples:
+ * a tap holds samples from its start sample (and reserve) minus this.
+ */
+#define TD_TAP_LEAD_SAMPLES 65536
+
+/**
+ * Samples the forerunner reads per block (25 ms of a 40 MHz capture).
+ */
+#define BLOCK (1 << 20)
+
+
+
+/**
  * RF input sample format (the CLI's `--input-format`).
  */
 typedef enum td_input_format {
@@ -74,6 +87,12 @@ typedef struct td_source td_source;
  * Immutable; shareable.
  */
 typedef struct td_spec td_spec;
+
+/**
+ * An input tap: one sequential reader of a source shared by several preview
+ * sessions (see `td_tap_new`). Thread-safe.
+ */
+typedef struct td_tap td_tap;
 
 /**
  * What a FLAC capture states about itself (`td_flac_probe`).
@@ -391,6 +410,65 @@ struct td_session *td_session_open_seek(const struct td_source *source,
                                         uint64_t target_sample,
                                         uint64_t warmup_samples,
                                         char **err_out);
+
+/**
+ * Like `td_session_open`, but the session reads its input from `tap` (shared
+ * with other sessions) instead of opening its own reader, as long as the tap
+ * still holds the samples the decoder starts at; otherwise it opens its own.
+ * `cancel` (may be NULL) is the flag later passed to `td_session_next`: it
+ * also interrupts a wait for samples the tap has not read yet (the call then
+ * returns what it has, as on a cancel). The tap must outlive the session.
+ */
+struct td_session *td_session_open_tap(const struct td_source *source,
+                                       const struct td_spec *spec,
+                                       const struct td_tap *tap,
+                                       uint64_t start_sample,
+                                       const struct td_cancel *cancel,
+                                       char **err_out);
+
+/**
+ * Start an input tap: a thread that opens `source`, seeks once to
+ * `start_sample` and reads forward into memory (up to the horizon, see
+ * `td_tap_set_horizon`, or further when a session asks), holding at most
+ * `budget_bytes` of samples (16-bit codes for integer formats and FLAC up
+ * to 16 bits, else f32). Sessions opened on it (`td_session_open_tap`) take
+ * their samples from that memory; samples before the slowest session and
+ * the reserve (`td_tap_set_reserve`) are dropped. Never fails here (an
+ * input error reaches the sessions). Free with `td_tap_free`.
+ */
+struct td_tap *td_tap_new(const struct td_source *source,
+                          uint64_t start_sample,
+                          uint64_t budget_bytes);
+
+/**
+ * Read ahead (without a session asking) up to RF sample `horizon`.
+ */
+void td_tap_set_horizon(const struct td_tap *tap, uint64_t horizon);
+
+/**
+ * Keep the samples from `reserve` on for sessions still to be opened
+ * (`has_reserve` false: none announced; only the open sessions keep samples).
+ */
+void td_tap_set_reserve(const struct td_tap *tap, uint64_t reserve, bool has_reserve);
+
+/**
+ * Stop reading at once (between blocks). Sessions waiting for samples fail.
+ */
+void td_tap_stop(const struct td_tap *tap);
+
+/**
+ * The buffered range `[*start, *frontier)` and its size in bytes; returns
+ * true once the input ended or the tap was stopped. Any out pointer may be NULL.
+ */
+bool td_tap_info(const struct td_tap *tap,
+                 uint64_t *start,
+                 uint64_t *frontier,
+                 uint64_t *buffered_bytes);
+
+/**
+ * Release a tap (stops it). Sessions opened on it must be freed first.
+ */
+void td_tap_free(struct td_tap *tap);
 
 /**
  * Decode forward and store up to `max_fields` new fields in `out[0..n)`
