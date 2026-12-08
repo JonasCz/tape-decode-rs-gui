@@ -1,6 +1,6 @@
 // Export window, "Export…" (plan §4.8, §6 M6/M7): output file, range
 // summary, the key export options, audio tracks, progress and cancel; "Add to
-// Job Queue File" appends the export to the .tdjobs queue instead (the only
+// Job Queue" appends the export to the .tdjobs queue instead (the only
 // queue); the ffmpeg command and log under "Details". The options shown here are bound live to the SettingsModel keys (export_profile,
 // export_hwaccel, audio_profile, export_luma_only, export_chapters), so presets
 // and project files carry them; the rest are in the settings panel ("More
@@ -57,6 +57,7 @@ signals:
     void runningChanged(bool running);
     // "Add to job queue": the main window turns it into a .tdjobs entry.
     void enqueueRequested(ExportRange range, QString outputPath);
+    void viewQueueRequested(); // "View Job Queue": show the Jobs window
     // "More export settings…": reveal the Export group of the settings panel.
     void moreSettingsRequested();
 

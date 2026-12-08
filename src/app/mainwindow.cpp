@@ -2204,6 +2204,7 @@ ExportDialog *MainWindow::exportDialog()
 {
     if (!m_exportDialog) {
         m_exportDialog = new ExportDialog(this);
+        connect(m_exportDialog, &ExportDialog::viewQueueRequested, this, [this] { showJobs(); });
         connect(m_exportDialog, &ExportDialog::enqueueRequested, this, [this](ExportRange range, QString output) {
             JobsWindow *w = showJobs();
             QueueJob job;

@@ -21,7 +21,8 @@ struct QueueJob
 {
     QString id;           // uuid
     QString name;
-    QString state;        // waiting | running | done | failed | aborted
+    QString state;        // waiting | postponed | running | done | failed | aborted
+                          // (postponed: kept from being claimed until set back to waiting)
     bool abortRequested = false;
     QString created;      // ISO 8601
     // Owner while running (and of the last run).

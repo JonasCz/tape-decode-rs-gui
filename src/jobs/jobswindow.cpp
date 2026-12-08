@@ -59,6 +59,7 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     };
     QPushButton *up = addButton(tr("Up"), tr("Move the selected jobs up"));
     QPushButton *down = addButton(tr("Down"), tr("Move the selected jobs down"));
+    m_postpone = addButton(tr("Postpone"), tr("Keep the selected waiting jobs from being started until they are resumed (the same button)"));
     QPushButton *reset = addButton(tr("Reset"), tr("Set the selected jobs back to waiting"));
     QPushButton *abort = addButton(tr("Abort"), tr("Ask the worker running the job to stop; waiting jobs are marked aborted"));
     QPushButton *remove = addButton(tr("Remove"), tr("Remove the selected jobs (not while running)"));
@@ -99,11 +100,22 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
             }
         });
     });
+    connect(m_postpone, &QPushButton::clicked, this, [this] {
+        // Resume when every selected job that can be is postponed, else postpone.
+        const bool resume = m_postpone->property("resume").toBool();
+        modifySelected([resume](QueueJob &j) {
+            if (resume && j.state == QLatin1String("postponed"))
+                j.state = QStringLiteral("waiting");
+            else if (!resume && j.state == QLatin1String("waiting"))
+                j.state = QStringLiteral("postponed");
+        });
+    });
+    connect(m_table, &QTableWidget::itemSelectionChanged, this, &JobsWindow::updatePostponeButton);
     connect(abort, &QPushButton::clicked, this, [this] {
         modifySelected([](QueueJob &j) {
             if (j.state == QLatin1String("running"))
                 j.abortRequested = true;
-            else if (j.state == QLatin1String("waiting"))
+            else if (j.state == QLatin1String("waiting") || j.state == QLatin1String("postponed"))
                 j.state = QStringLiteral("aborted");
         });
     });
@@ -178,12 +190,13 @@ void JobsWindow::refresh()
     }
     const QStringList selected = selectedIds();
     m_table->setRowCount(jobs.size());
-    int waiting = 0, running = 0;
+    int waiting = 0, running = 0, postponed = 0;
     QStringList paused; // runner notes (low disk space)
     for (int i = 0; i < jobs.size(); ++i) {
         const QueueJob &j = jobs[i];
         waiting += j.state == QLatin1String("waiting");
         running += j.state == QLatin1String("running");
+        postponed += j.state == QLatin1String("postponed");
         auto set = [&](int col, const QString &text, const QString &tip = QString()) {
             auto *item = new QTableWidgetItem(text);
             item->setData(Qt::UserRole, j.id);
@@ -200,7 +213,7 @@ void JobsWindow::refresh()
             paused << QStringLiteral("%1: %2").arg(j.name.isEmpty() ? j.id : j.name, j.note);
         set(ColName, j.name.isEmpty() ? j.id : j.name, j.id);
         set(ColState, state, j.error.isEmpty() ? j.note : j.error);
-        set(ColProgress, j.state == QLatin1String("waiting") ? QString() : QStringLiteral("%1 %").arg(j.progress * 100, 0, 'f', 1));
+        set(ColProgress, j.state == QLatin1String("waiting") || j.state == QLatin1String("postponed") ? QString() : QStringLiteral("%1 %").arg(j.progress * 100, 0, 'f', 1));
         set(ColFps, j.fps > 0 ? QString::number(j.fps, 'f', 1) : QString());
         set(ColWorker, j.pid ? QStringLiteral("%1:%2 #%3").arg(j.host).arg(j.pid).arg(j.worker) : QString());
         set(ColOutput, j.output);
@@ -209,12 +222,34 @@ void JobsWindow::refresh()
             m_table->item(i, ColState)->setForeground(QColor(220, 60, 60));
         else if (j.state == QLatin1String("done"))
             m_table->item(i, ColState)->setForeground(QColor(60, 160, 80));
+        else if (j.state == QLatin1String("postponed"))
+            m_table->item(i, ColState)->setForeground(m_table->palette().color(QPalette::Disabled, QPalette::Text));
         if (selected.contains(j.id))
             m_table->selectRow(i);
     }
-    m_status->setText(tr("%1 jobs · %2 waiting · %3 running — runners: tape-decode-gui --run-queue \"%4\" [--workers N] [--watch]")
-                          .arg(jobs.size()).arg(waiting).arg(running).arg(queuePath())
+    m_jobStates.clear();
+    for (const QueueJob &j : jobs)
+        m_jobStates.insert(j.id, j.state);
+    updatePostponeButton();
+    m_status->setText(tr("%1 jobs · %2 waiting · %3 running%4 — runners: tape-decode-gui --run-queue \"%5\" [--workers N] [--watch]")
+                          .arg(jobs.size()).arg(waiting).arg(running)
+                          .arg(postponed ? tr(" · %1 postponed").arg(postponed) : QString(), queuePath())
                       + (paused.isEmpty() ? QString() : QStringLiteral("\n") + paused.join(QLatin1Char('\n'))));
+}
+
+void JobsWindow::updatePostponeButton()
+{
+    // "Resume" when the selection has postponed jobs and no waiting one.
+    bool anyPostponed = false, anyWaiting = false;
+    for (const QString &id : selectedIds()) {
+        const QString st = m_jobStates.value(id);
+        anyPostponed |= st == QLatin1String("postponed");
+        anyWaiting |= st == QLatin1String("waiting");
+    }
+    const bool resume = anyPostponed && !anyWaiting;
+    m_postpone->setProperty("resume", resume);
+    m_postpone->setText(resume ? tr("Resume") : tr("Postpone"));
+    m_postpone->setEnabled(anyPostponed || anyWaiting);
 }
 
 QStringList JobsWindow::selectedIds() const

@@ -1,4 +1,4 @@
-// JobQueue: concurrent add/claim, stale-owner reset, abort requests.
+// JobQueue: concurrent add/claim, stale-owner reset, abort requests, postponed jobs.
 #include <QtTest>
 
 #include <QJsonArray>
@@ -114,6 +114,27 @@ private slots:
         });
         QueueJob c;
         QVERIFY(!q.claim(0, &c));
+    }
+    void postponedJobIsSkipped()
+    {
+        QTemporaryDir dir;
+        JobQueue q(dir.filePath("q.tdjobs"));
+        const QString first = q.add(QueueJob());
+        const QString second = q.add(QueueJob());
+        q.modify([](QVector<QueueJob> &jobs) {
+            jobs[0].state = "postponed";
+            return true;
+        });
+        QueueJob c;
+        QVERIFY(q.claim(0, &c));
+        QCOMPARE(c.id, second); // the postponed first job is passed over
+        QVERIFY(!q.claim(0, &c));
+        q.modify([](QVector<QueueJob> &jobs) {
+            jobs[0].state = "waiting"; // resumed
+            return true;
+        });
+        QVERIFY(q.claim(0, &c));
+        QCOMPARE(c.id, first);
     }
     void abortRequestStopsHeartbeat()
     {

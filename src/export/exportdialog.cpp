@@ -169,8 +169,10 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     v->addStretch(0);
 
     auto *buttons = new QHBoxLayout;
-    m_queueAdd = new QPushButton(tr("Add to Job Queue File"));
+    m_queueAdd = new QPushButton(tr("Add to Job Queue"));
     m_queueAdd->setToolTip(tr("Append this export to the job queue file; run it later from the Jobs window or with tape-decode-gui --run-queue"));
+    auto *queueView = new QPushButton(tr("View Job Queue"));
+    queueView->setToolTip(tr("Open the Jobs window"));
     m_start = new QPushButton(tr("Export"));
     m_start->setToolTip(tr("Run this export now"));
     m_start->setDefault(true);
@@ -178,6 +180,7 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     m_cancel->setEnabled(false);
     auto *close = new QPushButton(tr("Close"));
     buttons->addWidget(m_queueAdd);
+    buttons->addWidget(queueView);
     buttons->addStretch();
     buttons->addWidget(m_start);
     buttons->addWidget(m_cancel);
@@ -193,6 +196,7 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
         if (!on)
             resize(width(), sizeHint().height());
     });
+    connect(queueView, &QPushButton::clicked, this, &ExportDialog::viewQueueRequested);
     connect(m_queueAdd, &QPushButton::clicked, this, [this] {
         ExportSettings s;
         QString err;

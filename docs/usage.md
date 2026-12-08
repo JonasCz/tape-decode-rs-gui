@@ -574,16 +574,17 @@ spacing, with the sidecar audio of that time, so the export keeps its length and
 locked, tape-decode free-runs through dropouts and outputs (noisy) fields, so this mostly affects the start of a
 capture. *skip* leaves such stretches out. Side outputs (`.tbc`) contain only decoded fields.
 
-**Export now / job queue.** *Export* runs the export in this window. *Add to Job Queue File* appends the
-export as a job to the job queue file instead (see below); that is the way to queue several exports.
+**Export now / job queue.** *Export* runs the export in this window. *Add to Job Queue* appends the
+export as a job to the job queue file instead (see below); that is the way to queue several exports. *View Job
+Queue* opens the Jobs window.
 
 **Several exports of one capture** (*File ▸ Export…*, `Ctrl+Shift+E`). The window is not modal and follows the
-timeline: set in/out, *Add to Job Queue File*, move in/out, add the next one, and so on; run them from the Jobs
+timeline: set in/out, *Add to Job Queue*, move in/out, add the next one, and so on; run them from the Jobs
 window or with `--run-queue`. Each job keeps the range and the project settings it was added with. The
 suggested output name carries the range (`capture_12m03s-45m10s.mkv`) and never repeats a job queue output from
 this window or an existing file (`_2`, `_3`, …).
 
-**Disk space.** Before an export starts (*Export*, *Add to Job Queue File*) its size is estimated from the
+**Disk space.** Before an export starts (*Export*, *Add to Job Queue*) its size is estimated from the
 frame count, the picture size, a typical rate of the profile's codec and the audio. The rates are rough
 (uncompressed `v210`/`v410` are exact; lossless and especially lossy codecs depend on the picture), so treat
 the figure as an order of magnitude. If the estimate is more than the free space, a warning offers *Export anyway* or *Cancel*. The headless runner only
@@ -621,11 +622,12 @@ Exports can be queued in a **job queue file** (`.tdjobs`, JSON) and run by any n
 VirtualDub style. Each job is self-contained: it stores the capture, format, rate, profile, all changed
 settings, audio tracks, range and output, so the GUI state can change after queuing.
 
-- **Adding jobs:** *Add to Job Queue File* in the Export window, or `--enqueue <queue> --output <file>` in scripted
+- **Adding jobs:** *Add to Job Queue* in the Export window, or `--enqueue <queue> --output <file>` in scripted
   mode. Jobs can be added while workers are running.
 - **Jobs window** (*Window ▸ Jobs…*, `Ctrl+J`): pick the queue file (default `queue.tdjobs` in the application
   data folder), see each job's state, progress, fps and the worker (`host:pid #worker`) that runs it;
-  *Up/Down* reorder waiting jobs, *Reset* puts finished/failed jobs back to waiting, *Abort* asks the worker
+  *Up/Down* reorder waiting jobs, *Postpone* keeps waiting jobs from being started until *Resume* (the same
+  button) puts them back to waiting, *Reset* puts finished/failed jobs back to waiting, *Abort* asks the worker
   to stop (a waiting job is marked aborted), *Remove*, *Clear finished*, *Show output*. *Start runner* starts
   a background process (below) that exits when no job is left; start several to run jobs in parallel.
 - **Runner:** `tape-decode-gui --run-queue <file.tdjobs> [--workers N] [--watch]` runs without a display.
