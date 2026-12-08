@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QTabWidget>
 #include <QtTest>
 #include <QToolButton>
 
@@ -143,7 +144,7 @@ private slots:
         SettingsPanel p(&m);
         for (const QString &key : {QStringLiteral("export_ffmpeg_path"), QStringLiteral("preview_threads"), QStringLiteral("export_decode_threads"),
                                    QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"),
-                                   QStringLiteral("playback_buffer_seconds"), QStringLiteral("preview_cache_frames"),
+                                   QStringLiteral("playback_buffer_seconds"),
                                    QStringLiteral("export_min_free_gb"), QStringLiteral("frame_cache_mode"),
                                    QStringLiteral("frame_cache_ram_mb"), QStringLiteral("frame_cache_disk_mb"),
                                    QStringLiteral("frame_cache_dir")})
@@ -199,6 +200,39 @@ private slots:
         emit mode->activated(mode->currentIndex());
         QCOMPARE(m.value(QStringLiteral("frame_cache_mode")).toString(), QStringLiteral("ram"));
         QCOMPARE(m.value(QStringLiteral("frame_cache_ram_mb")).toInt(), 2048);
+    }
+    // Preferences: one tab per section, every machine-level setting on one of
+    // them; "Frames decoded ahead" is gone (Buffer before playing is the one
+    // buffer).
+    void preferencesTabs()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        QVERIFY(!m.def(QStringLiteral("preview_cache_frames")));
+        PreferencesDialog d(&m);
+        auto *tabs = d.findChild<QTabWidget *>(QStringLiteral("preferencesTabs"));
+        QVERIFY(tabs);
+        QStringList titles;
+        for (int i = 0; i < tabs->count(); ++i)
+            titles << tabs->tabText(i);
+        QCOMPARE(titles.mid(0, 4), (QStringList{QStringLiteral("Preview && Playback"), QStringLiteral("Frame Cache"),
+                                                QStringLiteral("Project"), QStringLiteral("Export")}));
+        for (const SettingDef &def : m.defs()) {
+            if (!def.machine)
+                continue;
+            QWidget *editor = nullptr;
+            for (QWidget *w : d.findChildren<QWidget *>())
+                if (w->accessibleName() == def.label)
+                    editor = w;
+            QVERIFY2(editor, qPrintable(def.key));
+            bool onTab = false;
+            for (int i = 0; i < tabs->count(); ++i)
+                onTab = onTab || tabs->widget(i)->isAncestorOf(editor);
+            QVERIFY2(onTab, qPrintable(def.key));
+        }
+        auto *buffer = d.findChild<QWidget *>(QStringLiteral("preferencesPage_preview"));
+        QVERIFY(buffer);
+        QVERIFY(d.width() >= 520);
     }
     void groupsInPipelineOrder()
     {

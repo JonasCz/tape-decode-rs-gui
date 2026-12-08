@@ -83,8 +83,23 @@ public:
     void setConvergeFields(int fields);
     int convergeFields() const { return m_convergeFields; }
     int decodeThreads() const { return m_threads; }
-    int readAheadFrames() const { return m_readAhead; }
-    void setReadAheadFrames(int frames);
+    // The buffer (Preferences ▸ Buffer before playing), one for paused and
+    // playing alike: the decoders keep as many frames decoded and rendered
+    // ahead of the shown one as playback needs to play `seconds` without
+    // running dry at the measured speed (bufferFrames()), at least ~2 s of
+    // frames (when the buffer is that long) for stepping, plus a little
+    // slack. Play reuses them as its buffer, so it starts at once when they
+    // are ready; nothing is decoded again or dropped when playback starts or
+    // stops. 0 = only the slack. Applies immediately.
+    void setBufferSeconds(double seconds);
+    double bufferSeconds() const;
+    // The read-ahead in frames this works out to now (follows the measured
+    // speed; lowered only by a margin, so jitter does not trim the buffer).
+    int readAheadFrames() const;
+    // Frames that must be ready ahead to play `seconds` at R frames/s when
+    // frames become ready at r frames/s: PlaybackController::preRollFrames(),
+    // at most the full seconds·R (0 for no buffer).
+    static int bufferFrames(double seconds, double R, double r);
     // Frames decoded and rendered contiguously after the current one.
     int framesBufferedAhead() const;
     // Decode throughput (frames/s over the last few seconds of work, all
@@ -113,7 +128,7 @@ public:
 
     // The decoded-frame cache (Preferences ▸ Decoded frame cache). The
     // working set (the shown frame, the frames decoded contiguously after it
-    // up to the read-ahead / playback buffer, segments the helpers decode
+    // up to the buffer (setBufferSeconds()), segments the helpers decode
     // ahead, a little history) is always in memory and never limited. Beyond
     // it:
     //  - RAM: more decoded frames are kept in memory up to ramLimitBytes
@@ -226,7 +241,11 @@ private:
     // will go on decoding right after `last`.
     bool decodeContinuesLocked(const FramePtr &last) const;
     void updateMaxCacheLocked();
-    int readyAheadLocked() const;     // ... of which rendered with the current settings
+    // Recompute m_readAhead from the buffer seconds, the frame rate and the
+    // measured speed (exact = also lower it by less than the margin).
+    void updateReadAheadLocked(bool exact);
+    double readyFpsNow() const;
+    int readyAheadLocked() const;    // ... of which rendered with the current settings
     // Render up to maxCount not-yet-rendered frames ahead of the current one
     // (skipping frames another thread is rendering).
     bool renderAheadLocked(std::unique_lock<std::mutex> &lock, int maxCount);
@@ -338,7 +357,8 @@ private:
     RateMeter m_decodeMeter, m_renderMeter;
     QElapsedTimer m_clock;
     RenderSettings m_settings;
-    int m_readAhead = 50;
+    double m_bufferSeconds = 15;
+    int m_readAhead = 50;   // frames, from m_bufferSeconds (updateReadAheadLocked())
     int m_maxCache = 160;   // working-set frames (never evicted for the limits below)
     CacheConfig m_cacheConfig;
     std::shared_ptr<DiskFrameStore> m_diskStore; // Disk mode only

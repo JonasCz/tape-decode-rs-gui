@@ -12,9 +12,11 @@
 #include <QThread>
 
 #include <atomic>
+#include <cmath>
 #include <mutex>
 
 #include "engine/chromarenderer.h"
+#include "engine/playback.h"
 #include "engine/previewengine.h"
 #include "engine/tdcore.h"
 
@@ -108,6 +110,38 @@ private slots:
                 QThread::msleep(5);
         }
         QCOMPARE(advanced, 40);
+    }
+
+    // One buffer for paused and playing: the read-ahead follows the buffer
+    // seconds, the frames decoded while paused are the playback buffer (Play
+    // starts at once once they are ready), and stopping keeps them.
+    void pausedBufferIsPlaybackBuffer()
+    {
+        auto e = openEngine(3);
+        const double R = m_spec->videoParams().fieldRate / 2;
+        e->setBufferSeconds(0);
+        QCOMPARE(e->readAheadFrames(), 10); // the slack only
+        e->setBufferSeconds(2);
+        QCOMPARE(e->readAheadFrames(), int(std::ceil(2 * R)) + 10); // at least 2 s for stepping
+        QVERIFY(e->waitForFrame(30000));
+        // Paused: the buffer fills in the background, up to what Play needs at
+        // any speed (the full 2 s: never more than that is needed).
+        const int full = int(std::ceil(2 * R));
+        QTRY_VERIFY_WITH_TIMEOUT(e->framesBufferedAhead() >= full, 60000);
+        QVERIFY(e->readAheadFrames() >= full);
+        const quint64 shown = e->currentFrame()->begin;
+        PlaybackController pc(e.get(), nullptr);
+        pc.setBufferSeconds(2);
+        QCOMPARE(e->bufferSeconds(), 2.0);
+        QCOMPARE(e->readAheadFrames(), full + 10); // Play does not change the read-ahead
+        pc.play();
+        // Full already: playing at the first tick, from the frames decoded while paused.
+        QTRY_VERIFY_WITH_TIMEOUT(pc.state() == PlaybackController::State::Playing, 500);
+        QTRY_VERIFY_WITH_TIMEOUT(e->currentFrame()->begin > shown, 2000);
+        pc.stop();
+        // Stopping drops nothing: the buffer is there for the next Play.
+        QVERIFY(e->framesBufferedAhead() > 0);
+        QVERIFY(e->readAheadFrames() >= full);
     }
 
     // Regression: a seek back into frames still cached while the decoders
@@ -291,6 +325,7 @@ private slots:
         QVERIFY(!e->diskCacheDirectory().isEmpty());
         const QString dir = e->diskCacheDirectory();
         e->setDecodeThreads(3);
+        e->setBufferSeconds(2); // a working set well below the 200 frames played
         e->setInput(m_source, m_spec);
         e->seek(0);
         QVERIFY(e->waitForFrame(30000));

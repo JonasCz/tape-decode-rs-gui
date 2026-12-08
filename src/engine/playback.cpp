@@ -42,6 +42,13 @@ int PlaybackController::preRollFrames(double seconds, double R, double r)
     return std::max(minimum, int(std::ceil(seconds * R * frac)) + 2);
 }
 
+void PlaybackController::setBufferSeconds(double seconds)
+{
+    m_bufferSeconds = std::max(0.0, seconds);
+    // The same buffer is decoded ahead while paused: Play reuses it.
+    m_engine->setBufferSeconds(m_bufferSeconds);
+}
+
 void PlaybackController::setState(State s)
 {
     if (m_state == s)
@@ -72,28 +79,20 @@ int PlaybackController::neededFrames(double *targetSeconds) const
     // buffers less than N·R frames (preRollFrames), never more. The rate is
     // that of ready (decoded and rendered) frames: rendering may be the
     // slower stage.
-    return std::min(preRollFrames(secs, R, m_engine->readyFramesPerSecond()), std::max(1, int(std::ceil(secs * R))));
+    // The engine decodes at least this many ahead, paused or not (it works
+    // the frame count out the same way: PreviewEngine::setBufferSeconds()),
+    // so a buffer filled while paused lets Play start at once.
+    return PreviewEngine::bufferFrames(secs, R, m_engine->readyFramesPerSecond());
 }
 
 void PlaybackController::play()
 {
     if (m_state != State::Stopped || !m_engine->currentFrame())
         return;
-    m_savedReadAhead = m_engine->readAheadFrames(); // stop() restores it
     m_rebuffering = false;
     m_wrapping = false;
     m_timer.start();
     enterBuffering();
-}
-
-void PlaybackController::holdFrames(int needed)
-{
-    // Read ahead far enough to hold the frames the buffer needs (and keep
-    // them while playing). Not the full N·R: a decoded frame takes several MB,
-    // and what decoding adds while playing need not be held.
-    const int want = std::max(m_savedReadAhead, needed + 10);
-    if (want != m_engine->readAheadFrames())
-        m_engine->setReadAheadFrames(want);
 }
 
 void PlaybackController::resetStallWatch()
@@ -117,7 +116,6 @@ void PlaybackController::enterBuffering()
     resetStallWatch();
     double target = 0;
     const int needed = neededFrames(&target);
-    holdFrames(needed);
     if (needed <= 0 && !m_engine->seekPending()) {
         startPlaying(); // no buffer: start at once
         return;
@@ -135,9 +133,7 @@ void PlaybackController::stop()
         m_audio->setMuted(false);
     }
     m_audioOn = false;
-    if (m_savedReadAhead > 0)
-        m_engine->setReadAheadFrames(m_savedReadAhead);
-    m_savedReadAhead = 0;
+    // The frames decoded ahead stay: they are the buffer for the next Play.
     setState(State::Stopped);
 }
 
@@ -182,7 +178,6 @@ void PlaybackController::tickBuffering()
     const int ahead = m_engine->framesBufferedAhead();
     double target = 0;
     const int needed = neededFrames(&target);
-    holdFrames(needed); // follows the decode-speed estimate
     const double secured = needed > 0 ? std::min(target, target * ahead / needed) : target;
     emit bufferingProgress(secured, target, ahead, needed);
     if (ahead >= needed) {

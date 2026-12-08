@@ -55,6 +55,7 @@
 #include <QInputDialog>
 #include <QDialogButtonBox>
 #include <QTextBrowser>
+#include <cmath>
 #include <functional>
 #include "app/profiles.h"
 #include "settings/preferencesdialog.h"
@@ -166,8 +167,21 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     QJsonObject machine = QJsonDocument::fromJson(s.value(QStringLiteral("preferences/machine")).toByteArray()).object();
     if (!s.contains(QStringLiteral("preferences/machine")))
         for (auto it = last.begin(); it != last.end(); ++it)
-            if (m_settings->isMachine(it.key()))
+            if (m_settings->isMachine(it.key()) || it.key() == QLatin1String("preview_cache_frames"))
                 machine.insert(it.key(), it.value());
+    // "Frames decoded ahead" (preview_cache_frames) is now the same buffer as
+    // "Buffer before playing" (playback_buffer_seconds): a raised frame count
+    // becomes seconds (at 25 frames/s) where the buffer was left at its
+    // default, never lowering it below that default.
+    if (machine.contains(QStringLiteral("preview_cache_frames"))) {
+        const QString bufferKey = QStringLiteral("playback_buffer_seconds");
+        if (!machine.contains(bufferKey)) {
+            const int seconds = int(std::ceil(machine.value(QStringLiteral("preview_cache_frames")).toDouble() / 25.0));
+            if (seconds > m_settings->value(bufferKey).toInt())
+                machine.insert(bufferKey, seconds);
+        }
+        machine.remove(QStringLiteral("preview_cache_frames"));
+    }
     for (auto it = machine.begin(); it != machine.end(); ++it)
         if (m_settings->isMachine(it.key()))
             m_settings->setValue(it.key(), it.value());
@@ -2077,8 +2091,6 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
     else if (consumer == QLatin1String("chroma") || consumer == QLatin1String("dropout")
              || key == QLatin1String("preview_luma_only") || key == QLatin1String("preview_chroma_2d"))
         updateRenderer(); // only the chroma stage re-runs on cached fields
-    else if (key == QLatin1String("preview_cache_frames"))
-        m_engine->setReadAheadFrames(m_settings->value(key).toInt());
     else if (key == QLatin1String("playback_buffer_seconds"))
         m_playback->setBufferSeconds(m_settings->value(key).toDouble());
     else if (key == QLatin1String("preview_threads"))

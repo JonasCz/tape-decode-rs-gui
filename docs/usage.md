@@ -198,7 +198,7 @@ Some settings disable or hide others, with the reason shown in the help box:
 |---|---|
 | RF & Demodulation, Sync & Time Base, Chroma Demodulation, Dropout Detection, Decode Output (decoder options) | The decoder is rebuilt in the background (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the transport bar names what was applied (*Applied: Sharpness = 10, Chroma AFC = Off*; the tooltip has the options JSON); an invalid combination is reported there and the old decoder stays. |
 | Colour Decoding, Framing & Cropping, Dropout Correction, Preview | Only the chroma stage re-runs on the cached fields: near-instant. |
-| Preferences: frames decoded ahead, preview threads | Applied immediately to the read-ahead and worker count. |
+| Preferences: buffer before playing, preview threads | Applied immediately to the frames decoded ahead and the worker count. |
 | Preferences: decoded frame cache | Applied immediately (see [Decoded frame cache](#decoded-frame-cache)). |
 | Export Video and Export Audio | Used when the export is started. |
 
@@ -222,9 +222,10 @@ audio tracks or the Preferences.
 ### Preferences
 
 *Preferences…* (*Edit ▸ Preferences…*, `Ctrl+,`; on macOS in the application menu) holds the settings of this computer rather than of
-a capture: preview decode threads, frames decoded ahead, the buffer before playing, seek refinement, the ffmpeg
-executable, the export decode / chroma / ffmpeg threads, the decode worker spacing and the free space below
-which an export pauses. They apply at once, are remembered separately and are not part of presets; *Reset All*
+a capture, on tabs: *Preview & Playback* (preview decode threads, the buffer before playing, seek refinement),
+*Frame Cache* (the decoded frame cache), *Project* (autosave) and *Export* (the ffmpeg executable, the export
+decode / chroma / ffmpeg threads, the decode worker spacing and the free space below which an export pauses).
+The help text under the tabs describes the setting under the mouse or with the focus. They apply at once, are remembered separately and are not part of presets; *Reset All*
 leaves them alone (*Restore Defaults* in the dialog resets them). Projects still record them, so queued export
 jobs use them, but opening a project does not change them. `--set` sets them too.
 
@@ -358,15 +359,17 @@ is the bPSNR of the decoded fields (switch it off in *View*).
 ## Seeking, stepping and the read-ahead
 
 A seek starts a decoder a few fields (3) before the target so it can lock on, discards earlier fields and
-shows the first frame at or after the target. Further frames are decoded ahead (default 50, *Frames decoded
-ahead*), by the main decoder first and then by helper sessions on staggered segments ahead of the position
-(*Preview threads*). Stepping forward uses the cache; stepping back uses cached frames, or seeks one field
+shows the first frame at or after the target. Further frames are decoded ahead in the background, paused or
+playing, by the main decoder first and then by helper sessions on staggered segments ahead of the position
+(*Preview threads*). How many is set by *Buffer before playing* (below): the frames Play needs to play that
+many seconds without running dry, at least 2 s of frames (when the buffer is that long) plus a few more, so
+these frames are both the stepping cache and the playback buffer. Stepping forward uses the cache; stepping back uses cached frames, or seeks one field
 before.
 
 ### Decoded frame cache
 
-Decoded frames are kept so that going back to them does not decode them again (Preferences ▸ *Decoded Frame
-Cache*). The working set (the shown frame, the frames decoded ahead / the playback buffer, the helpers' segments
+Decoded frames are kept so that going back to them does not decode them again (Preferences ▸ *Frame
+Cache*). The working set (the shown frame, the frames decoded ahead as the buffer before playing, the helpers' segments
 and a little history) is always in memory and is never dropped for the limits below; the cache is what is kept
 beyond it:
 
@@ -393,16 +396,20 @@ quits; folders left behind by a crash are deleted the next time a disk cache sta
 
 Decoding may be slower than real time (roughly 0.4x for PAL VHS on four cores, faster on a desktop). The
 **Buffer before playing** setting (Preferences, default 15 s, 0 to 120) says how many seconds of video
-must be available before playing:
+must be available before playing. It is one buffer for paused and playing alike: while paused, the preview
+decodes it ahead of the shown frame in the background, and Play uses those frames as they are (nothing is
+decoded again or dropped), so once it is full Play starts at once. Stopping keeps them for the next Play.
+(It replaces the former *Frames decoded ahead* setting; a raised value of that is taken over as seconds.)
 
-1. **Buffering.** Play decodes ahead until the buffer can play without running dry. With decode speed *r*
+1. **Buffering.** Play decodes ahead (if the frames decoded while paused are not enough yet) until the
+   buffer can play without running dry. With decode speed *r*
    (frames/s, measured, with a 20 % margin) and frame rate *R*, that takes `N x R x (1 - r/R)` frames (plus 2,
    at least 3), never more than the full `N x R`: what decoding adds while playing counts, so a fast machine
    starts sooner and one that decodes in real time starts at once. The play state shows
    *buffering 3.2/15 s* (seconds secured so far; the tooltip has the frame counts). With a loop shorter than
-   the buffer, the loop's length is buffered. While playing, the read-ahead (*Frames decoded ahead*) is raised
-   to hold those frames plus a margin and restored on stop. A decoded frame takes several MB (about 6 MB for
-   PAL), so a long buffer on a slow machine takes a lot of memory.
+   the buffer, the loop's length is buffered. Paused or playing, the decoders keep those frames plus a
+   margin decoded ahead (at least 2 s of frames for stepping). A decoded frame takes several MB (about 6 MB
+   for PAL), so a long buffer on a slow machine takes a lot of memory.
 2. **Real time.** Video plays at the frame rate with audio (*playing · 25.0 fps*). On a machine that keeps up
    it goes on in real time indefinitely.
 3. **Slow motion.** If the buffer runs dry, playback goes on in slow motion instead of dropping frames or

@@ -18,19 +18,6 @@
   "help": "Use the 2D variant of the selected chroma decoder in the preview: faster than the 3D decoders. Never applied to the export."
  },
  {
-  "key": "preview_cache_frames",
-  "label": "Frames decoded ahead",
-  "group": "preview",
-  "type": "int",
-  "default": 50,
-  "min": 4,
-  "max": 500,
-  "consumer": "preview",
-  "help": "How many frames the preview decodes and keeps ahead of the shown frame while paused or stepping: a cache for stepping and scrubbing. Playback uses Buffer before playing instead.",
-  "scope": "machine",
-  "unit": "frames"
- },
- {
   "key": "preview_threads",
   "label": "Preview decode threads",
   "group": "preview",
@@ -52,7 +39,7 @@
   "max": 120,
   "unit": "s",
   "consumer": "preview",
-  "help": "Ensure this many seconds of video are available for playback. Play first decodes ahead until this many seconds can play without running dry (fewer frames when decoding is nearly fast enough: it keeps decoding while playing; a fraction of a second when it is faster than real time), then plays in real time with audio. If the buffer runs dry after all, playback buffers again and resumes by itself. 0 = start at once. The frames held take memory (several MB each), more the slower decoding is.",
+  "help": "Seconds of video kept decoded ahead of the shown frame, paused or playing: the preview decodes them in the background while paused (also a cache for stepping and scrubbing), and Play uses them as its buffer, so it starts at once when they are ready. Otherwise Play first decodes ahead until this many seconds can play without running dry, then plays in real time with audio. Fewer frames are held when decoding is nearly fast enough (it keeps decoding while playing; about 2 s when it is faster than real time). If the buffer runs dry after all, playback buffers again and resumes by itself. 0 = start at once (a few frames are still decoded ahead). The frames held take memory (several MB each), more the slower decoding is. Applies immediately.",
   "scope": "machine"
  },
  {
@@ -75,7 +62,7 @@
   "type": "enum",
   "default": "ram",
   "consumer": "preview",
-  "help": "Where the preview keeps decoded frames beyond what it needs right now (the shown frame, the frames decoded ahead and the playback buffer, which are always in memory), so that going back to them does not decode them again. RAM: more frames in memory, up to the RAM cache limit. Disk: frames leaving memory are written to the disk cache folder, up to the disk cache limit, and read back when needed (decoded fields only; they are rendered again). Applies immediately; switching drops what the disk cache held. The cache is emptied when the capture is closed or the decoder settings change, and deleted when the application quits.",
+  "help": "Where the preview keeps decoded frames beyond what it needs right now (the shown frame and the frames decoded ahead as the buffer before playing, which are always in memory), so that going back to them does not decode them again. RAM: more frames in memory, up to the RAM cache limit. Disk: frames leaving memory are written to the disk cache folder, up to the disk cache limit, and read back when needed (decoded fields only; they are rendered again). Applies immediately; switching drops what the disk cache held. The cache is emptied when the capture is closed or the decoder settings change, and deleted when the application quits.",
   "choices": [
    "ram",
    "disk"
@@ -97,7 +84,7 @@
   "step": 256,
   "unit": "MB",
   "consumer": "preview",
-  "help": "Memory for decoded frames kept beyond the working set (RAM cache mode): a frame takes about 6-9 MB (PAL, decoded fields plus the rendered picture), so 2048 MB keeps roughly 10 s more. Least recently shown and farthest from the playhead go first. The shown frame, the frames decoded ahead and the playback buffer are never dropped for it and come on top. Applies immediately.",
+  "help": "Memory for decoded frames kept beyond the working set (RAM cache mode): a frame takes about 6-9 MB (PAL, decoded fields plus the rendered picture), so 2048 MB keeps roughly 10 s more. Least recently shown and farthest from the playhead go first. The shown frame and the frames decoded ahead (Buffer before playing) are never dropped for it and come on top. Applies immediately.",
   "scope": "machine"
  },
  {

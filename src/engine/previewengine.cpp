@@ -1,6 +1,7 @@
 #include "engine/previewengine.h"
 
 #include "engine/framestore.h"
+#include "engine/playback.h"
 
 #include <QElapsedTimer>
 #include <QJsonDocument>
@@ -28,6 +29,11 @@ constexpr double kNoSignalFields = 8.0;
 // and the length of one helper segment.
 constexpr double kMainFields = 12.0;
 constexpr double kSegmentFields = 40.0;
+// The read-ahead (the buffer) is at least this long, when the buffer is, so
+// stepping and scrubbing find frames decoded on a machine fast enough to need
+// only a short buffer for playback; and frames on top of what playback needs.
+constexpr double kSteppingSeconds = 2.0;
+constexpr int kReadAheadSlack = 10;
 } // namespace
 
 PreviewEngine::PreviewEngine(QObject *parent) : QObject(parent)
@@ -35,6 +41,8 @@ PreviewEngine::PreviewEngine(QObject *parent) : QObject(parent)
     m_renderer = std::make_shared<RawRenderer>();
     m_settings.liveVersion = m_liveVersion;
     qRegisterMetaType<FramePtr>("FramePtr");
+    std::lock_guard<std::mutex> lock(m_mutex);
+    updateReadAheadLocked(true);
 }
 
 PreviewEngine::~PreviewEngine()
@@ -191,6 +199,7 @@ void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
         m_wantExact = false;
         m_wantSerial = m_deliveredSerial = 0;
         m_atEnd = false;
+        updateReadAheadLocked(true); // the frame rate of this capture
     }
     const VideoParams p = videoParams();
     m_index.clear(m_source ? m_source->lengthSamples() : 0, p.rfSamplesPerField);
@@ -215,6 +224,7 @@ void PreviewEngine::setSpec(td::SpecPtr spec)
         std::lock_guard<std::mutex> lock(m_mutex);
         m_spec = std::move(spec);
         m_lumaDecode = m_spec && m_spec->videoParams().hasChroma && m_renderer && !m_renderer->needsChroma(m_settings);
+        updateReadAheadLocked(true);
         restartDecodeLocked();
     }
     // Field positions may differ with the new settings.
@@ -367,23 +377,69 @@ void PreviewEngine::setPaused(bool paused)
     m_cv.notify_all();
 }
 
-void PreviewEngine::setReadAheadFrames(int frames)
+int PreviewEngine::bufferFrames(double seconds, double R, double r)
+{
+    if (seconds <= 0 || R <= 0)
+        return 0;
+    return std::min(PlaybackController::preRollFrames(seconds, R, r), std::max(1, int(std::ceil(seconds * R))));
+}
+
+void PreviewEngine::setBufferSeconds(double seconds)
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_readAhead = std::max(2, frames);
-        updateMaxCacheLocked();
+        m_bufferSeconds = std::max(0.0, seconds);
+        updateReadAheadLocked(true);
         evictLocked();
     }
     m_cv.notify_all();
 }
 
+double PreviewEngine::bufferSeconds() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_bufferSeconds;
+}
+
+int PreviewEngine::readAheadFrames() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_readAhead;
+}
+
+double PreviewEngine::readyFpsNow() const
+{
+    const double decode = m_fps.load(), render = m_renderFps.load();
+    if (decode <= 0)
+        return 0; // unknown
+    return render > 0 ? std::min(decode, render) : decode;
+}
+
+void PreviewEngine::updateReadAheadLocked(bool exact)
+{
+    const double fieldRate = videoParams().fieldRate;
+    const double R = fieldRate > 0 ? fieldRate / 2 : 25;
+    // What Play needs to start at once (PlaybackController::neededFrames()
+    // without a loop, at the same measured speed), at least kSteppingSeconds
+    // for stepping and scrubbing, and some slack: playback keeps the decoders
+    // going while it plays (they top the buffer up to this).
+    const int needed = bufferFrames(m_bufferSeconds, R, readyFpsNow());
+    const int stepping = int(std::ceil(std::min(m_bufferSeconds, kSteppingSeconds) * R));
+    const int want = std::max(needed, stepping) + kReadAheadSlack;
+    // Raised at once; lowered only by a margin (the speed estimate jitters,
+    // and a lower read-ahead may trim the buffer: evictLocked() step 4).
+    const bool change = exact ? want != m_readAhead : (want > m_readAhead || want < m_readAhead - std::max(5, m_readAhead / 5));
+    if (!change)
+        return;
+    m_readAhead = want;
+    updateMaxCacheLocked();
+}
+
 void PreviewEngine::updateMaxCacheLocked()
 {
-    // Follows the read-ahead down again (the playback buffer raises it while
-    // playing): the read-ahead, what the segment helpers may decode past it
-    // (a segment each), at most 100 frames of history (a frame takes several
-    // MB) and some slack.
+    // Follows the read-ahead (the buffer): the read-ahead, what the segment
+    // helpers may decode past it (a segment each), at most 100 frames of
+    // history (a frame takes several MB) and some slack.
     const int helpersAhead = std::max(0, m_threads - 1) * int(kSegmentFields / 2);
     m_maxCache = std::max(160, m_readAhead + helpersAhead + std::min(m_readAhead, 100) + 20);
 }
@@ -559,10 +615,7 @@ bool PreviewEngine::seekPending() const
 
 double PreviewEngine::readyFramesPerSecond() const
 {
-    const double decode = m_fps.load(), render = m_renderFps.load();
-    if (decode <= 0)
-        return 0; // unknown
-    return render > 0 ? std::min(decode, render) : decode;
+    return readyFpsNow();
 }
 
 bool PreviewEngine::decodeFinished() const
@@ -813,6 +866,7 @@ void PreviewEngine::insertFrameLocked(const FramePtr &frame, bool countRate)
     if (countRate) {
         m_decodeMeter.add(m_clock.elapsed());
         m_fps = m_decodeMeter.rate;
+        updateReadAheadLocked(false); // the buffer follows the speed
     }
     Entry &e = m_cache[frame->begin];
     const bool samePictures = e.frame && e.frame->first == frame->first && e.frame->second == frame->second;
@@ -907,8 +961,9 @@ void PreviewEngine::evictLocked()
         // 3. The rest of the history.
         while (over() && m_cache.begin()->first < cur)
             evict(m_cache.begin());
-        // 4. The stretch past the read-ahead (it was lowered, e.g. playback
-        //    stopped): trim it, and decode on from its new end.
+        // 4. The stretch past the read-ahead (it was lowered: a shorter
+        //    buffer, or decoding got faster): trim it, and decode on from
+        //    its new end.
         const size_t keep = size_t(m_readAhead) + size_t(std::max(0, m_threads - 1)) * size_t(kSegmentFields / 2) + 1;
         if (over() && stretch.size() > keep) {
             while (over() && stretch.size() > keep) {
@@ -1014,6 +1069,7 @@ QImage PreviewEngine::runRenderLocked(std::unique_lock<std::mutex> &lock, const 
                     m_clock.start();
                 m_renderMeter.add(m_clock.elapsed());
                 m_renderFps = m_renderMeter.rate;
+                updateReadAheadLocked(false);
             }
         }
         if (job.token != 0 && it->second.renderToken == job.token) {

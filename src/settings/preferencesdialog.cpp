@@ -9,7 +9,6 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -17,6 +16,7 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -56,27 +56,38 @@ PreferencesDialog::PreferencesDialog(SettingsModel *model, QWidget *parent) : QD
 {
     setWindowTitle(tr("Preferences"));
     auto *outer = new QVBoxLayout(this);
+    // One tab per section; the help text and the buttons below are shared.
+    auto *tabs = new QTabWidget;
+    tabs->setObjectName(QStringLiteral("preferencesTabs"));
+    outer->addWidget(tabs, 1);
+    auto addPage = [tabs](const QString &name, const QString &title) {
+        auto *page = new QWidget;
+        page->setObjectName(QStringLiteral("preferencesPage_") + name);
+        auto *form = new QFormLayout(page);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setRowWrapPolicy(QFormLayout::DontWrapRows);
+        tabs->addTab(page, title);
+        return form;
+    };
     const struct
     {
+        QString name;
         QString title;
         QStringList keys;
     } sections[] = {
-        {tr("Preview and Playback"),
-         {QStringLiteral("preview_threads"), QStringLiteral("preview_cache_frames"), QStringLiteral("playback_buffer_seconds"),
-          QStringLiteral("preview_converge_fields")}},
-        {tr("Decoded Frame Cache"),
+        {QStringLiteral("preview"), tr("Preview && Playback"),
+         {QStringLiteral("preview_threads"), QStringLiteral("playback_buffer_seconds"), QStringLiteral("preview_converge_fields")}},
+        {QStringLiteral("cache"), tr("Frame Cache"),
          {QStringLiteral("frame_cache_mode"), QStringLiteral("frame_cache_ram_mb"), QStringLiteral("frame_cache_disk_mb"),
           QStringLiteral("frame_cache_dir")}},
-        {tr("Project"), {QStringLiteral("autosave_project")}},
-        {tr("Export"),
+        {QStringLiteral("project"), tr("Project"), {QStringLiteral("autosave_project")}},
+        {QStringLiteral("export"), tr("Export"),
          {QStringLiteral("export_ffmpeg_path"), QStringLiteral("export_decode_threads"), QStringLiteral("export_mt_distance"),
           QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"), QStringLiteral("export_min_free_gb")}},
     };
     QStringList shown;
     for (const auto &sec : sections) {
-        auto *box = new QGroupBox(sec.title);
-        auto *form = new QFormLayout(box);
-        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        QFormLayout *form = addPage(sec.name, sec.title);
         for (const QString &key : sec.keys) {
             const SettingDef *d = m_model->def(key);
             if (!d || !d->machine)
@@ -95,29 +106,25 @@ PreferencesDialog::PreferencesDialog(SettingsModel *model, QWidget *parent) : QD
             form->addRow(label, editor);
             shown << key;
         }
-        outer->addWidget(box);
     }
     // Machine-level settings the sections above do not name (new schema entries).
-    QGroupBox *other = nullptr;
+    QFormLayout *other = nullptr;
     for (const SettingDef &d : m_model->defs()) {
         if (!d.machine || shown.contains(d.key))
             continue;
-        if (!other) {
-            other = new QGroupBox(tr("Other"));
-            new QFormLayout(other);
-            outer->addWidget(other);
-        }
+        if (!other)
+            other = addPage(QStringLiteral("other"), tr("Other"));
         QWidget *editor = makeEditor(d.key);
         editor->setProperty("tdgui_key", d.key);
         editor->installEventFilter(this);
-        static_cast<QFormLayout *>(other->layout())->addRow(d.label, editor);
+        other->addRow(d.label, editor);
     }
 
     m_help = new QLabel;
     m_help->setWordWrap(true);
     m_help->setTextFormat(Qt::RichText);
     m_help->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    m_help->setMinimumHeight(m_help->fontMetrics().lineSpacing() * 7 + 12);
+    m_help->setMinimumHeight(m_help->fontMetrics().lineSpacing() * 10 + 12); // the longest help texts
     m_help->setFrameShape(QFrame::StyledPanel);
     m_help->setMargin(6);
     outer->addWidget(m_help);
@@ -135,7 +142,10 @@ PreferencesDialog::PreferencesDialog(SettingsModel *model, QWidget *parent) : QD
     });
     for (auto it = m_editors.begin(); it != m_editors.end(); ++it)
         refresh(it.key());
-    setMinimumWidth(460);
+    // Wide enough for the labels, the editors and a readable help text; as
+    // tall as the longest tab needs (plus the help and the buttons).
+    setMinimumWidth(520);
+    resize(std::max(sizeHint().width(), 600), sizeHint().height());
 }
 
 QWidget *PreferencesDialog::makeEditor(const QString &key)

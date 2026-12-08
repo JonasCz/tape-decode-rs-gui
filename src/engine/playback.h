@@ -1,5 +1,7 @@
 // Transport / playback clock (plan §4.2 "Playback", R9). Play first buffers
-// until playback can run without running dry (see neededFrames()), then plays
+// until playback can run without running dry (see neededFrames(); the engine
+// decodes that buffer ahead while paused too, so it is often full already and
+// Play starts at once), then plays
 // at the format's frame rate with audio, never faster than real time. When
 // the buffer runs dry it buffers again and resumes by itself; a seek while
 // playing (or a settings change that re-renders) buffers from the new frame.
@@ -31,8 +33,11 @@ public:
     void setFrameRate(double fps) { m_fps = fps > 0 ? fps : 25; }
     double frameRate() const;
     // Seconds of video that must be able to play without running dry before
-    // Play starts (0 = start at once). Applies from the next (re)buffering.
-    void setBufferSeconds(double seconds) { m_bufferSeconds = std::max(0.0, seconds); }
+    // Play starts (0 = start at once). Also sets the engine's buffer
+    // (PreviewEngine::setBufferSeconds()): the same frames are decoded ahead
+    // while paused and reused when Play starts. Applies from the next
+    // (re)buffering.
+    void setBufferSeconds(double seconds);
     double bufferSeconds() const { return m_bufferSeconds; }
 
     void play();
@@ -67,7 +72,6 @@ private:
     void tickBuffering();
     // (Re)buffer before playing; starts at once when no buffer is needed.
     void enterBuffering();
-    void holdFrames(int needed);
     void startPlaying();
     void stopAudio();
     void setState(State s);
@@ -87,7 +91,6 @@ private:
     double m_bufferSeconds = 15;
     bool m_rebuffering = false; // buffering after an underrun (not the initial Play)
     bool m_audioOn = false;
-    int m_savedReadAhead = 0;
     bool m_loop = false;
     quint64 m_loopBegin = 0, m_loopEnd = 0;
     bool m_wrapping = false;
