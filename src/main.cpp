@@ -7,6 +7,40 @@
 #include "app/script.h"
 #include "jobs/jobrunner.h"
 
+#include <QElapsedTimer>
+#include <cstdio>
+
+namespace {
+// TDGUI_DEBUG_UI_STALL=<ms> (default 40): report each event the UI thread
+// takes longer than that to handle (event type, receiver), innermost first.
+class App : public QApplication
+{
+public:
+    using QApplication::QApplication;
+    bool notify(QObject *receiver, QEvent *event) override
+    {
+        if (m_stallMs < 0)
+            return QApplication::notify(receiver, event);
+        QElapsedTimer t;
+        t.start();
+        const int type = int(event->type());
+        const QByteArray cls = receiver->metaObject()->className();
+        ++m_depth;
+        const bool ok = QApplication::notify(receiver, event);
+        --m_depth;
+        if (t.elapsed() >= m_stallMs)
+            fprintf(stderr, "ui stall: %lld ms in event %d to %s (nesting %d)\n", t.elapsed(), type, cls.constData(), m_depth);
+        return ok;
+    }
+
+private:
+    const int m_stallMs = qEnvironmentVariableIsSet("TDGUI_DEBUG_UI_STALL")
+        ? (qEnvironmentVariableIntValue("TDGUI_DEBUG_UI_STALL") > 0 ? qEnvironmentVariableIntValue("TDGUI_DEBUG_UI_STALL") : 40)
+        : -1;
+    int m_depth = 0;
+};
+} // namespace
+
 int main(int argc, char *argv[])
 {
     // --help / --version must work without a display: answer them before
@@ -47,7 +81,7 @@ int main(int argc, char *argv[])
             return 0;
         }
     }
-    QApplication app(argc, argv);
+    App app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
     // Short name for window titles and the macOS application menu (QSettings

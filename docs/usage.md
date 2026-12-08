@@ -335,7 +335,10 @@ fields* (Preferences ▸ *Seek refinement*, default 4) plus 8 fields earlier: it
 where its output differs, and leaves a few decoded frames before the seek point so stepping back is instant.
 A newer seek cancels both. tape-decode keeps very little state between fields: on the sample capture the fast
 pass was already bit-identical to a long-running decode, so a replacement is rare (`TDGUI_DEBUG_ENGINE=1`
-logs it).
+logs it). With an audio track, a seek reads the audio around the new position (sidecar file or HiFi RF) first
+and starts reading the RF capture after it (waiting at most 1.5 s), so a spinning disk holding both is not
+sent back and forth between them. Audio is always read in the background: the waveform and playback never wait
+for the disk (`TDGUI_DEBUG_UI_STALL=<ms>` reports any event the UI thread takes longer than that to handle).
 
 **Markers** (`M`) are drawn on the timeline and become chapters in the export (when *Write timeline markers as
 chapters* is on). `Shift+M` removes the marker nearest to the playhead, and a right-click on the timeline

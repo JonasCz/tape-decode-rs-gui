@@ -11,6 +11,7 @@
 
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -56,7 +57,11 @@ public:
     VideoParams videoParams() const;
 
     // Show the frame containing RF sample `sample` (or the first one after it).
-    void seek(quint64 sample);
+    // readFirst (optional, thread-safe): a decode job this seek starts reads
+    // the capture only once it returns true (at most kReadFirstWaitMs): the
+    // audio around the position is read first, so a disk the capture shares
+    // with it does not seek back and forth between the two.
+    void seek(quint64 sample, std::function<bool()> readFirst = {});
     void stepForward();
     void stepBack();
     // Move to the next frame if it is ready now (playback). Returns false if
@@ -316,6 +321,7 @@ private:
     quint64 m_jobGen = 0;        // bumped per new decode run request
     quint64 m_jobTarget = 0;
     int m_jobExtraFields = 0;    // see runDecode()
+    std::function<bool()> m_jobReadFirst; // see seek()
     bool m_jobPending = false;
     td::CancelPtr m_cancel;       // cancels the running session
     quint64 m_runId = 0;         // id of the running/last run

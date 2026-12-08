@@ -94,8 +94,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     connect(&m_seekTimer, &QTimer::timeout, this, [this] {
         if (m_seekPending) {
             m_seekPending = false;
-            m_engine->seek(m_pendingSeek);
-            m_audio->prefetch(m_pendingSeek);
+            m_engine->seek(m_pendingSeek, m_audio->prefetch(m_pendingSeek));
         }
     });
 
@@ -1987,8 +1986,9 @@ bool MainWindow::addHiFiTrack(const QString &path, const HiFiParams &params, QSt
 void MainWindow::seekTo(quint64 sample)
 {
     m_timeline->setPlayhead(sample);
-    m_engine->seek(sample);
-    m_audio->prefetch(sample);
+    // The audio around the position is read before the RF (one reader at a
+    // time on a disk they share).
+    m_engine->seek(sample, m_audio->prefetch(sample));
 }
 
 void MainWindow::requestSeek(quint64 sample)
@@ -1998,8 +1998,7 @@ void MainWindow::requestSeek(quint64 sample)
     m_seekPending = true;
     if (!m_seekTimer.isActive()) {
         m_seekPending = false;
-        m_engine->seek(sample);
-        m_audio->prefetch(sample);
+        m_engine->seek(sample, m_audio->prefetch(sample));
         m_seekTimer.start();
     }
 }

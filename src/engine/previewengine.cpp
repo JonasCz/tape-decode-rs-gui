@@ -41,6 +41,8 @@ constexpr int kReadAheadSlack = 10;
 // still reuse it (reading through is cheaper than a seek).
 constexpr quint64 kTapBudgetBytes = quint64(1) << 30;
 constexpr double kTapContiguousFields = 4.0;
+// A seek's decode waits at most this long for the audio it reads first (seek()).
+constexpr qint64 kReadFirstWaitMs = 1500;
 bool debugEngine()
 {
     static const bool debug = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
@@ -1231,6 +1233,7 @@ void PreviewEngine::startJobLocked(quint64 target)
     ++m_jobGen;
     m_jobTarget = target;
     m_jobExtraFields = 0;
+    m_jobReadFirst = {};
     m_jobPending = true;
     // Set again when this job's decoders reach the end of the capture (an
     // older job's end must not end playback while this one decodes on).
@@ -1272,7 +1275,7 @@ void PreviewEngine::startJobLocked(quint64 target)
 
 // --- UI-thread API ---------------------------------------------------------
 
-void PreviewEngine::seek(quint64 sample)
+void PreviewEngine::seek(quint64 sample, std::function<bool()> readFirst)
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -1299,8 +1302,10 @@ void PreviewEngine::seek(quint64 sample)
         } else {
             const bool runWillReach = m_runActive && m_runFrom <= sample
                 && sample <= m_runPos + quint64(4 * videoParams().rfSamplesPerField);
-            if (!runWillReach)
+            if (!runWillReach) {
                 startJobLocked(sample);
+                m_jobReadFirst = std::move(readFirst);
+            }
         }
         updateTapHorizonLocked();
     }
@@ -1408,7 +1413,23 @@ void PreviewEngine::workerLoop()
             quint64 target = m_jobTarget;
             const quint64 gen = m_jobGen;
             const int extraFields = m_jobExtraFields;
+            const std::function<bool()> readFirst = std::exchange(m_jobReadFirst, {});
             lock.unlock();
+            if (readFirst) {
+                // The audio first (see seek()), unless the user moves on.
+                QElapsedTimer waited;
+                waited.start();
+                while (waited.elapsed() < kReadFirstWaitMs && !readFirst()) {
+                    {
+                        std::lock_guard<std::mutex> l(m_mutex);
+                        if (m_stop || gen != m_jobGen)
+                            break;
+                    }
+                    QThread::msleep(5);
+                }
+                if (debugEngine())
+                    qDebug("job at %llu: waited %lld ms for the audio to be read first", target, waited.elapsed());
+            }
             target = restoreFromDisk(target, gen);
             runDecode(target, gen, extraFields);
             lock.lock();

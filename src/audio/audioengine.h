@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 
 #include "audio/alignmap.h"
@@ -47,8 +48,12 @@ public:
     bool addTrack(AudioTrack track, QString *error);
     // Reopens a track's source, e.g. after its HiFi parameters changed.
     bool reopenTrack(int index, QString *error);
-    // Warm on-demand sources (HiFi) of the monitored track around an RF sample.
-    void prefetch(quint64 rfSample);
+    // Have the monitored track's audio around an RF sample loaded in the
+    // background (what the waveform shows and playback starts with). Returns
+    // a thread-safe check whether it is loaded (null without a track): a seek
+    // lets the preview read the RF capture only after it, so a disk shared
+    // with the capture serves one reader at a time (PreviewEngine::seek()).
+    std::function<bool()> prefetch(quint64 rfSample);
     void removeTrack(int index);
     void clearTracks();
     QVector<AudioTrack> &tracks() { return m_tracks; }

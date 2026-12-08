@@ -275,16 +275,21 @@ int run(MainWindow *w, const QCommandLineParser &p)
     }
     if (doSeek) {
         timer.restart();
+        StallMeter stalls;
         w->seekTo(target);
         if (!waitUntil([&] { return e->waitForFrame(0); }, 60000))
             return fail(QStringLiteral("seek to %1 timed out").arg(target));
         FramePtr f = e->currentFrame();
-        out << "seek " << target << ": frame [" << f->begin << ", " << f->end << ") after " << timer.elapsed() << " ms\n" << Qt::flush;
+        out << "seek " << target << ": frame [" << f->begin << ", " << f->end << ") after " << timer.elapsed()
+            << " ms, event loop max stall " << stalls.maxGap << " ms\n" << Qt::flush;
         if (p.isSet("selftest") && !(f->begin <= target + quint64(2 * e->videoParams().rfSamplesPerField) && f->end > target - std::min<quint64>(target, 1)))
             return fail(QStringLiteral("seek landed on the wrong frame"));
     }
-    if (p.isSet("settle"))
+    if (p.isSet("settle")) {
+        StallMeter stalls;
         waitUntil([] { return false; }, p.value("settle").toInt());
+        out << "settle: event loop max stall " << stalls.maxGap << " ms\n" << Qt::flush;
+    }
     const int steps = p.isSet("step") ? p.value("step").toInt() : (p.isSet("selftest") ? 3 : 0);
     for (int i = 0; i < std::abs(steps); ++i) {
         const quint64 before = e->currentFrame()->begin;

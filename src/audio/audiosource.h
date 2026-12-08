@@ -7,8 +7,13 @@
 #include <QString>
 #include <QVector>
 
+#include <condition_variable>
+#include <deque>
 #include <list>
 #include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 class AudioSource
 {
@@ -58,6 +63,12 @@ public:
 };
 using AudioSourcePtr = std::shared_ptr<AudioSource>;
 
+// A sidecar audio file, read in blocks through an LRU block cache. read()
+// blocks for the file (export, other worker threads); the non-blocking calls
+// (the waveform and playback on the UI thread) only copy cached blocks and
+// have the missing ones loaded by a background thread: the file is often on
+// the same (spinning) disk as the RF capture the preview is reading, where a
+// read can wait for seconds.
 class SidecarFileSource : public AudioSource
 {
 public:
@@ -68,24 +79,44 @@ public:
     int channels() const override { return m_channels; }
     qint64 frames() const override { return m_frames; }
     void read(qint64 frame, int count, float *out) override;
+    bool tryRead(qint64 frame, int count, float *out) override;
+    bool isReady(qint64 frame, qint64 count) const override;
+    void prefetch(qint64 frame, qint64 count) override;
 
 private:
     SidecarFileSource() = default;
+    using BlockData = std::shared_ptr<const QVector<float>>;
     struct Block
     {
         qint64 index;
-        QVector<float> data;
+        BlockData data;
     };
-    const Block &block(qint64 index); // m_mutex held
+    // Copy [frame, frame + count) from cached blocks (silence outside the
+    // file); missing blocks are loaded (blocking) or, when !load, left silent
+    // and listed in `missing`. Returns true when nothing was missing.
+    bool copy(qint64 frame, int count, float *out, bool load, std::vector<qint64> *missing);
+    BlockData cachedLocked(qint64 index); // m_mutex held; null if not cached
+    void insertLocked(qint64 index, const BlockData &data);
+    BlockData loadBlock(qint64 index); // reads the file (m_fileMutex), not under m_mutex
+    // Queue blocks for the loader, ahead of earlier requests.
+    void request(const std::vector<qint64> &indexes);
+    void loaderLoop();
     QString m_path;
     void *m_file = nullptr; // SNDFILE*
     double m_rate = 0;
     int m_channels = 0;
     qint64 m_frames = 0;
-    QMutex m_mutex;
+    std::mutex m_fileMutex; // the SNDFILE
+    mutable std::mutex m_mutex; // the cache and the request queue
+    std::condition_variable m_cv;
     std::list<Block> m_blocks; // LRU, front = most recent
+    std::deque<qint64> m_queue; // blocks to load, front first
+    bool m_stop = false;
+    std::thread m_loader;
     static constexpr int kBlockFrames = 1 << 16;
     static constexpr int kMaxBlocks = 96;
+    // Requests kept at most (older ones are dropped: the position moved on).
+    static constexpr int kMaxQueue = 16;
 };
 
 // Synthetic source for tests: a sine per channel.

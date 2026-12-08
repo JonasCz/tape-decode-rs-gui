@@ -55,16 +55,23 @@ bool AudioEngine::reopenTrack(int index, QString *error)
     return true;
 }
 
-void AudioEngine::prefetch(quint64 rfSample)
+std::function<bool()> AudioEngine::prefetch(quint64 rfSample)
 {
     const int track = monitorTrack();
     if (track < 0)
-        return;
-    const AudioSourcePtr &src = m_tracks[track].source;
+        return {};
+    const AudioSourcePtr src = m_tracks[track].source;
     AlignMap map(alignParams(track), src->sampleRate());
-    // About 2 s from the position (a little before, for the resampler).
-    const qint64 at = qint64(std::floor(map.rfToSource(double(rfSample)))) - 1024;
-    src->prefetch(std::max<qint64>(0, at), qint64(2.0 * src->sampleRate()));
+    // The waveform's window around the position (4 s by default) and the
+    // first 2 s of playback; the part from the position first.
+    const qint64 at = qint64(std::floor(map.rfToSource(double(rfSample))));
+    const qint64 rate = qint64(src->sampleRate());
+    const qint64 from = std::max<qint64>(0, at - 2 * rate - 1024);
+    const qint64 mid = std::max<qint64>(from, at - 1024);
+    const qint64 to = at + 2 * rate + 1024;
+    src->prefetch(from, mid - from);
+    src->prefetch(mid, to - mid); // requested last: loaded first
+    return [src, from, to] { return src->isReady(from, to - from); };
 }
 
 void AudioEngine::ensureRenderer(int track)
