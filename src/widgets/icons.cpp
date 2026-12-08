@@ -330,6 +330,19 @@ QIcon legend()
     });
 }
 
+QIcon exportOut()
+{
+    // an open-top box with an arrow rising out of it
+    return make([](QPainter &p, const QColor &fg) {
+        p.setPen(QPen(fg, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawPolyline(QPolygonF({QPointF(5, 7), QPointF(2.5, 7), QPointF(2.5, 14), QPointF(13.5, 14), QPointF(13.5, 7),
+                                  QPointF(11, 7)}));
+        p.drawLine(QPointF(8, 10.5), QPointF(8, 2.8));
+        p.drawPolyline(QPolygonF({QPointF(5, 5.6), QPointF(8, 2.6), QPointF(11, 5.6)}));
+    });
+}
+
 // --- Decode Settings dock ---
 
 QIcon revert()

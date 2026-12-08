@@ -20,6 +20,8 @@
 #include "engine/frame.h"
 #include "engine/tdcore.h"
 
+class DiskFrameStore;
+
 class PreviewEngine : public QObject
 {
     Q_OBJECT
@@ -55,8 +57,13 @@ public:
     void seek(quint64 sample);
     void stepForward();
     void stepBack();
-    // Move to the next frame if it is ready now (playback). Returns false if not.
+    // Move to the next frame if it is ready now (playback). Returns false if
+    // not, and while a seek is pending (the shown frame is not the wanted one).
     bool advanceIfReady();
+    // A seek, or a settings change that re-renders the shown frame, has not
+    // been delivered yet: the current frame and what is buffered after it are
+    // not what will be shown next.
+    bool seekPending() const;
     FramePtr currentFrame() const;
     QImage currentImage() const;
     quint64 wantedSample() const;
@@ -80,12 +87,58 @@ public:
     void setReadAheadFrames(int frames);
     // Frames decoded and rendered contiguously after the current one.
     int framesBufferedAhead() const;
-    // Exponential moving average of decode throughput (frames/s), 0 if unknown.
+    // Decode throughput (frames/s over the last few seconds of work, all
+    // decoders together; idle time waiting on the read-ahead does not count),
+    // 0 if unknown.
     double framesPerSecond() const { return m_fps.load(); }
+    // Frames/s that become ready to show (decoded and rendered): the lower of
+    // the decode and render throughput, 0 if unknown. What playback can sustain.
+    double readyFramesPerSecond() const;
+    // Decoding reached the end of the capture and nothing decodes any more.
+    bool decodeFinished() const;
+    // The current frame is the last one: decoding finished and no frame after
+    // it is or will be decoded.
+    bool atLastFrame() const;
+    // Stall recovery for playback. Restart decoding right after the frames
+    // decoded contiguously after the current one (a gap left by a failed or
+    // evicted segment is decoded again).
+    void restartDecodeAhead();
+    // At a gap that decoding does not fill (no signal): go to the next decoded
+    // frame after the current one. Returns false if there is none.
+    bool skipGap();
     bool isBusy() const { return m_busy.load(); }
     bool atEnd() const { return m_atEnd.load(); }
     // Pause background decoding (e.g. while exporting). Seeks still work.
     void setPaused(bool paused);
+
+    // The decoded-frame cache (Preferences ▸ Decoded frame cache). The
+    // working set (the shown frame, the frames decoded contiguously after it
+    // up to the read-ahead / playback buffer, segments the helpers decode
+    // ahead, a little history) is always in memory and never limited. Beyond
+    // it:
+    //  - RAM: more decoded frames are kept in memory up to ramLimitBytes
+    //    (decoded fields + rendered image), least recently used / farthest
+    //    from the playhead evicted first;
+    //  - Disk: frames evicted from the working set are written to a session
+    //    directory under diskDir (empty = the system temp directory), up to
+    //    diskLimitBytes, least recently used deleted first, and read back
+    //    instead of decoded again when the playhead returns.
+    // Applies immediately; switching the mode or directory drops what the
+    // old disk store held (its session directory is deleted).
+    struct CacheConfig
+    {
+        bool disk = false;
+        QString diskDir;
+        qint64 ramLimitBytes = qint64(2048) << 20;
+        qint64 diskLimitBytes = qint64(8192) << 20;
+    };
+    void setCacheConfig(const CacheConfig &config);
+    CacheConfig cacheConfig() const;
+    // Bytes of decoded frames held in memory, and on disk (0 in RAM mode).
+    qint64 memoryCacheBytes() const;
+    qint64 diskCacheBytes() const;
+    // The disk store's session directory (empty in RAM mode).
+    QString diskCacheDirectory() const;
 
     // Synchronously wait (pumping nothing) until the wanted frame is shown or
     // timeoutMs passes. For scripted/self-test mode only.
@@ -113,6 +166,7 @@ private:
         // version it renders with: other threads skip or wait for it.
         quint64 renderToken = 0;
         int renderingVersion = -1;
+        quint64 lastUse = 0; // m_useTick when inserted or last shown (LRU)
     };
     // A render prepared under m_mutex and run without it.
     struct RenderJob
@@ -143,6 +197,12 @@ private:
     // Settings version bump (lock held): cancels renders in flight and
     // re-delivers the current frame.
     void bumpVersionLocked();
+    // Re-deliver the shown frame (lock held): unless a seek is pending, the
+    // want becomes that frame by identity (m_wantExact), so only it is shown
+    // again, never a neighbour (see wantedFrameLocked()).
+    void rewantCurrentLocked();
+    // The frame to deliver for the want, or null if it is not decoded yet.
+    FramePtr wantedFrameLocked() const;
     // Whether the renderer + settings need the chroma TBC; switches the
     // decode between the full and the skip_chroma spec (lock held).
     void updateDecodeModeLocked();
@@ -151,13 +211,21 @@ private:
     // The spec sessions use: the full one, or its skip_chroma variant.
     td::SpecPtr sessionSpec(const td::SpecPtr &spec, bool lumaOnly);
     bool helperWorkLocked() const;
-    void runDecode(quint64 target, quint64 jobGen);
+    // extraFields: fields decoded before the target in addition to the
+    // fast-seek warm-up (a retry with the other field pairing).
+    void runDecode(quint64 target, quint64 jobGen, int extraFields);
     // Called by the worker (lock held on entry/exit, released while rendering).
     bool serviceWant(std::unique_lock<std::mutex> &lock);
     FramePtr findFrameLocked(quint64 sample, bool allowAfter) const;
     FramePtr nextContiguousLocked(const FramePtr &frame) const;
     FramePtr prevContiguousLocked(const FramePtr &frame) const;
     int aheadLocked() const;          // decoded contiguous frames after current
+    // Last frame decoded contiguously from `frame` (itself if none follows).
+    FramePtr stretchEndLocked(const FramePtr &frame, int *count = nullptr) const;
+    // Whether a decoder (the main run, a pending job or the segment helpers)
+    // will go on decoding right after `last`.
+    bool decodeContinuesLocked(const FramePtr &last) const;
+    void updateMaxCacheLocked();
     int readyAheadLocked() const;     // ... of which rendered with the current settings
     // Render up to maxCount not-yet-rendered frames ahead of the current one
     // (skipping frames another thread is rendering).
@@ -170,8 +238,16 @@ private:
     QImage renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame);
     void prepareRenderLocked(const FramePtr &frame, RenderJob &job);
     QImage runRenderLocked(std::unique_lock<std::mutex> &lock, const RenderJob &job);
-    void insertFrameLocked(const FramePtr &frame);
+    // countRate: counts towards the decode throughput (not for re-inserts of
+    // the same frame and converge-pass frames).
+    void insertFrameLocked(const FramePtr &frame, bool countRate = true);
     void evictLocked();
+    static qint64 entryBytes(const Entry &e);
+    // Disk cache: insert the frames stored contiguously from `target` (up to
+    // the read-ahead) before decoding; returns where decoding goes on.
+    quint64 restoreFromDisk(quint64 target, quint64 jobGen);
+    // A new decode generation (lock held): what the disk store holds is stale.
+    void decodeGenChangedLocked();
     void startJobLocked(quint64 target);
     void deliverLocked(const FramePtr &frame, const QImage &image);
     void stopWorker();
@@ -190,6 +266,7 @@ private:
     // Job control
     quint64 m_jobGen = 0;        // bumped per new decode run request
     quint64 m_jobTarget = 0;
+    int m_jobExtraFields = 0;    // see runDecode()
     bool m_jobPending = false;
     td::CancelPtr m_cancel;       // cancels the running session
     quint64 m_runId = 0;         // id of the running/last run
@@ -199,6 +276,14 @@ private:
 
     // Want/delivery
     quint64 m_want = 0;
+    // m_want is the begin of the frame shown when a settings change (or the
+    // converge pass) asked for it again, not a sample to show the frame of:
+    // only that frame is delivered (not the frame "containing" m_want, which
+    // after a re-decode may be the previous one: a frame inserted early has
+    // an estimated end, and a fresh decoder may pair the fields the other
+    // way). Kept over several re-deliveries in a row (the position does not
+    // creep); cleared by a seek or advancing.
+    bool m_wantExact = false;
     quint64 m_wantSerial = 0;
     quint64 m_deliveredSerial = 0;
     FramePtr m_current;
@@ -240,13 +325,27 @@ private:
     bool m_convStop = false;
 
     std::map<quint64, Entry> m_cache;
-    std::deque<qint64> m_insertTimes; // ms timestamps of recent frame insertions (throughput)
+    // Throughput over the last 3 s of work: a gap longer than kIdleMs (a
+    // decoder waiting on the read-ahead) starts a new window, so idle time
+    // does not drag the estimate down.
+    struct RateMeter
+    {
+        static constexpr qint64 kIdleMs = 1000;
+        std::deque<qint64> times; // ms timestamps
+        double rate = 0;          // last estimate (kept across idle gaps)
+        void add(qint64 now);
+    };
+    RateMeter m_decodeMeter, m_renderMeter;
     QElapsedTimer m_clock;
     RenderSettings m_settings;
     int m_readAhead = 50;
-    int m_maxCache = 160;
+    int m_maxCache = 160;   // working-set frames (never evicted for the limits below)
+    CacheConfig m_cacheConfig;
+    std::shared_ptr<DiskFrameStore> m_diskStore; // Disk mode only
+    quint64 m_useTick = 0;
 
     std::atomic<double> m_fps{0};
+    std::atomic<double> m_renderFps{0};
     std::atomic<bool> m_busy{false};
     std::atomic<bool> m_atEnd{false};
     bool m_paused = false;

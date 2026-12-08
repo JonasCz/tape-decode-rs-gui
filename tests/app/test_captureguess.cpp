@@ -93,8 +93,8 @@ private slots:
         QVERIFY(half > 125 && half < 250);
         // Not decoding at all (unknown speed): the whole buffer.
         QCOMPARE(PlaybackController::preRollFrames(10, 25, 0), 252);
-        // Faster than real time: a few frames.
-        QCOMPARE(PlaybackController::preRollFrames(10, 25, 100), 3);
+        // Faster than real time: a few frames (0.2 s).
+        QCOMPARE(PlaybackController::preRollFrames(10, 25, 100), 5);
     }
 };
 

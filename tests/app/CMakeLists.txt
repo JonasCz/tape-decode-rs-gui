@@ -16,6 +16,7 @@ tdgui_add_test(test_captureguess)
 tdgui_add_test(test_hifi)
 tdgui_add_test(test_uiperf)
 tdgui_add_test(test_previewengine)
+tdgui_add_test(test_framestore)
 set_tests_properties(test_previewengine PROPERTIES TIMEOUT 300)
 set_tests_properties(test_hifi PROPERTIES TIMEOUT 300)
 

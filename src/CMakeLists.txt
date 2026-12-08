@@ -19,6 +19,7 @@ qt_add_library(tdgui-app STATIC
     engine/fielddata.h
     engine/fieldindex.cpp engine/fieldindex.h
     engine/frame.cpp engine/frame.h
+    engine/framestore.cpp engine/framestore.h
     export/exportdialog.cpp export/exportdialog.h
     export/exportjob.cpp export/exportjob.h
     export/exportreport.cpp export/exportreport.h
@@ -41,6 +42,7 @@ qt_add_library(tdgui-app STATIC
     settings/rowlayout.cpp settings/rowlayout.h
     settings/spinboxes.h
     widgets/audiowaveform.cpp widgets/audiowaveform.h
+    widgets/busyspinner.h
     widgets/elidedlabel.h
     widgets/icons.cpp widgets/icons.h
     widgets/scopes.cpp widgets/scopes.h

@@ -20,6 +20,7 @@ class ExportDialog;
 class JobsWindow;
 class SettingsPanel;
 class SourcePanel;
+class BusySpinner;
 class ElidedLabel;
 class QDoubleSpinBox;
 class VideoView;
@@ -129,7 +130,10 @@ private:
     void updateRenderer();
     void updateSourceModes(const VideoParams &p);
     void applyPreviewThreads();
+    // Preferences ▸ Decoded Frame Cache -> the preview engine (applies at once).
+    void applyFrameCache();
     void scheduleAutoSave();
+    bool autoSaveEnabled() const; // the "autosave_project" preference (off by default)
     void applyProjectState(const Project &p);
     void onSettingChanged(const QString &key, const QString &consumer);
     // The tape profile (built-in name or profile file) from the Source panel or a preset.
@@ -139,6 +143,9 @@ private:
     void addAudioTrackDialog();
     void addHiFiTrackDialog();
     void updatePlayRate();
+    // After a change that re-renders the shown frame without a decode (no
+    // busyChanged): show "Decoding…" if it takes a moment.
+    void watchPendingFrame();
     void rememberSettings();
     void fillRecentMenu();
     void addRecent(const QString &path);
@@ -182,7 +189,8 @@ private:
     QAction *m_muteAction = nullptr;
     QMenu *m_editMenu = nullptr;         // Edit; Preferences… goes at its bottom on Linux/Windows
     QDoubleSpinBox *m_offsetMs = nullptr; // in the Source panel's Audio section
-    QLabel *m_playState = nullptr;
+    ElidedLabel *m_playState = nullptr; // the single status text (frame info / playing / buffering)
+    BusySpinner *m_spinner = nullptr;   // next to it while buffering
     SourcePanel *m_sourcePanel = nullptr;
     ElidedLabel *m_messageLabel = nullptr; // transient messages (showStatus)
     QTimer m_messageTimer;
@@ -233,9 +241,9 @@ private:
     QByteArray m_preFullScreenState;
     QRect m_preFullScreenRect;
     bool m_preFullScreenMaximized = false;
-    QLabel *m_frameLabel = nullptr;     // frame number, sync, bPSNR: the line under the picture
-    QWidget *m_pictureInfo = nullptr;   // that line's strip
-    QLabel *m_bufferLabel = nullptr;
+    QString m_frameText;     // frame number, sync, bPSNR of the shown frame
+    QString m_bufferText;    // "Buffer N frames · decoding X fps"
+    QString m_bufferingText; // "Buffering …"
     QTimer m_seekTimer;
     quint64 m_pendingSeek = 0;
     bool m_seekPending = false;

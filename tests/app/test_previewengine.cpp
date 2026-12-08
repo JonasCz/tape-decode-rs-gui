@@ -5,7 +5,9 @@
 // (u8, 20 MHz, profile PAL_VHS; see the samples' generator). Skipped without.
 #include <QTest>
 
+#include <QDir>
 #include <QElapsedTimer>
+#include <QTemporaryDir>
 #include <QFileInfo>
 #include <QThread>
 
@@ -108,6 +110,39 @@ private slots:
         QCOMPARE(advanced, 40);
     }
 
+    // Regression: a seek back into frames still cached while the decoders
+    // worked elsewhere restarted nothing (it checked the frames buffered after
+    // the old position, not after the seek target): playing from there ran
+    // dry at the end of the cached stretch and stalled for good. Also: a seek
+    // pending blocks advancing (advancing from the old frame overrode it).
+    void seekBackIntoCacheKeepsDecoding()
+    {
+        for (int threads : {1, 3}) {
+            auto e = openEngine(threads);
+            QVERIFY(e->waitForFrame(30000));
+            const quint64 a = e->currentFrame()->begin;
+            QThread::msleep(1500); // read-ahead after `a` fills
+            const double spf = m_spec->videoParams().rfSamplesPerField;
+            e->seek(a + quint64(150 * spf)); // 3 s on: decoding moves there
+            QVERIFY(!e->advanceIfReady());   // the seek is not shown yet: no advancing
+            QVERIFY(e->waitForFrame(30000));
+            QThread::msleep(300);
+            e->seek(a); // cached
+            QVERIFY(e->waitForFrame(30000));
+            QCOMPARE(e->currentFrame()->begin, a);
+            int advanced = 0;
+            QElapsedTimer t;
+            t.start();
+            while (advanced < 65 && t.elapsed() < 60000) { // past the cached stretch
+                if (e->advanceIfReady())
+                    ++advanced;
+                else
+                    QThread::msleep(5);
+            }
+            QCOMPARE(advanced, 65);
+        }
+    }
+
     // Rapid settings changes: renders of outdated versions are abandoned and
     // the newest version's frame is shown about one render after the last change.
     void latestSettingsWin()
@@ -160,6 +195,65 @@ private slots:
         QVERIFY(e->currentFrame()->begin + quint64(4 * m_spec->videoParams().rfSamplesPerField) >= m_mid);
     }
 
+    // Regression: paused, a decoder setting change (re-decode from a decoder
+    // started a little before the shown frame) showed the previous frame
+    // (its estimated end reached past the shown frame's start) until a
+    // later re-delivery showed the right one again. Every frame shown while
+    // re-decoding, also over several changes in a row, must be the same
+    // frame; the pending one keeps showing the old picture of it.
+    void decoderChangeKeepsFrame()
+    {
+        QString err;
+        td::SpecPtr spec2 = td::Spec::create(m_source, QStringLiteral("PAL_VHS"), R"({"sharpness":30})", &err);
+        QVERIFY2(spec2, qPrintable(err));
+        const double spf = m_spec->videoParams().rfSamplesPerField;
+        const quint64 tol = quint64(spf / 4);
+        auto near = [tol](quint64 a, quint64 b) { return (a > b ? a - b : b - a) <= tol; };
+        for (int threads : {1, 3}) {
+            for (int round = 0; round < 6; ++round) {
+                // Different positions: where the fast pass's decoder locks on varies.
+                auto e = std::make_unique<PreviewEngine>();
+                e->setDecodeThreads(threads);
+                e->setInput(m_source, m_spec);
+                e->seek(m_mid + quint64(round * 7.3 * spf));
+                QVERIFY(e->waitForFrame(30000));
+                QThread::msleep(300);
+                QCoreApplication::processEvents();
+                const quint64 shown = e->currentFrame()->begin;
+                std::vector<quint64> delivered;
+                auto conn = connect(e.get(), &PreviewEngine::frameChanged,
+                                    [&delivered](const FramePtr &f, const QImage &) { delivered.push_back(f->begin); });
+                std::vector<quint64> current;
+                const int changes = round % 2 ? 3 : 1; // several restarts in a row
+                for (int i = 0; i < changes; ++i) {
+                    e->setSpec(i % 2 ? m_spec : spec2);
+                    for (int k = 0; k < 4; ++k) {
+                        current.push_back(e->currentFrame()->begin);
+                        QThread::msleep(10);
+                    }
+                }
+                QElapsedTimer t;
+                t.start();
+                while (t.elapsed() < 3000) { // through the converge pass
+                    QCoreApplication::processEvents();
+                    if (FramePtr f = e->currentFrame())
+                        current.push_back(f->begin);
+                    QThread::msleep(5);
+                }
+                QVERIFY(e->waitForFrame(30000));
+                QCoreApplication::processEvents();
+                disconnect(conn);
+                QVERIFY(!delivered.empty());
+                for (quint64 b : delivered)
+                    QVERIFY2(near(b, shown), qPrintable(QStringLiteral("threads %1 round %2: delivered %3, shown before %4")
+                                                            .arg(threads).arg(round).arg(b).arg(shown)));
+                for (quint64 b : current)
+                    QVERIFY2(near(b, shown), qPrintable(QStringLiteral("threads %1 round %2: current %3, shown before %4")
+                                                            .arg(threads).arg(round).arg(b).arg(shown)));
+            }
+        }
+    }
+
     // Luma-only view: decoded without chroma; back to colour: frames with chroma again.
     void lumaOnlyDecode()
     {
@@ -182,6 +276,61 @@ private slots:
         bw.blackAndWhite = true;
         e->setRenderer(std::make_shared<ChromaRenderer>(bw, QStringLiteral("none"), DropoutCorrectorOptions{}));
         QVERIFY(e->decodingLumaOnly());
+    }
+
+    // Disk frame cache: frames played past leave memory for the disk store and
+    // are read back (same decode run, not decoded again) when seeking back.
+    void diskCacheRestoresFrames()
+    {
+        QTemporaryDir base;
+        auto e = std::make_unique<PreviewEngine>();
+        PreviewEngine::CacheConfig c;
+        c.disk = true;
+        c.diskDir = base.path();
+        e->setCacheConfig(c);
+        QVERIFY(!e->diskCacheDirectory().isEmpty());
+        const QString dir = e->diskCacheDirectory();
+        e->setDecodeThreads(3);
+        e->setInput(m_source, m_spec);
+        e->seek(0);
+        QVERIFY(e->waitForFrame(30000));
+        const FramePtr a = e->currentFrame();
+        // Play past the in-memory working set (at least 160 frames).
+        int advanced = 0;
+        QElapsedTimer t;
+        t.start();
+        while (advanced < 200 && t.elapsed() < 120000) {
+            if (e->advanceIfReady())
+                ++advanced;
+            else
+                QThread::msleep(2);
+        }
+        QCOMPARE(advanced, 200);
+        QTRY_VERIFY_WITH_TIMEOUT(e->diskCacheBytes() > 0, 10000);
+        t.restart();
+        e->seek(a->begin);
+        QVERIFY(e->waitForFrame(30000));
+        qInfo("seek back to a disk-cached frame: %lld ms, disk cache %lld MB", t.elapsed(), e->diskCacheBytes() >> 20);
+        QCOMPARE(e->currentFrame()->begin, a->begin);
+        QCOMPARE(e->currentFrame()->runId, a->runId); // read back, not decoded again
+        QCOMPARE(e->currentFrame()->first->luma, a->first->luma);
+        advanced = 0;
+        t.restart();
+        while (advanced < 40 && t.elapsed() < 60000) {
+            if (e->advanceIfReady())
+                ++advanced;
+            else
+                QThread::msleep(2);
+        }
+        QCOMPARE(advanced, 40);
+        // Another decoder spec: the stored frames are dropped.
+        e->setSpec(m_spec);
+        QTRY_COMPARE_WITH_TIMEOUT(e->diskCacheBytes(), qint64(0), 5000);
+        // Back to RAM: the session directory is deleted.
+        c.disk = false;
+        e->setCacheConfig(c);
+        QVERIFY(e->diskCacheDirectory().isEmpty());
+        QVERIFY(!QDir(dir).exists());
     }
 };
 

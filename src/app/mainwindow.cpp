@@ -46,6 +46,7 @@
 #include "widgets/scopes.h"
 #include "widgets/timeline.h"
 #include "widgets/videoview.h"
+#include "widgets/busyspinner.h"
 #include "widgets/elidedlabel.h"
 #include "widgets/icons.h"
 #include "export/ffmpegargs.h"
@@ -98,22 +99,23 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     });
 
     connect(m_engine, &PreviewEngine::frameChanged, this, &MainWindow::onFrame);
+    // A seek or a settings change decoding while paused: "Decoding…" in the status.
+    connect(m_engine, &PreviewEngine::busyChanged, this, [this] { updatePlayRate(); });
     connect(m_engine, &PreviewEngine::noSignal, this, &MainWindow::onNoSignal);
-    connect(m_engine, &PreviewEngine::busyChanged, m_view, &VideoView::setBusy);
     connect(m_engine, &PreviewEngine::errorOccurred, this,
             [this](const QString &msg) { reportError(tr("Decode error: %1").arg(msg)); });
     connect(m_engine, &PreviewEngine::bufferChanged, this, [this](int ahead) {
-        m_bufferLabel->setText((ahead == 1 ? tr("Buffer 1 frame · decoding %2 fps") : tr("Buffer %1 frames · decoding %2 fps").arg(ahead))
-                                   .arg(m_engine->framesPerSecond(), 0, 'f', 1));
-        // Only while playing: when paused, the read-ahead is of no interest.
-        m_bufferLabel->setVisible(m_engine->source() && m_playback->state() != PlaybackController::State::Stopped);
+        m_bufferText = (ahead == 1 ? tr("Buffer 1 frame · decoding %2 fps") : tr("Buffer %1 frames · decoding %2 fps").arg(ahead))
+                           .arg(m_engine->framesPerSecond(), 0, 'f', 1);
+        // Only shown while playing: when paused, the read-ahead is of no interest.
+        updatePlayRate();
     });
     connect(m_timeline, &Timeline::seekRequested, this, &MainWindow::requestSeek);
 
     m_autoSaveTimer.setSingleShot(true);
     m_autoSaveTimer.setInterval(2000);
     connect(&m_autoSaveTimer, &QTimer::timeout, this, [this] {
-        if (m_projectPath.isEmpty() || !m_engine->source())
+        if (!autoSaveEnabled() || m_projectPath.isEmpty() || !m_engine->source())
             return;
         if (m_autoSaveWatcher.isRunning()) {
             m_autoSaveTimer.start(); // try again after the save in progress
@@ -172,6 +174,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_settings->setValues(last);
     m_restoring = false;
     m_playback->setBufferSeconds(m_settings->value(QStringLiteral("playback_buffer_seconds")).toDouble());
+    applyFrameCache();
     // The tape profile ("profile/tape"; formerly "profile/last", which could
     // name a user profile, now a preset) and the preset.
     const QString legacyProfile = s.value(QStringLiteral("profile/last")).toString();
@@ -228,7 +231,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         rememberSettings();
     }
     m_autoSaveWatcher.waitForFinished();
-    if (!m_projectPath.isEmpty() && m_engine->source())
+    if (autoSaveEnabled() && !m_projectPath.isEmpty() && m_engine->source())
         saveProject(m_projectPath);
     m_playback->stop();
     QMainWindow::closeEvent(event);
@@ -237,29 +240,11 @@ void MainWindow::closeEvent(QCloseEvent *event)
 void MainWindow::buildUi()
 {
     m_view = new VideoView;
-    // Under the picture: frame number, sync confidence and bPSNR of the shown
-    // frame, on the picture's dark background.
-    m_frameLabel = new QLabel;
-    QFont infoFont = m_frameLabel->font();
-    infoFont.setPointSizeF(infoFont.pointSizeF() * 0.92);
-    m_frameLabel->setFont(infoFont);
-    m_frameLabel->setStyleSheet(QStringLiteral("color: #b4b4b4;"));
-    m_frameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_pictureInfo = new QWidget;
-    m_pictureInfo->setAutoFillBackground(true);
-    QPalette infoPal = m_pictureInfo->palette();
-    infoPal.setColor(QPalette::Window, QColor(24, 24, 24)); // VideoView's background
-    m_pictureInfo->setPalette(infoPal);
-    auto *infoLayout = new QHBoxLayout(m_pictureInfo);
-    infoLayout->setContentsMargins(8, 1, 8, 3);
-    infoLayout->addWidget(m_frameLabel, 1, Qt::AlignCenter);
-    m_pictureInfo->hide();
     auto *central = new QWidget;
     auto *centralLayout = new QVBoxLayout(central);
     centralLayout->setContentsMargins(0, 0, 0, 0);
     centralLayout->setSpacing(0);
     centralLayout->addWidget(m_view, 1);
-    centralLayout->addWidget(m_pictureInfo);
     setCentralWidget(central);
 
     m_settingsDock = new QDockWidget(tr("Decode Settings"), this);
@@ -418,10 +403,23 @@ void MainWindow::buildUi()
         m_messageLabel->setText(QString());
         m_messageLabel->setToolTip(QString());
     });
-    m_playState = new QLabel;
-    m_playState->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_playState->setFixedWidth(m_playState->fontMetrics().horizontalAdvance(tr("Slow motion · 29.9 of 29.97 fps")) + 12);
-    m_playState->hide();
+    // One place for the playback/frame state: the frame's number, sync
+    // confidence and bPSNR when paused; the play rate and read-ahead while
+    // playing; "Buffering" with a spinner while filling the buffer. A fixed
+    // width (the longest text) so the toolbar does not jump; elided if short.
+    m_playState = new ElidedLabel;
+    m_playState->setAlignment(Qt::AlignRight);
+    m_playState->setMinimumTextWidth(0);
+    {
+        const QFontMetrics fm(m_playState->font());
+        const int w = std::max({fm.horizontalAdvance(tr("Playing · 99.9 fps · Buffer 999 frames · decoding 999.9 fps")),
+                                fm.horizontalAdvance(tr("Frame ≈9999999  ·  Sync confidence 100  ·  bPSNR 99.9 dB")),
+                                fm.horizontalAdvance(tr("Buffering 99.9 of 120 s"))});
+        m_playState->setFixedWidth(w + 16);
+    }
+    m_playState->setForegroundRole(QPalette::PlaceholderText);
+    m_spinner = new BusySpinner;
+    m_spinner->hide();
     // The last errors stay reachable here after their message is gone.
     m_errorButton = new QToolButton;
     m_errorButton->setIcon(icons::warning());
@@ -429,12 +427,6 @@ void MainWindow::buildUi()
     m_errorButton->setAccessibleName(tr("Recent Errors"));
     m_errorButton->hide();
     connect(m_errorButton, &QToolButton::clicked, this, &MainWindow::showErrors);
-    m_bufferLabel = new QLabel;
-    m_bufferLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_bufferLabel->setFixedWidth(m_bufferLabel->fontMetrics().horizontalAdvance(tr("Buffer 999 frames · decoding 999.9 fps")) + 12);
-    m_bufferLabel->setToolTip(tr("Frames decoded ahead of the shown one · the preview's decode speed"));
-    m_bufferLabel->setForegroundRole(QPalette::PlaceholderText);
-    m_bufferLabel->hide();
 }
 
 void MainWindow::buildMenus()
@@ -472,7 +464,7 @@ void MainWindow::buildMenus()
     m_recentMenu = file->addMenu(tr("Open &Recent"));
     connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentMenu);
     file->addSeparator();
-    file->addAction(act(none, tr("&Save Project"), {QKeySequence::Save}, tr("Save the project (it is also saved automatically)"), true,
+    file->addAction(act(none, tr("&Save Project"), {QKeySequence::Save}, tr("Save the project (next to the capture unless saved under another name; Preferences can save it automatically)"), true,
                         [this] {
                             QString err;
                             if (m_projectPath.isEmpty())
@@ -495,7 +487,7 @@ void MainWindow::buildMenus()
             QMessageBox::critical(this, tr("Save Project As"), err);
         }
     }));
-    file->addAction(act(none, tr("&Close Capture"), {QKeySequence::Close}, tr("Close the RF capture (the project is saved)"), true,
+    file->addAction(act(none, tr("&Close Capture"), {QKeySequence::Close}, tr("Close the RF capture"), true,
                         [this] { closeCapture(); }));
     file->addSeparator();
     QAction *exportAct = act(none, tr("&Quick Export…"), {Qt::CTRL | Qt::Key_E},
@@ -641,9 +633,14 @@ void MainWindow::buildMenus()
     sb->setSpacing(10);
     sb->addWidget(m_messageLabel, 1);
     sb->addWidget(m_errorButton);
+    sb->addWidget(m_spinner);
     sb->addWidget(m_playState);
-    sb->addWidget(m_bufferLabel);
     m_transport->addWidget(statusBox);
+    m_transport->addSeparator();
+    // Quick Export (the same action as File > Quick Export: enabled state, shortcut, tooltip), then the panels.
+    exportAct->setIcon(icons::exportOut());
+    exportAct->setIconVisibleInMenu(false);   // icon in the toolbar only; File menu items have none
+    m_transport->addAction(exportAct);
     m_transport->addSeparator();
     m_transport->addActions({showSettings, showTimeline, showScopes});
     for (QAction *a : m_transport->actions())
@@ -720,30 +717,21 @@ void MainWindow::buildMenus()
         updatePlayAction();
         m_playFrameTimes.clear();
         m_playClock.restart();
-        m_playState->setVisible(st != PlaybackController::State::Stopped);
-        if (st == PlaybackController::State::Stopped) {
-            m_playText.clear();
-            m_playState->clear();
-            m_playState->setToolTip(QString());
-            m_bufferLabel->hide();
-        } else if (st == PlaybackController::State::Buffering) {
-            m_playState->setText(tr("Buffering"));
-        } else if (st == PlaybackController::State::Playing) {
-            m_playText = tr("Playing");
-            updatePlayRate();
-        }
+        m_playText = st == PlaybackController::State::Playing ? tr("Playing") : QString();
+        m_bufferingText = st == PlaybackController::State::Buffering ? tr("Buffering") : QString();
+        m_playState->setToolTip(QString());
+        updateTimeLabel(); // (refreshes the frame text and the status)
+        updatePlayRate();
     });
     connect(m_playback, &PlaybackController::bufferingProgress, this, [this](double seconds, double target, int buffered, int needed) {
-        m_playState->setText(tr("Buffering %1 of %2 s").arg(seconds, 0, 'f', 1).arg(target, 0, 'f', 0));
+        m_bufferingText = tr("Buffering %1 of %2 s").arg(seconds, 0, 'f', 1).arg(target, 0, 'f', 0);
         m_playState->setToolTip(tr("Decoding ahead before playing: %1 of %2 frames (fewer than the full buffer when decoding is "
                                    "fast enough to fill the rest while playing)").arg(buffered).arg(needed));
-    });
-    connect(m_playback, &PlaybackController::behindChanged, this, [this](bool behind) {
-        m_playText = behind ? tr("Slow motion") : tr("Playing");
-        m_playState->setToolTip(behind ? tr("Decoding is slower than real time: every frame is shown as it arrives, audio is muted "
-                                            "until playback catches up")
-                                       : QString());
         updatePlayRate();
+    });
+    connect(m_playback, &PlaybackController::underrun, this, [this] {
+        showStatus(tr("Decoding fell behind real time: buffering"), 3000,
+                   tr("Playback resumes by itself once enough frames are decoded ahead to play on without running dry"));
     });
     updatePlayAction();
 
@@ -780,6 +768,7 @@ void MainWindow::buildMenus()
         RenderSettings s = m_engine->renderSettings();
         s.source = RenderSettings::Source(i);
         m_engine->setRenderSettings(s);
+        watchPendingFrame();
     });
     m_sourceGroup->actions()[1]->setToolTip(tr("The luma plane only (composite formats: the composite signal)"));
     group(QStringLiteral("range"), tr("&Area"), {tr("Active Picture"), tr("Full Frame with Blanking")}, 0,
@@ -992,7 +981,7 @@ void MainWindow::applySourceInput()
     // (settings, tracks, in/out, markers, playhead) carries over.
     Project p = currentProject();
     const QString projectPath = m_projectPath;
-    if (!projectPath.isEmpty())
+    if (autoSaveEnabled() && !projectPath.isEmpty())
         saveProject(projectPath);
     OpenRequest r = m_open;
     r.format = fmt;
@@ -1009,7 +998,7 @@ void MainWindow::applySourceInput()
     adaptProjectToInput(&p, fmt, hz);
     applyProjectState(p);
     m_projectPath = projectPath;
-    if (!m_projectPath.isEmpty())
+    if (autoSaveEnabled() && !m_projectPath.isEmpty())
         saveProject(m_projectPath);
     updateWindowTitle();
     updateInOut();
@@ -1223,7 +1212,7 @@ void MainWindow::closeCapture()
 {
     if (!m_engine->source())
         return;
-    if (!m_projectPath.isEmpty())
+    if (autoSaveEnabled() && !m_projectPath.isEmpty())
         saveProject(m_projectPath);
     m_playback->stop();
     m_engine->setInput(nullptr, nullptr);
@@ -1238,8 +1227,7 @@ void MainWindow::closeCapture()
     const QString profile = m_open.profile;
     m_open = OpenRequest();
     m_open.profile = profile;
-    m_bufferLabel->clear();
-    m_bufferLabel->hide();
+    m_bufferText.clear();
     m_sourcePanel->setInput(QString(), m_sourcePanel->format(), m_sourcePanel->rfHz());
     m_sourcePanel->setHint(QString());
     updateWindowTitle();
@@ -1261,7 +1249,6 @@ void MainWindow::updateSourceState()
     // picture offers to open one (and the recent files).
     if (m_timeAction)
         m_timeAction->setVisible(open);
-    m_pictureInfo->setVisible(open && !isFullScreen());
     m_view->setEmptyState(!open);
     if (!open)
         m_view->setRecentFiles(recentFiles().mid(0, 8));
@@ -1409,7 +1396,6 @@ void MainWindow::setFullScreenMode(bool on)
         for (QWidget *w : bars)
             w->hide();
         menuBar()->hide();
-        m_pictureInfo->hide();
         showFullScreen();
     } else {
         m_exitFullScreenAction->setEnabled(false); // (changeEvent: this is not a window-manager exit)
@@ -1421,7 +1407,6 @@ void MainWindow::setFullScreenMode(bool on)
             setGeometry(m_preFullScreenRect);
         }
         restoreState(m_preFullScreenState); // docks and toolbars exactly as they were
-        m_pictureInfo->setVisible(m_engine->source() != nullptr);
     }
     QSignalBlocker b(m_fullScreenAction);
     m_fullScreenAction->setChecked(on);
@@ -1437,7 +1422,6 @@ void MainWindow::changeEvent(QEvent *event)
         m_exitFullScreenAction->setEnabled(false);
         menuBar()->show();
         restoreState(m_preFullScreenState);
-        m_pictureInfo->setVisible(m_engine->source() != nullptr);
         QSignalBlocker b(m_fullScreenAction);
         m_fullScreenAction->setChecked(false);
     }
@@ -1663,21 +1647,43 @@ void MainWindow::updatePlayAction()
     m_playAction->setToolTip(playing ? tr("Pause (%1)").arg(key) : tr("Play (%1)").arg(key));
 }
 
+// The one status text (m_playState): buffering, playing or the shown frame.
 void MainWindow::updatePlayRate()
 {
-    if (m_playback->state() == PlaybackController::State::Stopped)
-        return;
-    QString text = m_playText;
-    if (m_playback->state() == PlaybackController::State::Playing && m_playFrameTimes.size() >= 3) {
-        const double secs = (m_playFrameTimes.last() - m_playFrameTimes.first()) / 1000.0;
-        const double fps = secs > 0 ? (m_playFrameTimes.size() - 1) / secs : 0;
-        const double nominal = m_playback->frameRate();
-        if (fps < nominal * 0.95)
-            text = tr("Slow motion · %1 of %2 fps").arg(fps, 0, 'f', 1).arg(nominal, 0, 'g', 4);
-        else
-            text = tr("%1 · %2 fps").arg(m_playText).arg(fps, 0, 'f', 1);
+    QString text;
+    const auto st = m_playback->state();
+    if (st == PlaybackController::State::Buffering) {
+        text = m_bufferingText;
+    } else if (st == PlaybackController::State::Playing) {
+        text = m_playText;
+        if (m_playFrameTimes.size() >= 3) {
+            const double secs = (m_playFrameTimes.last() - m_playFrameTimes.first()) / 1000.0;
+            const double fps = secs > 0 ? (m_playFrameTimes.size() - 1) / secs : 0;
+            // Capped at the format's frame rate (PlaybackController::tick()).
+            text = tr("%1 · %2 fps").arg(m_playText).arg(std::min(fps, m_playback->frameRate()), 0, 'f', 1);
+        }
+        if (!m_bufferText.isEmpty()) {
+            text += QStringLiteral(" · ") + m_bufferText;
+            m_playState->setToolTip(tr("Play rate · frames decoded ahead of the shown one · the preview's decode speed"));
+        }
     }
-    m_playState->setText(text);
+    // Paused: the shown frame's number, sync confidence and bPSNR; while a
+    // seek or the shown frame with new settings is decoded / rendered (the
+    // old picture stays until then), "Decoding…" with the spinner.
+    const bool decoding = st == PlaybackController::State::Stopped && m_engine->seekPending();
+    if (st == PlaybackController::State::Stopped) {
+        text = decoding ? tr("Decoding…") : m_frameText;
+        m_playState->setToolTip(decoding ? tr("Decoding the frame to show; the picture updates when it is ready") : QString());
+    }
+    const bool open = m_engine->source() != nullptr;
+    m_playState->setText(open ? text : QString());
+    m_spinner->setVisible(open && (st == PlaybackController::State::Buffering || decoding));
+}
+
+void MainWindow::watchPendingFrame()
+{
+    // Not at once: most re-renders are done before it would be read.
+    QTimer::singleShot(150, this, [this] { updatePlayRate(); });
 }
 
 namespace {
@@ -1815,10 +1821,10 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
         && QFileInfo(saved.rfPath) == QFileInfo(request.path) && saved.profile == request.profile) {
         adaptProjectToInput(&saved, request.format, request.rfHz); // opened with other options than last time
         applyProjectState(saved);
-        showStatus(tr("Restored the auto-saved project %1").arg(QFileInfo(m_projectPath).fileName()), 8000, m_projectPath);
+        showStatus(tr("Restored the project %1").arg(QFileInfo(m_projectPath).fileName()), 8000, m_projectPath);
     } else {
         if (QFileInfo::exists(m_projectPath) && saved.profile != request.profile)
-            showStatus(tr("Auto-saved project %1 uses profile %2; not restored").arg(QFileInfo(m_projectPath).fileName(), saved.profile),
+            showStatus(tr("Project %1 uses profile %2; not restored").arg(QFileInfo(m_projectPath).fileName(), saved.profile),
                        15000, m_projectPath);
         seekTo(0);
     }
@@ -1830,8 +1836,13 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
 
 void MainWindow::scheduleAutoSave()
 {
-    if (!m_restoring && m_engine->source())
+    if (autoSaveEnabled() && !m_restoring && m_engine->source())
         m_autoSaveTimer.start();
+}
+
+bool MainWindow::autoSaveEnabled() const
+{
+    return m_settings->value(QStringLiteral("autosave_project")).toBool();
 }
 
 Project MainWindow::currentProject(bool withIndex) const
@@ -1994,7 +2005,7 @@ void MainWindow::onFrame(const FramePtr &frame, const QImage &image)
     }
     updateTimeLabel();
     if (frame && m_playback->state() == PlaybackController::State::Playing) {
-        // Shown frame rate while playing (slow motion runs below the nominal rate).
+        // Shown frame rate while playing.
         const qint64 now = m_playClock.isValid() ? m_playClock.elapsed() : 0;
         m_playFrameTimes << now;
         while (m_playFrameTimes.size() > 2 && now - m_playFrameTimes.first() > 2000)
@@ -2025,7 +2036,8 @@ void MainWindow::updateTimeLabel()
     if (!m_frame) {
         m_timeLabel->setText(QStringLiteral("--:--:--.---"));
         m_timeLabel->setToolTip(goTo);
-        m_frameLabel->clear();
+        m_frameText.clear();
+        updatePlayRate();
         return;
     }
     m_timeLabel->setText(Timeline::formatTime(m_frame->begin, m_open.rfHz));
@@ -2042,7 +2054,8 @@ void MainWindow::updateTimeLabel()
         frameText += tr("  ·  Sync confidence %1").arg(m_frame->first->syncConf);
     if (m_frame->first && !std::isnan(m_frame->first->bPsnr))
         frameText += tr("  ·  bPSNR %1 dB").arg(m_frame->first->bPsnr, 0, 'f', 1);
-    m_frameLabel->setText(frameText);
+    m_frameText = frameText;
+    updatePlayRate();
 }
 
 
@@ -2072,6 +2085,18 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         applyPreviewThreads();
     else if (key == QLatin1String("preview_converge_fields"))
         m_engine->setConvergeFields(m_settings->value(key).toInt());
+    else if (key.startsWith(QLatin1String("frame_cache_")) && !m_restoring)
+        applyFrameCache(); // at startup: once, after all are restored
+}
+
+void MainWindow::applyFrameCache()
+{
+    PreviewEngine::CacheConfig c;
+    c.disk = m_settings->value(QStringLiteral("frame_cache_mode")).toString() == QLatin1String("disk");
+    c.diskDir = m_settings->value(QStringLiteral("frame_cache_dir")).toString();
+    c.ramLimitBytes = qint64(m_settings->value(QStringLiteral("frame_cache_ram_mb")).toInt()) << 20;
+    c.diskLimitBytes = qint64(m_settings->value(QStringLiteral("frame_cache_disk_mb")).toInt()) << 20;
+    m_engine->setCacheConfig(c);
 }
 
 void MainWindow::rebuildSpec()
@@ -2136,6 +2161,7 @@ void MainWindow::updateRenderer()
     const QString corrector = m_settings->flag(QStringLiteral("dropout_in_preview")) ? stageoptions::correctorName(*m_settings)
                                                                                      : QStringLiteral("none");
     m_engine->setRenderer(std::make_shared<ChromaRenderer>(chroma, corrector, stageoptions::dropout(*m_settings)));
+    watchPendingFrame();
 }
 
 ExportDialog *MainWindow::exportDialog()

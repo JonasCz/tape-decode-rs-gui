@@ -28,6 +28,7 @@ QIcon sidebarLeft();  // window with a left panel (Decode Settings)
 QIcon sidebarRight(); // window with a right panel (Scopes)
 QIcon panelBottom();  // window with a bottom panel (Timeline)
 QIcon legend();       // circled "i": what the colours mean
+QIcon exportOut();    // an arrow leaving an open box (Quick Export)
 QIcon revert();       // undo arrow: reset a setting to its default
 QIcon copy();         // two sheets: copy to the clipboard
 } // namespace icons

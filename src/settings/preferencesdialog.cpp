@@ -1,6 +1,8 @@
 #include "settings/preferencesdialog.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEvent>
@@ -13,9 +15,12 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <utility>
 
 #include "settings/settingsmodel.h"
 #include "settings/spinboxes.h"
@@ -59,6 +64,10 @@ PreferencesDialog::PreferencesDialog(SettingsModel *model, QWidget *parent) : QD
         {tr("Preview and Playback"),
          {QStringLiteral("preview_threads"), QStringLiteral("preview_cache_frames"), QStringLiteral("playback_buffer_seconds"),
           QStringLiteral("preview_converge_fields")}},
+        {tr("Decoded Frame Cache"),
+         {QStringLiteral("frame_cache_mode"), QStringLiteral("frame_cache_ram_mb"), QStringLiteral("frame_cache_disk_mb"),
+          QStringLiteral("frame_cache_dir")}},
+        {tr("Project"), {QStringLiteral("autosave_project")}},
         {tr("Export"),
          {QStringLiteral("export_ffmpeg_path"), QStringLiteral("export_decode_threads"), QStringLiteral("export_mt_distance"),
           QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"), QStringLiteral("export_min_free_gb")}},
@@ -161,6 +170,16 @@ QWidget *PreferencesDialog::makeEditor(const QString &key)
         s->setKeyboardTracking(false);
         connect(s, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [set](double v) { set(v); });
         editor = s;
+    } else if (d->type == QLatin1String("bool")) {
+        auto *c = new QCheckBox;
+        connect(c, &QCheckBox::toggled, this, [set](bool v) { set(v); });
+        editor = c;
+    } else if (d->type == QLatin1String("enum")) {
+        auto *c = new QComboBox;
+        for (int i = 0; i < d->choices.size(); ++i)
+            c->addItem(d->choiceLabels.value(i, d->choices.at(i)), d->choices.at(i));
+        connect(c, qOverload<int>(&QComboBox::activated), this, [set, c](int i) { set(c->itemData(i).toString()); });
+        editor = c;
     } else {
         // A path (the ffmpeg executable): typed or chosen.
         auto *w = new QWidget;
@@ -169,18 +188,22 @@ QWidget *PreferencesDialog::makeEditor(const QString &key)
         auto *le = new QLineEdit;
         if (key == QLatin1String("export_ffmpeg_path"))
             le->setPlaceholderText(tr("Bundled ffmpeg, else the one on PATH"));
+        else if (key == QLatin1String("frame_cache_dir"))
+            le->setPlaceholderText(QDir::toNativeSeparators(QStandardPaths::writableLocation(QStandardPaths::TempLocation)));
         le->setClearButtonEnabled(true);
         h->addWidget(le, 1);
         connect(le, &QLineEdit::editingFinished, this, [set, le] { set(QDir::fromNativeSeparators(le->text().trimmed())); });
-        if (key.endsWith(QLatin1String("_path"))) {
+        const bool folder = key.endsWith(QLatin1String("_dir"));
+        if (folder || key.endsWith(QLatin1String("_path"))) {
             auto *b = new QToolButton;
             b->setIcon(QApplication::style()->standardIcon(QStyle::SP_DirOpenIcon));
             b->setAutoRaise(true);
-            b->setToolTip(tr("Choose the file"));
+            b->setToolTip(folder ? tr("Choose the folder") : tr("Choose the file"));
             b->setAccessibleName(tr("Choose %1").arg(d->label));
             h->addWidget(b);
-            connect(b, &QToolButton::clicked, this, [this, le, set, d] {
-                const QString f = QFileDialog::getOpenFileName(this, d->label, QFileInfo(le->text()).absolutePath());
+            connect(b, &QToolButton::clicked, this, [this, le, set, d, folder] {
+                const QString f = folder ? QFileDialog::getExistingDirectory(this, d->label, le->text().isEmpty() ? le->placeholderText() : le->text())
+                                         : QFileDialog::getOpenFileName(this, d->label, QFileInfo(le->text()).absolutePath());
                 if (f.isEmpty())
                     return;
                 le->setText(QDir::toNativeSeparators(f));
@@ -203,13 +226,30 @@ void PreferencesDialog::refresh(const QString &key)
         return;
     const QJsonValue v = m_model->value(key);
     m_updating = true;
-    if (auto *s = qobject_cast<QSpinBox *>(e))
+    if (auto *c = qobject_cast<QCheckBox *>(e))
+        c->setChecked(v.toBool());
+    else if (auto *s = qobject_cast<QSpinBox *>(e))
         s->setValue(v.toInt());
     else if (auto *ds = qobject_cast<QDoubleSpinBox *>(e))
         ds->setValue(v.toDouble());
+    else if (auto *cb = qobject_cast<QComboBox *>(e))
+        cb->setCurrentIndex(std::max(0, cb->findData(v.toString())));
     else if (auto *le = qobject_cast<QLineEdit *>(e->property("tdgui_line").value<QObject *>()))
         le->setText(QDir::toNativeSeparators(v.toString()));
     m_updating = false;
+    if (key == QLatin1String("frame_cache_mode")) {
+        // Only the active mode's limit (and folder) apply.
+        const bool disk = v.toString() == QLatin1String("disk");
+        for (const auto &[k, on] : {std::pair{QStringLiteral("frame_cache_ram_mb"), !disk},
+                                    std::pair{QStringLiteral("frame_cache_disk_mb"), disk},
+                                    std::pair{QStringLiteral("frame_cache_dir"), disk}}) {
+            if (QWidget *w = m_editors.value(k))
+                w->setEnabled(on);
+            if (auto *form = qobject_cast<QFormLayout *>(m_editors.value(k) ? m_editors.value(k)->parentWidget()->layout() : nullptr))
+                if (QWidget *label = form->labelForField(m_editors.value(k)))
+                    label->setEnabled(on);
+        }
+    }
 }
 
 void PreferencesDialog::showHelp(const QString &key)

@@ -11,6 +11,7 @@
 
 #include "app/profiles.h"
 #include "engine/tdcore.h"
+#include "settings/preferencesdialog.h"
 #include "settings/settingsmodel.h"
 #include "settings/settingspanel.h"
 #include "settings/spinboxes.h"
@@ -143,7 +144,9 @@ private slots:
         for (const QString &key : {QStringLiteral("export_ffmpeg_path"), QStringLiteral("preview_threads"), QStringLiteral("export_decode_threads"),
                                    QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"),
                                    QStringLiteral("playback_buffer_seconds"), QStringLiteral("preview_cache_frames"),
-                                   QStringLiteral("export_min_free_gb")})
+                                   QStringLiteral("export_min_free_gb"), QStringLiteral("frame_cache_mode"),
+                                   QStringLiteral("frame_cache_ram_mb"), QStringLiteral("frame_cache_disk_mb"),
+                                   QStringLiteral("frame_cache_dir")})
             QVERIFY2(m.isMachine(key), qPrintable(key));
         QVERIFY(!m.isMachine(QStringLiteral("sharpness")));
         for (QWidget *w : p.findChildren<QWidget *>())
@@ -166,6 +169,36 @@ private slots:
         QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 3);
         m.resetMachine();
         QVERIFY(m.isDefault(QStringLiteral("export_decode_threads")));
+    }
+    // Preferences: the frame cache mode is a combo box; only its limit (and
+    // the folder for Disk) are enabled.
+    void preferencesFrameCache()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        PreferencesDialog d(&m);
+        QComboBox *mode = nullptr;
+        QWidget *ram = nullptr, *disk = nullptr, *dir = nullptr;
+        for (QWidget *w : d.findChildren<QWidget *>()) {
+            if (w->accessibleName() == m.def(QStringLiteral("frame_cache_mode"))->label)
+                mode = qobject_cast<QComboBox *>(w);
+            else if (w->accessibleName() == m.def(QStringLiteral("frame_cache_ram_mb"))->label)
+                ram = w;
+            else if (w->accessibleName() == m.def(QStringLiteral("frame_cache_disk_mb"))->label)
+                disk = w;
+            else if (w->accessibleName() == m.def(QStringLiteral("frame_cache_dir"))->label)
+                dir = w;
+        }
+        QVERIFY(mode && ram && disk && dir);
+        QCOMPARE(mode->currentData().toString(), QStringLiteral("ram"));
+        QVERIFY(ram->isEnabled() && !disk->isEnabled() && !dir->isEnabled());
+        m.setValue(QStringLiteral("frame_cache_mode"), QStringLiteral("disk"));
+        QCOMPARE(mode->currentData().toString(), QStringLiteral("disk"));
+        QVERIFY(!ram->isEnabled() && disk->isEnabled() && dir->isEnabled());
+        mode->setCurrentIndex(mode->findData(QStringLiteral("ram")));
+        emit mode->activated(mode->currentIndex());
+        QCOMPARE(m.value(QStringLiteral("frame_cache_mode")).toString(), QStringLiteral("ram"));
+        QCOMPARE(m.value(QStringLiteral("frame_cache_ram_mb")).toInt(), 2048);
     }
     void groupsInPipelineOrder()
     {

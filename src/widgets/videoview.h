@@ -31,7 +31,6 @@ public:
     // Message overlay, e.g. "No valid fields found at …"; `action`: a link
     // under it (messageActionClicked when clicked).
     void setMessage(const QString &message, const QString &action = QString());
-    void setBusy(bool busy);
     // Empty state (no capture open): an "Open RF Capture…" button and the
     // recent files (emptyClicked / recentFileClicked).
     void setEmptyState(bool empty);
@@ -79,7 +78,6 @@ private:
     bool m_aspect = true;
     bool m_dropouts = true;
     bool m_guides = false;
-    bool m_busy = false;
     double m_zoom = 0;
     QString m_message;
     QString m_messageAction;

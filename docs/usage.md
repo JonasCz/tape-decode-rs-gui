@@ -18,7 +18,7 @@ Menus: *File* (open, save, close, *Quick Export…*, *Export…*), *Edit* (*Copy
 panels, full screen), *Window* (*Minimize*, *Zoom*/*Maximize*, *Jobs…*, panels) and *Help*.
 
 With no capture open, the picture shows an **Open RF Capture…** button and the recent files: click one to open
-it (a capture with an auto-saved project reopens as it was).
+it (a capture with a saved project reopens as it was).
 
 ## Opening a capture
 
@@ -120,7 +120,7 @@ HDMI frame, so a missed frame removes both and a sidecar from the same capture s
 drop removes RF or audio alone and shifts the sidecar by the lost amount from that point. The positions of lost
 data are not in the file, so the app cannot restore them.
 
-Opening a capture resets the settings context from the profile, loads the sidecar and, if an auto-saved project
+Opening a capture resets the settings context from the profile, loads the sidecar and, if a saved project
 for this capture exists with the same profile, restores it ([Projects](#projects)).
 
 ## Tape profiles
@@ -199,6 +199,7 @@ Some settings disable or hide others, with the reason shown in the help box:
 | RF & Demodulation, Sync & Time Base, Chroma Demodulation, Dropout Detection, Decode Output (decoder options) | The decoder is rebuilt in the background (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the transport bar names what was applied (*Applied: Sharpness = 10, Chroma AFC = Off*; the tooltip has the options JSON); an invalid combination is reported there and the old decoder stays. |
 | Colour Decoding, Framing & Cropping, Dropout Correction, Preview | Only the chroma stage re-runs on the cached fields: near-instant. |
 | Preferences: frames decoded ahead, preview threads | Applied immediately to the read-ahead and worker count. |
+| Preferences: decoded frame cache | Applied immediately (see [Decoded frame cache](#decoded-frame-cache)). |
 | Export Video and Export Audio | Used when the export is started. |
 
 Settings never block the window: decoders are built and frames rendered on worker threads. When a value
@@ -299,7 +300,7 @@ few seconds and stay behind the warning button: click it for the last error and 
 under *Show Details*; *Clear* removes the button.
 
 The window title is `<project or capture> — <tape profile> — Jonas's Tape-decode GUI` (a project saved under its own
-name shows that name; the auto-saved project shows the capture's file name).
+name shows that name; an unnamed project shows the capture's file name).
 
 ## Timeline
 
@@ -361,6 +362,25 @@ shows the first frame at or after the target. Further frames are decoded ahead (
 ahead*), by the main decoder first and then by helper sessions on staggered segments ahead of the position
 (*Preview threads*). Stepping forward uses the cache; stepping back uses cached frames, or seeks one field
 before.
+
+### Decoded frame cache
+
+Decoded frames are kept so that going back to them does not decode them again (Preferences ▸ *Decoded Frame
+Cache*). The working set (the shown frame, the frames decoded ahead / the playback buffer, the helpers' segments
+and a little history) is always in memory and is never dropped for the limits below; the cache is what is kept
+beyond it:
+
+- **RAM** (default): more frames stay in memory, up to *RAM cache limit* (default 2048 MB, about 6–9 MB per PAL
+  frame including its rendered picture, so roughly 10 s more). The least recently shown frames, farthest from the
+  playhead, go first.
+- **Disk**: frames leaving the working set are written to *Disk cache folder* (empty = the system temp folder;
+  the files go into a `tdgui-frame-cache/session-…` subfolder) up to *Disk cache limit* (default 8192 MB, about
+  3 MB per PAL frame, roughly 2 minutes), least recently used deleted first. Seeking back reads them instead of
+  decoding (only the fields are stored; they are rendered again).
+
+Changes apply immediately; switching the mode or folder starts an empty disk cache. The disk cache is emptied when
+the capture is closed or the decoder settings change, and its session folder is deleted when the application
+quits; folders left behind by a crash are deleted the next time a disk cache starts.
 
 ## Playback
 
@@ -590,14 +610,16 @@ Each entry of `audio_tracks` has `kind` (`sidecar`, the default when missing, or
 `"hifi": {"format": "flac", "rate_hz": 5000000, "options": {...}}` with the options that differ from the
 decoder defaults. Jobs embed the same project JSON.
 
-- The project is **auto-saved** next to the capture as `<capture name>.tdproj` two seconds after a change
-  (settings, in/out, markers, audio tracks), every 15 s for the field index, and on exit. If the capture's
-  folder is not writable it goes to the application data directory under `projects/`.
-- Opening a capture restores its auto-saved project if the profile is the same. Opened with another format or
+- Nothing is saved unless you ask: **Save project** (`Ctrl+S`) writes `<capture name>.tdproj` next to the capture.
+  Turn on *Edit > Preferences > Project > Save the project automatically* (off by default) and it is also
+  saved two seconds after a change (settings, in/out, markers, audio tracks), every 15 s for the field index,
+  when the capture is closed and on exit. If the capture's folder is not writable it goes to the application
+  data directory under `projects/`.
+- Opening a capture restores its project (`<capture name>.tdproj`) if one exists and the profile is the same. Opened with another format or
   rate than the project's, positions are carried over as when reopening from the Source panel
   ([Opening a capture](#opening-a-capture)) and the field index is rebuilt.
 - *File > Open project...* opens any `.tdproj`; *Save project as...* (`Ctrl+Shift+S`) writes one elsewhere and
-  makes it the auto-save target.
+  makes it the project that is saved from then on.
 
 ## Keyboard shortcuts
 

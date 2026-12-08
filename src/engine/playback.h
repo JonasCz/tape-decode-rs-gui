@@ -1,8 +1,11 @@
-// Transport / playback clock (plan §4.2 "Playback", R9). Play first makes sure
-// the "playback buffer" (seconds of video) can be played without running dry,
-// then plays at the video frame rate with audio. When decoding cannot keep up
-// any more it goes on in slow motion: every frame is shown as it arrives and
-// audio is muted until it catches up (no dropped frames, no re-buffering).
+// Transport / playback clock (plan §4.2 "Playback", R9). Play first buffers
+// until playback can run without running dry (see neededFrames()), then plays
+// at the format's frame rate with audio, never faster than real time. When
+// the buffer runs dry it buffers again and resumes by itself; a seek while
+// playing (or a settings change that re-renders) buffers from the new frame.
+// A buffer that stops filling (a gap the decoders left behind, no signal) is
+// recovered by restarting decoding after it, then by skipping it: playback
+// never gets stuck.
 #pragma once
 
 #include <algorithm>
@@ -23,10 +26,12 @@ public:
     PlaybackController(PreviewEngine *engine, AudioEngine *audio, QObject *parent = nullptr);
 
     State state() const { return m_state; }
+    // Fallback frame rate; the decoder spec's (the tape format's: 25 for PAL,
+    // 29.97 for NTSC) wins when there is one.
     void setFrameRate(double fps) { m_fps = fps > 0 ? fps : 25; }
-    double frameRate() const { return m_fps; }
-    // Seconds of video that must be available before Play starts (0 = start
-    // at once). Applies from the next Play.
+    double frameRate() const;
+    // Seconds of video that must be able to play without running dry before
+    // Play starts (0 = start at once). Applies from the next (re)buffering.
     void setBufferSeconds(double seconds) { m_bufferSeconds = std::max(0.0, seconds); }
     double bufferSeconds() const { return m_bufferSeconds; }
 
@@ -43,7 +48,8 @@ public:
         m_loopEnd = end;
     }
     // Frames that must be buffered before playing N seconds at rate R when
-    // decoding runs at r frames/s: N·R·(1 − r/R), at least a few frames.
+    // frames become ready at r frames/s: N·R·(1 − r/R) (with a margin on r),
+    // at least ~0.2 s of frames.
     static int preRollFrames(double seconds, double R, double r);
 
 signals:
@@ -51,34 +57,43 @@ signals:
     // While buffering: the seconds of smooth playback secured so far (of
     // `targetSeconds`), and the frames buffered / needed for that.
     void bufferingProgress(double seconds, double targetSeconds, int buffered, int needed);
-    void behindChanged(bool behind);
+    // The buffer ran dry while playing: playback buffers again.
+    void underrun();
     // Looping: jumped back to the loop start.
     void looped(quint64 sample);
 
 private:
     void tick();
-    void startBuffering();
+    void tickBuffering();
+    // (Re)buffer before playing; starts at once when no buffer is needed.
+    void enterBuffering();
     void holdFrames(int needed);
     void startPlaying();
+    void stopAudio();
     void setState(State s);
-    // Seek back to the loop start; playback resumes once its frame is shown.
+    // Seek back to the loop start; playback buffers and resumes from there.
     void wrap();
-    // Frames that must be decoded ahead before playing (see preRollFrames),
-    // and the seconds of playback that stand for (buffer, capped by the loop).
+    // Frames that must be ready ahead before playing (see preRollFrames), and
+    // the seconds of playback they stand for (buffer, capped by the loop).
     int neededFrames(double *targetSeconds) const;
+    void resetStallWatch();
     PreviewEngine *m_engine;
     AudioEngine *m_audio;
     QTimer m_timer;
-    QElapsedTimer m_clock;
+    QElapsedTimer m_clock;    // since playing (re)started
+    qint64 m_nextDueNs = 0;   // m_clock time the next frame is due
     State m_state = State::Stopped;
     double m_fps = 25;
     double m_bufferSeconds = 15;
-    qint64 m_framesShown = 0; // since the clock (re)started
-    bool m_behind = false;
+    bool m_rebuffering = false; // buffering after an underrun (not the initial Play)
     bool m_audioOn = false;
     int m_savedReadAhead = 0;
     bool m_loop = false;
     quint64 m_loopBegin = 0, m_loopEnd = 0;
     bool m_wrapping = false;
-    quint64 m_wrapFrom = 0; // begin of the frame shown when the loop wrapped
+    // Stall watch while buffering: no new frame ready for a while.
+    QElapsedTimer m_stallClock;
+    int m_lastAhead = -1;
+    quint64 m_lastCurrent = ~0ull;
+    int m_stalls = 0;
 };

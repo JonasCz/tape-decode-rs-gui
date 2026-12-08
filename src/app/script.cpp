@@ -344,7 +344,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
             if (st == PlaybackController::State::Playing && startedAt < 0)
                 startedAt = t.elapsed();
         });
-        int slowEvents = 0;
+        int underruns = 0;
         auto conn3 = QObject::connect(pc, &PlaybackController::bufferingProgress, [&](double secs, double target, int b, int need) {
             static qint64 last = -1000;
             if (t.elapsed() - last > 1000) {
@@ -352,12 +352,12 @@ int run(MainWindow *w, const QCommandLineParser &p)
                 out << "buffering: " << secs << "/" << target << " s (" << b << "/" << need << " frames)\n" << Qt::flush;
             }
         });
-        auto conn4 = QObject::connect(pc, &PlaybackController::behindChanged, [&](bool behind) { slowEvents += behind; });
+        auto conn4 = QObject::connect(pc, &PlaybackController::underrun, [&] { ++underruns; });
         pc->play();
         waitUntil([] { return false; }, int(p.value("play-seconds").toDouble() * 1000));
         pc->stop();
         QObject::disconnect(conn4);
-        out << "playback: buffer " << pc->bufferSeconds() << " s, slow motion " << slowEvents << " times\n";
+        out << "playback: buffer " << pc->bufferSeconds() << " s, ran dry (re-buffered) " << underruns << " times\n";
         QObject::disconnect(conn);
         QObject::disconnect(conn2);
         QObject::disconnect(conn3);

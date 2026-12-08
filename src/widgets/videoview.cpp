@@ -278,14 +278,6 @@ void VideoView::setMessage(const QString &message, const QString &action)
     update();
 }
 
-void VideoView::setBusy(bool busy)
-{
-    if (m_busy == busy)
-        return;
-    m_busy = busy;
-    update();
-}
-
 QRect VideoView::sourceRect() const
 {
     if (m_image.isNull())
@@ -517,10 +509,6 @@ void VideoView::paintEvent(QPaintEvent *)
         }
         p.setFont(font());
     }
-    if (m_busy) {
-        p.setPen(QColor(200, 200, 200));
-        p.drawText(rect().adjusted(8, 8, -8, -8), Qt::AlignTop | Qt::AlignRight, tr("Decoding…"));
-    }
 }
 
 int VideoView::frameLineAt(const QPointF &pos) const
@@ -560,7 +548,7 @@ void VideoView::mousePressEvent(QMouseEvent *event)
         emit messageActionClicked();
         return;
     }
-    if (m_image.isNull() && m_message.isEmpty() && !m_busy && event->button() == Qt::LeftButton) {
+    if (m_image.isNull() && m_message.isEmpty() && event->button() == Qt::LeftButton) {
         emit emptyClicked();
         return;
     }
