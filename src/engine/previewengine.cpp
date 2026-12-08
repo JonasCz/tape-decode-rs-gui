@@ -22,6 +22,8 @@ constexpr double kWarmupFields = 3.0;
 // decoder emits from the first first-field after it locks on (0.15-1.9
 // fields after its start), so 2 fields usually catch the frame at the target.
 constexpr double kFastWarmupFields = 2.0;
+// A seek within this many fields of the end decodes from that far before the end.
+constexpr double kEndFields = 4.0;
 // Fields before a seek point the converge pass also decodes (step back).
 constexpr double kBackFields = 8.0;
 // Fields' worth of RF without output before reporting "no valid fields".
@@ -1300,10 +1302,17 @@ void PreviewEngine::seek(quint64 sample, std::function<bool()> readFirst)
             if (!decodeContinuesLocked(last))
                 startJobLocked(last->begin);
         } else {
-            const bool runWillReach = m_runActive && m_runFrom <= sample
-                && sample <= m_runPos + quint64(4 * videoParams().rfSamplesPerField);
+            const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+            const bool runWillReach = m_runActive && m_runFrom <= sample && sample <= m_runPos + quint64(4 * spf);
             if (!runWillReach) {
-                startJobLocked(sample);
+                // Near the end of the capture, decode from a few fields before
+                // it: the warm-up alone (2 fields) yields no field before EOF,
+                // and the end-of-capture fallback then showed whatever frame
+                // was cached (often far from the end). The last frame decoded
+                // at or before the wanted sample is shown at EOF.
+                const quint64 tail = quint64(kEndFields * spf);
+                const quint64 jobTarget = len && sample + tail > len ? (len > tail ? len - tail : 0) : sample;
+                startJobLocked(jobTarget);
                 m_jobReadFirst = std::move(readFirst);
             }
         }
@@ -1318,6 +1327,10 @@ void PreviewEngine::stepForward()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_current)
+            return;
+        // At the last frame of the capture: nothing after it to show (a seek
+        // would only decode the end again).
+        if (m_atEnd && !nextContiguousLocked(m_current) && m_cache.upper_bound(m_current->begin) == m_cache.end())
             return;
         target = m_current->end;
     }
