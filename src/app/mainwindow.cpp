@@ -360,7 +360,10 @@ void MainWindow::buildUi()
     auto *tlLayout = new QVBoxLayout(tl);
     tlLayout->setContentsMargins(4, 2, 4, 4);
     m_wave = new AudioWaveform(m_audio);
-    m_wave->setMinimumHeight(48);
+    m_wave->setTopDb(QSettings().value(QStringLiteral("view/audioTopDb"), 0.0).toDouble());
+    connect(m_wave, &AudioWaveform::topDbChanged, this,
+            [](double db) { QSettings().setValue(QStringLiteral("view/audioTopDb"), db); });
+    m_wave->setMinimumHeight(64);
     m_wave->setMaximumHeight(110);
     tlLayout->addWidget(m_wave);
     m_timeline = new Timeline;

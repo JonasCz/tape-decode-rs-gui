@@ -442,6 +442,12 @@ skipped.
   (when not zero) its offset. The level meters on its left (L and R, segmented, scale 0 to −60 dBFS with ticks
   at 0, −12, −24 and −48; green, amber above −12, red above −3) show the current frame's peak, or the playback
   peaks while playing; hover them for the values.
+  The **−**, **+** and reset buttons under the meters set the shared *top level*: "+" lowers it by 6 dB
+  per click (down to −48 dBFS) so weak audio fills the waveform height and the meters (whose 60 dB range
+  and tick labels then run from the top level downward), "−" raises it again (never above 0 dBFS) and reset
+  returns to 0 dBFS. In the waveform, audio beyond the top level is limited and drawn red; the meter bars'
+  green/amber/red zones and the red clip cap stay tied to real dBFS. Hover a button for the current top
+  level. The setting is remembered.
 - Audio mutes while video is behind and while paused; the output device is the system default.
 
 ### HiFi RF tracks
