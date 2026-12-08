@@ -1,7 +1,7 @@
 // Export window, "Export…" (plan §4.8, §6 M6/M7): output file, range
-// summary, the key export options, audio tracks, an in-window export queue,
-// progress and cancel; the ffmpeg command and log under "Details". The options
-// shown here are bound live to the SettingsModel keys (export_profile,
+// summary, the key export options, audio tracks, progress and cancel; "Add to
+// Job Queue File" appends the export to the .tdjobs queue instead (the only
+// queue); the ffmpeg command and log under "Details". The options shown here are bound live to the SettingsModel keys (export_profile,
 // export_hwaccel, audio_profile, export_luma_only, export_chapters), so presets
 // and project files carry them; the rest are in the settings panel ("More
 // export settings…"). The one-shot "Export…" is quickexport::run().
@@ -28,8 +28,8 @@ class QLabel;
 class QProgressBar;
 class QPlainTextEdit;
 class QPushButton;
-class QTableWidget;
 class QToolButton;
+class QThread;
 class QTreeWidget;
 class ExportJob;
 class Timeline;
@@ -51,12 +51,6 @@ public:
     // Not confirmed: a suggestion (the window may rename it to follow the
     // range and to avoid collisions until the user edits it).
     void setOutputPath(const QString &path, bool confirmed = false);
-    // Queue export: adds the current range/output/options; false if refused.
-    bool addToQueue();
-    int queueSize() const { return m_queue.size(); }
-    ExportRange queueRange(int i) const { return m_queue.value(i).range; }
-    QString queueOutput(int i) const { return m_queue.value(i).output; }
-    QString queueState(int i) const { return m_queue.value(i).state; }
     ExportRange currentRange() const { return m_ctx.range; }
 
 signals:
@@ -70,28 +64,15 @@ protected:
     void closeEvent(QCloseEvent *e) override;
 
 private:
-    struct QueueItem
-    {
-        ExportRange range;
-        QString output;
-        QString state; // queued / running / done / failed / cancelled
-        bool confirmed = false; // overwrite already confirmed for `output`
-        ExportSettings settings; // prepared when added (options + tracks of that moment)
-        QStringList command;
-    };
     void refresh();
     void browse();
     void start();
     void followTimeline();
     QString suggestOutput(const QString &dir) const;
     QString uniquePath(const QString &path) const;
-    int queueIndexOf(const QString &path) const;
     void updateEstimate(qint64 currentEstimate, const QString &currentOutput);
-    bool confirmQueueSpace();
-    void runNext();
     void cancel();
     void finished(const ExportResult &r);
-    void updateQueueTable();
     void setRunning(bool running);
     void bindSettings(SettingsModel *settings);
     void syncOptions();
@@ -112,15 +93,12 @@ private:
     QToolButton *m_detailsToggle;
     QWidget *m_details;
     QPlainTextEdit *m_command;
-    QLabel *m_queueLabel;
-    QTableWidget *m_queueTable;
     QProgressBar *m_progress;
     QLabel *m_status;
     QPlainTextEdit *m_log;
     QPushButton *m_start;
     QPushButton *m_cancel;
     QPushButton *m_queueAdd;
-    QPushButton *m_addToQueue;
     SettingsModel *m_boundSettings = nullptr;
     QVector<QMetaObject::Connection> m_settingsConnections;
     QString m_confirmedPath; // absolute path the user agreed to overwrite
@@ -128,8 +106,7 @@ private:
     QStringList m_jobFileOutputs; // outputs sent to the job queue file (absolute)
     QPointer<Timeline> m_timeline;
     QMetaObject::Connection m_timelineConnection;
-    QVector<QueueItem> m_queue;
-    int m_current = -1;
     bool m_running = false;
     std::shared_ptr<ExportJob> m_job;
+    QPointer<QThread> m_thread;
 };

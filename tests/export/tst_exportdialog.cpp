@@ -1,24 +1,20 @@
-// Queue-export window: options bound live to the SettingsModel, empty states
-// (no audio tracks, no queue, nothing running, details folded) and the
-// one-shot export's refusal without a capture. No capture needed, except for
-// queuedExportsWithDifferentRanges, which generates a small noise capture
-// (no picture: each export writes 0 frames, but the queue runs for real).
-#include <QApplication>
+// Export window: options bound live to the SettingsModel, empty states
+// (no audio tracks, nothing running, details folded) and the one-shot
+// export's refusal without a capture. No capture needed, except for
+// exportsWithDifferentRanges, which generates a small noise capture
+// (no picture: each export writes 0 frames, but ffmpeg runs for real).
 #include <QCheckBox>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QMessageBox>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
-#include <QTimer>
 #include <QComboBox>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSignalSpy>
-#include <QTableWidget>
 #include <QTest>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -36,26 +32,8 @@ private slots:
     void optionsBoundToSettings();
     void emptyStates();
     void quickExportWithoutCapture();
-    void queuedExportsWithDifferentRanges();
+    void exportsWithDifferentRanges();
 };
-
-// Clicks the button whose text starts with `prefix` in the next modal box.
-static void clickInNextMessageBox(const QString &prefix)
-{
-    QTimer::singleShot(0, [prefix] {
-        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-        if (!box) {
-            clickInNextMessageBox(prefix); // not shown yet
-            return;
-        }
-        for (QAbstractButton *b : box->buttons())
-            if (b->text().startsWith(prefix)) {
-                b->click();
-                return;
-            }
-        box->reject();
-    });
-}
 
 static QLabel *labelWithText(QWidget *w, const QString &text)
 {
@@ -144,7 +122,6 @@ void TestExportDialog::emptyStates()
     QLabel *noTracks = labelWithText(&d, QStringLiteral("No audio tracks — video only"));
     QVERIFY(noTracks && noTracks->isVisible());
     QVERIFY(!d.findChild<QTreeWidget *>()->isVisible());
-    QVERIFY(!d.findChild<QTableWidget *>()->isVisible());
     QProgressBar *bar = d.findChild<QProgressBar *>();
     QVERIFY(!bar->isVisible());
     QCOMPARE(bar->format(), QStringLiteral("%p%"));
@@ -172,7 +149,7 @@ void TestExportDialog::quickExportWithoutCapture()
     QCOMPARE(calls, 0);
 }
 
-void TestExportDialog::queuedExportsWithDifferentRanges()
+void TestExportDialog::exportsWithDifferentRanges()
 {
     if (findFfmpeg(QString()).isEmpty())
         QSKIP("ffmpeg not found");
@@ -214,6 +191,21 @@ void TestExportDialog::queuedExportsWithDifferentRanges()
     QVERIFY(estimate && estimate->text().startsWith(QStringLiteral("≈ ")));
     QVERIFY(estimate->text().contains(QStringLiteral(" free on ")));
 
+    QPushButton *exportButton = nullptr, *jobFileButton = nullptr;
+    for (QPushButton *b : d.findChildren<QPushButton *>()) {
+        if (b->text() == QStringLiteral("Export"))
+            exportButton = b;
+        if (b->text() == QStringLiteral("Add to Job Queue File"))
+            jobFileButton = b;
+    }
+    QVERIFY(exportButton && jobFileButton);
+    auto reportIn = [](const QString &output) {
+        QFile rep(output + QStringLiteral(".report.json"));
+        if (!rep.open(QIODevice::ReadOnly))
+            return quint64(~0ull);
+        return quint64(QJsonDocument::fromJson(rep.readAll()).object()["range"].toObject()["in_sample"].toDouble());
+    };
+
     // First export: 0.025 s – 0.1 s (the window follows the timeline live).
     timeline.setInPoint(1'000'000);
     timeline.setOutPoint(4'000'000);
@@ -223,66 +215,41 @@ void TestExportDialog::queuedExportsWithDifferentRanges()
     for (QLabel *l : d.findChildren<QLabel *>())
         rangeShown |= l->text().startsWith(QStringLiteral("00:00:00.025 – 00:00:00.100"));
     QVERIFY(rangeShown);
-    QCOMPARE(d.outputPath(), dir.filePath(QStringLiteral("tape_00m00s-00m00s.mkv")));
-    QVERIFY(d.addToQueue());
+    const QString first = dir.filePath(QStringLiteral("tape_00m00s-00m00s.mkv"));
+    QCOMPARE(d.outputPath(), first);
+    exportButton->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!d.isRunning(), 120000);
+    QCOMPARE(reportIn(first), quint64(1'000'000));
 
-    // Second export: another range; the suggested name must not collide.
+    // The output exists now: the suggestion moves on.
+    QCOMPARE(d.outputPath(), dir.filePath(QStringLiteral("tape_00m00s-00m00s_2.mkv")));
+
+    // Job queue file: the request carries the range, and the next suggestion
+    // does not reuse that output.
     timeline.setInPoint(5'000'000);
     timeline.setOutPoint(7'000'000);
-    QCOMPARE(d.currentRange().in, quint64(5'000'000));
-    QCOMPARE(d.outputPath(), dir.filePath(QStringLiteral("tape_00m00s-00m00s_2.mkv")));
-    QVERIFY(d.addToQueue());
-    QCOMPARE(d.queueSize(), 2);
-    QCOMPARE(d.queueRange(0).in, quint64(1'000'000));
-    QCOMPARE(d.queueRange(0).out, quint64(4'000'000));
-    QCOMPARE(d.queueRange(1).in, quint64(5'000'000));
-    QCOMPARE(d.queueRange(1).out, quint64(7'000'000));
-    QVERIFY(d.queueOutput(0) != d.queueOutput(1));
+    int enqueued = 0;
+    ExportRange enqueuedRange;
+    QString enqueuedOutput;
+    connect(&d, &ExportDialog::enqueueRequested, this, [&](ExportRange range, QString output) {
+        ++enqueued;
+        enqueuedRange = range;
+        enqueuedOutput = output;
+    });
+    jobFileButton->click();
+    QCOMPARE(enqueued, 1);
+    QCOMPARE(enqueuedRange.in, quint64(5'000'000));
+    QCOMPARE(enqueuedOutput, dir.filePath(QStringLiteral("tape_00m00s-00m00s_2.mkv")));
     QCOMPARE(d.outputPath(), dir.filePath(QStringLiteral("tape_00m00s-00m00s_3.mkv")));
 
-    // The table shows each job's range and duration.
-    auto *table = d.findChild<QTableWidget *>();
-    QVERIFY(table && table->isVisible());
-    QCOMPARE(table->rowCount(), 2);
-    QCOMPARE(table->item(0, 0)->text(), QStringLiteral("00:00:00.025 – 00:00:00.100"));
-    QCOMPARE(table->item(0, 1)->text(), QStringLiteral("00:00:00.075"));
-    QCOMPARE(table->item(1, 0)->text(), QStringLiteral("00:00:00.125 – 00:00:00.175"));
-    QCOMPARE(table->item(1, 1)->text(), QStringLiteral("00:00:00.050"));
-    QVERIFY(estimate->text().contains(QStringLiteral("queued: ≈ ")));
-
-    // A duplicate output typed by hand: refused (Cancel) ...
-    d.setOutputPath(d.queueOutput(0), true);
-    clickInNextMessageBox(QStringLiteral("Cancel"));
-    QVERIFY(!d.addToQueue());
-    QCOMPARE(d.queueSize(), 2);
-    // ... or renamed on request.
-    d.setOutputPath(d.queueOutput(0), true);
-    clickInNextMessageBox(QStringLiteral("Rename to"));
-    QVERIFY(d.addToQueue());
-    QCOMPARE(d.queueSize(), 3);
-    QCOMPARE(d.queueOutput(2), dir.filePath(QStringLiteral("tape_00m00s-00m00s_3.mkv")));
-
-    // Changing the range after adding does not change the queued jobs.
+    // Second export: another range.
+    const QString second = d.outputPath();
+    exportButton->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!d.isRunning(), 120000);
+    QCOMPARE(reportIn(second), quint64(5'000'000));
     timeline.clearInOut();
     QCOMPARE(d.currentRange().in, quint64(0));
-    QCOMPARE(d.queueRange(1).in, quint64(5'000'000));
     QCOMPARE(d.outputPath(), dir.filePath(QStringLiteral("tape.mkv")));
-
-    // Run them: each job exports the range it was added with (the reports say so).
-    QPushButton *start = nullptr;
-    for (QPushButton *b : d.findChildren<QPushButton *>())
-        if (b->text() == QStringLiteral("Start"))
-            start = b;
-    QVERIFY(start);
-    start->click();
-    QTRY_VERIFY_WITH_TIMEOUT(!d.isRunning(), 120000);
-    const quint64 expectIn[] = {1'000'000, 5'000'000, 5'000'000};
-    for (int i = 0; i < 3; ++i) {
-        QFile rep(d.queueOutput(i) + QStringLiteral(".report.json"));
-        QVERIFY2(rep.open(QIODevice::ReadOnly), qPrintable(rep.fileName() + QStringLiteral(" / ") + d.queueState(i)));
-        const QJsonObject o = QJsonDocument::fromJson(rep.readAll()).object();
-        QCOMPARE(quint64(o["range"].toObject()["in_sample"].toDouble()), expectIn[i]);
-    }
 }
 
 QTEST_MAIN(TestExportDialog)

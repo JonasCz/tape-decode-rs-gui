@@ -515,7 +515,7 @@ capture).
 
 *File ▸ Quick Export…* (`Ctrl+E`) asks for the output file and runs the export with the current settings
 behind a progress dialog. *File ▸ Export…* (`Ctrl+Shift+E`) opens the Export window with all options, the
-ffmpeg command and an export queue. The window is not modal; the main window stays usable but preview
+ffmpeg command. The window is not modal; the main window stays usable but preview
 decoding pauses while an export runs.
 
 ![Export dialog](images/export-dialog.jpg)
@@ -524,11 +524,10 @@ decoding pauses while an export runs.
 |---|---|
 | Output file | Target path. The container extension follows the profile and is corrected automatically. |
 | Range | The in/out range (or the whole capture), with duration and approximate frame count. Follows the timeline's in/out points live. |
-| Estimated size | Rough output size and the free space on the output disk (plus the total of the queued exports); red when it does not fit. |
+| Estimated size | Rough output size and the free space on the output disk; red when it does not fit. |
 | Profile | The export profile in use. |
 | Audio track | The tracks to include (check boxes), with title, language and offset. |
 | ffmpeg command | The exact ffmpeg command line that will run. An error here (for example ffmpeg not found) disables Export. |
-| Queue | Each queued export's range (in – out), duration, output, estimated size and state. |
 | Progress and log | Progress bar with frames, fps and time left; ffmpeg output. |
 
 **Profiles** come from tbc-video-export: `ffv1` (default), `prores_hq`, `prores_4444xq`, `v210`, `v410`,
@@ -575,21 +574,19 @@ spacing, with the sidecar audio of that time, so the export keeps its length and
 locked, tape-decode free-runs through dropouts and outputs (noisy) fields, so this mostly affects the start of a
 capture. *skip* leaves such stretches out. Side outputs (`.tbc`) contain only decoded fields.
 
-**Export now / job queue.** *Export* runs the export in this window (the table lists the exports run here).
-*Add to job queue* appends the export as a job to the job queue file instead (see below).
+**Export now / job queue.** *Export* runs the export in this window. *Add to Job Queue File* appends the
+export as a job to the job queue file instead (see below); that is the way to queue several exports.
 
 **Several exports of one capture** (*File ▸ Export…*, `Ctrl+Shift+E`). The window is not modal and follows the
-timeline: set in/out, *Add to export queue*, move in/out, add the next one, and so on; *Start* runs them one
-after the other. Each queued export keeps the range, options and audio tracks it was added with. The suggested
-output name carries the range (`capture_12m03s-45m10s.mkv`) and never repeats a queued output, a job queue
-output from this window or an existing file (`_2`, `_3`, …). An output typed by hand that another queued
-export already writes is refused, or renamed if you choose *Rename to …*.
+timeline: set in/out, *Add to Job Queue File*, move in/out, add the next one, and so on; run them from the Jobs
+window or with `--run-queue`. Each job keeps the range and the project settings it was added with. The
+suggested output name carries the range (`capture_12m03s-45m10s.mkv`) and never repeats a job queue output from
+this window or an existing file (`_2`, `_3`, …).
 
-**Disk space.** Before an export starts (*Export*, *Start*, *Add to job queue*) its size is estimated from the
+**Disk space.** Before an export starts (*Export*, *Add to Job Queue File*) its size is estimated from the
 frame count, the picture size, a typical rate of the profile's codec and the audio. The rates are rough
 (uncompressed `v210`/`v410` are exact; lossless and especially lossy codecs depend on the picture), so treat
-the figure as an order of magnitude. If the estimate (for *Start*: the total of the queued exports on that
-disk) is more than the free space, a warning offers *Export anyway* or *Cancel*. The headless runner only
+the figure as an order of magnitude. If the estimate is more than the free space, a warning offers *Export anyway* or *Cancel*. The headless runner only
 logs the warning.
 
 **Low disk space while exporting.** Every 2 s the export checks the free space of the output disk. At or below
@@ -624,7 +621,7 @@ Exports can be queued in a **job queue file** (`.tdjobs`, JSON) and run by any n
 VirtualDub style. Each job is self-contained: it stores the capture, format, rate, profile, all changed
 settings, audio tracks, range and output, so the GUI state can change after queuing.
 
-- **Adding jobs:** *Add to job queue* in the Export window, or `--enqueue <queue> --output <file>` in scripted
+- **Adding jobs:** *Add to Job Queue File* in the Export window, or `--enqueue <queue> --output <file>` in scripted
   mode. Jobs can be added while workers are running.
 - **Jobs window** (*Window ▸ Jobs…*, `Ctrl+J`): pick the queue file (default `queue.tdjobs` in the application
   data folder), see each job's state, progress, fps and the worker (`host:pid #worker`) that runs it;

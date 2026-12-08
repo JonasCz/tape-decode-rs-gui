@@ -11,18 +11,15 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
-#include <QHeaderView>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMap>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
-#include <QTableWidget>
 #include <QThread>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -56,11 +53,6 @@ QString fileTimecode(quint64 sample, double rf)
     const qint64 h = t / 3600, m = t / 60 % 60, sec = t % 60;
     const QString ms = QStringLiteral("%1m%2s").arg(m, 2, 10, QLatin1Char('0')).arg(sec, 2, 10, QLatin1Char('0'));
     return h > 0 ? QStringLiteral("%1h").arg(h) + ms : ms;
-}
-
-bool isFinalState(const QString &state)
-{
-    return !(state == QLatin1String("queued") || state == QLatin1String("running") || state.startsWith(QLatin1String("paused")));
 }
 
 // Hide/show a form row (QFormLayout::setRowVisible needs Qt 6.4).
@@ -135,22 +127,6 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     m_noTracks->setIndent(6);
     v->addWidget(m_noTracks);
 
-    m_queueLabel = new QLabel(tr("Export queue:"));
-    v->addWidget(m_queueLabel);
-    m_queueTable = new QTableWidget(0, 5);
-    m_queueTable->setHorizontalHeaderLabels({tr("Range"), tr("Duration"), tr("Output"), tr("Size (est.)"), tr("State")});
-    for (int c : {0, 1, 3, 4})
-        m_queueTable->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
-    m_queueTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_queueTable->verticalHeader()->hide();
-    m_queueTable->verticalHeader()->setDefaultSectionSize(m_queueTable->fontMetrics().height() + 8);
-    m_queueTable->setMaximumHeight(m_queueTable->fontMetrics().height() * 9);
-    m_queueTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_queueTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-    v->addWidget(m_queueTable);
-    m_queueLabel->hide();
-    m_queueTable->hide();
-
     m_progress = new QProgressBar;
     m_progress->setRange(0, 1000);
     m_progress->setFormat(QStringLiteral("%p%"));
@@ -195,17 +171,14 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     auto *buttons = new QHBoxLayout;
     m_queueAdd = new QPushButton(tr("Add to Job Queue File"));
     m_queueAdd->setToolTip(tr("Append this export to the job queue file; run it later from the Jobs window or with tape-decode-gui --run-queue"));
-    m_addToQueue = new QPushButton(tr("Add to Export Queue"));
-    m_addToQueue->setToolTip(tr("Queue this range and output file in this window; Start runs the queue one export after the other"));
-    m_start = new QPushButton(tr("Start"));
-    m_start->setToolTip(tr("Run the queued exports (or this one, if nothing is queued) now"));
+    m_start = new QPushButton(tr("Export"));
+    m_start->setToolTip(tr("Run this export now"));
     m_start->setDefault(true);
     m_cancel = new QPushButton(tr("Cancel Export"));
     m_cancel->setEnabled(false);
     auto *close = new QPushButton(tr("Close"));
     buttons->addWidget(m_queueAdd);
     buttons->addStretch();
-    buttons->addWidget(m_addToQueue);
     buttons->addWidget(m_start);
     buttons->addWidget(m_cancel);
     buttons->addWidget(close);
@@ -233,7 +206,6 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
         if (m_autoOutput)
             refresh();
     });
-    connect(m_addToQueue, &QPushButton::clicked, this, [this] { addToQueue(); });
     connect(m_output, &QLineEdit::textEdited, this, [this] { m_autoOutput = false; });
     connect(m_start, &QPushButton::clicked, this, &ExportDialog::start);
     connect(m_cancel, &QPushButton::clicked, this, &ExportDialog::cancel);
@@ -262,8 +234,15 @@ ExportDialog::~ExportDialog()
     for (const QMetaObject::Connection &c : m_settingsConnections)
         disconnect(c);
     disconnect(m_timelineConnection);
+    // ~QWidget deletes the children after this object's members are gone: a
+    // signal they send on the way (the output field's editingFinished on focus
+    // loss) must not reach refresh().
+    for (QObject *child : findChildren<QObject *>())
+        child->disconnect(this);
     if (m_job)
         m_job->cancel();
+    if (m_thread)
+        m_thread->wait(); // the export thread must not outlive the window
 }
 
 void ExportDialog::bindSettings(SettingsModel *settings)
@@ -395,21 +374,12 @@ void ExportDialog::followTimeline()
     refresh();
 }
 
-int ExportDialog::queueIndexOf(const QString &path) const
-{
-    const QString a = absPath(path);
-    for (int i = 0; i < m_queue.size(); ++i)
-        if (absPath(m_queue[i].output) == a)
-            return i;
-    return -1;
-}
-
 QString ExportDialog::uniquePath(const QString &path) const
 {
     const QFileInfo fi(path);
     const QString dir = fi.absolutePath(), stem = fi.completeBaseName(), ext = fi.suffix();
     auto taken = [this](const QString &p) {
-        return queueIndexOf(p) >= 0 || m_jobFileOutputs.contains(absPath(p)) || QFileInfo::exists(p);
+        return m_jobFileOutputs.contains(absPath(p)) || QFileInfo::exists(p);
     };
     QString candidate = fi.absoluteFilePath();
     for (int n = 2; taken(candidate) && n < 10000; ++n)
@@ -437,50 +407,17 @@ QString ExportDialog::suggestOutput(const QString &dir) const
 
 void ExportDialog::updateEstimate(qint64 current, const QString &currentOutput)
 {
-    // This export, plus what is still queued (per output volume).
     const QString dir = QFileInfo(currentOutput).absolutePath();
     const qint64 free = diskspace::freeBytes(dir);
     const QString root = diskspace::volumeRoot(dir);
     QString text = current >= 0 ? tr("≈ %1").arg(diskspace::formatBytes(double(current))) : tr("unknown");
     if (free >= 0)
         text += tr(", %1 free on %2").arg(diskspace::formatBytes(double(free)), root);
-    qint64 queued = 0;
-    int n = 0;
-    for (const QueueItem &q : m_queue)
-        if (q.state == QLatin1String("queued")) {
-            queued += q.settings.reportInfo.estimatedBytes;
-            ++n;
-        }
-    bool tooBig = free >= 0 && current > free;
-    if (n > 0) {
-        text += tr(" · queued: ≈ %1 for %n export(s)", nullptr, n).arg(diskspace::formatBytes(double(queued)));
-        tooBig |= free >= 0 && queued > free;
-    }
+    const bool tooBig = free >= 0 && current > free;
     if (tooBig)
         text += tr(" — more than the free space");
     m_estimate->setText(text);
     m_estimate->setStyleSheet(tooBig ? QStringLiteral("color: #d03c3c;") : QString());
-}
-
-bool ExportDialog::confirmQueueSpace()
-{
-    // Total of the queued exports per output volume.
-    QMap<QString, QPair<qint64, int>> perVolume; // root -> (bytes, count)
-    QMap<QString, QString> dirOf;
-    for (const QueueItem &q : m_queue) {
-        if (q.state != QLatin1String("queued"))
-            continue;
-        const QString dir = QFileInfo(q.settings.outputPath).absolutePath();
-        const QString root = diskspace::volumeRoot(dir);
-        perVolume[root].first += q.settings.reportInfo.estimatedBytes;
-        perVolume[root].second += 1;
-        dirOf[root] = dir;
-    }
-    for (auto it = perVolume.cbegin(); it != perVolume.cend(); ++it)
-        if (!diskspace::confirmSpace(this, it.value().first, dirOf[it.key()],
-                                     tr("The %n queued export(s)", nullptr, it.value().second)))
-            return false;
-    return true;
 }
 
 bool ExportDialog::outputConfirmed(const QString &path) const
@@ -517,14 +454,12 @@ void ExportDialog::refresh()
         m_command->setPlainText(cmd.join(QLatin1Char(' ')));
         updateEstimate(s.reportInfo.estimatedBytes, s.outputPath);
         m_start->setEnabled(!m_running);
-        m_addToQueue->setEnabled(true);
         m_queueAdd->setEnabled(!m_running);
-        m_start->setToolTip(tr("Run the queued exports (or this one, if nothing is queued) now"));
+        m_start->setToolTip(tr("Run this export now"));
     } else {
         m_command->setPlainText(tr("Error: %1").arg(err));
         updateEstimate(-1, m_output->text());
         m_start->setEnabled(false);
-        m_addToQueue->setEnabled(false);
         m_queueAdd->setEnabled(false);
         m_start->setToolTip(tr("Cannot export: %1").arg(err));
     }
@@ -540,85 +475,6 @@ void ExportDialog::browse()
         QSettings().setValue(QStringLiteral("export/dir"), QFileInfo(f).absolutePath());
         setOutputPath(f, true); // the chooser asked about overwriting
     }
-}
-
-bool ExportDialog::addToQueue()
-{
-    if (!m_ctx.spec || !m_ctx.source || !m_ctx.settings)
-        return false;
-    const QString output = m_output->text();
-    ExportSettings s;
-    QStringList cmd;
-    QString err;
-    if (!prepareExport(m_ctx, m_ctx.range, output, trackEnabled(), &s, &cmd, &err)) {
-        QMessageBox::warning(this, tr("Add to Export Queue"), tr("Cannot export: %1").arg(err));
-        return false;
-    }
-    const int dup = queueIndexOf(s.outputPath);
-    if (dup >= 0) {
-        // Same output as a queued export: rename (our suggestion) or ask.
-        const QString alt = uniquePath(s.outputPath);
-        if (!m_autoOutput) {
-            QMessageBox box(QMessageBox::Warning, tr("Add to Export Queue"),
-                            tr("Export %1 in the queue already writes %2.").arg(dup + 1).arg(QDir::toNativeSeparators(s.outputPath)),
-                            QMessageBox::NoButton, this);
-            box.setInformativeText(tr("Two exports cannot write the same file. Add this one as %1 instead?")
-                                       .arg(QFileInfo(alt).fileName()));
-            QPushButton *rename = box.addButton(tr("Rename to %1").arg(QFileInfo(alt).fileName()), QMessageBox::AcceptRole);
-            QPushButton *cancel = box.addButton(QMessageBox::Cancel);
-            box.setDefaultButton(rename);
-            box.setEscapeButton(cancel);
-            box.exec();
-            if (box.clickedButton() != rename) {
-                m_status->setText(tr("Not added: %1 is already in the export queue.").arg(QFileInfo(s.outputPath).fileName()));
-                m_status->show();
-                return false;
-            }
-        }
-        if (!prepareExport(m_ctx, m_ctx.range, alt, trackEnabled(), &s, &cmd, &err)) {
-            QMessageBox::warning(this, tr("Add to Export Queue"), tr("Cannot export: %1").arg(err));
-            return false;
-        }
-        m_status->setText(tr("Output renamed to %1: the queue already writes %2.")
-                              .arg(QFileInfo(s.outputPath).fileName(), QFileInfo(output).fileName()));
-        m_status->show();
-    }
-    QueueItem item;
-    item.range = m_ctx.range;
-    item.output = s.outputPath;
-    item.state = QStringLiteral("queued");
-    item.confirmed = outputConfirmed(s.outputPath);
-    item.settings = s;
-    item.command = cmd;
-    m_queue.push_back(item);
-    updateQueueTable();
-    // Next suggestion: a fresh name (the range may change before the next add).
-    m_autoOutput = true;
-    refresh();
-    return true;
-}
-
-void ExportDialog::updateQueueTable()
-{
-    m_queueTable->setRowCount(m_queue.size());
-    const double rf = m_ctx.source ? m_ctx.source->rfHz() : 40e6;
-    for (int i = 0; i < m_queue.size(); ++i) {
-        const QueueItem &q = m_queue[i];
-        const quint64 out = q.range.out ? q.range.out : (m_ctx.source ? m_ctx.source->lengthSamples() : 0);
-        m_queueTable->setItem(i, 0, new QTableWidgetItem(tr("%1 – %2").arg(Timeline::formatTime(q.range.in, rf),
-                                                                                q.range.out ? Timeline::formatTime(q.range.out, rf) : tr("end"))));
-        m_queueTable->setItem(i, 1, new QTableWidgetItem(out > q.range.in ? Timeline::formatTime(out - q.range.in, rf) : QString()));
-        auto *outItem = new QTableWidgetItem(QFileInfo(q.output).fileName());
-        outItem->setToolTip(QDir::toNativeSeparators(q.output));
-        m_queueTable->setItem(i, 2, outItem);
-        m_queueTable->setItem(i, 3, new QTableWidgetItem(tr("≈ %1").arg(diskspace::formatBytes(double(q.settings.reportInfo.estimatedBytes)))));
-        auto *stateItem = new QTableWidgetItem(q.state);
-        stateItem->setToolTip(q.state);
-        m_queueTable->setItem(i, 4, stateItem);
-    }
-    const bool any = !m_queue.isEmpty();
-    m_queueLabel->setVisible(any);
-    m_queueTable->setVisible(any);
 }
 
 void ExportDialog::setRunning(bool running)
@@ -639,47 +495,24 @@ void ExportDialog::setRunning(bool running)
 
 void ExportDialog::start()
 {
-    if (m_running)
+    if (m_running || !m_ctx.spec || !m_ctx.source || !m_ctx.settings)
         return;
-    bool anyQueued = false;
-    for (const QueueItem &q : m_queue)
-        anyQueued |= q.state == QLatin1String("queued");
-    if (!anyQueued && !addToQueue())
+    // The range, options and tracks of this moment.
+    ExportSettings s;
+    QStringList cmd;
+    QString err;
+    if (!prepareExport(m_ctx, m_ctx.range, m_output->text(), trackEnabled(), &s, &cmd, &err)) {
+        QMessageBox::warning(this, tr("Export"), tr("Cannot export: %1").arg(err));
         return;
-    if (!confirmQueueSpace())
+    }
+    if (!diskspace::confirmSpace(this, s.reportInfo.estimatedBytes, QFileInfo(s.outputPath).absolutePath()))
+        return;
+    // Overwriting is asked once: not again for a path the Browse chooser confirmed.
+    if (!outputConfirmed(s.outputPath) && QFileInfo::exists(s.outputPath)
+        && QMessageBox::question(this, tr("Export"), tr("%1 exists. Overwrite?").arg(QDir::toNativeSeparators(s.outputPath)))
+               != QMessageBox::Yes)
         return;
     setRunning(true);
-    runNext();
-}
-
-void ExportDialog::runNext()
-{
-    m_current = -1;
-    for (int i = 0; i < m_queue.size(); ++i)
-        if (m_queue[i].state == QLatin1String("queued")) {
-            m_current = i;
-            break;
-        }
-    if (m_current < 0) {
-        setRunning(false);
-        return;
-    }
-    QueueItem &item = m_queue[m_current];
-    // Prepared when added: the range, options and tracks of that moment.
-    const ExportSettings s = item.settings;
-    const QStringList cmd = item.command;
-    // Overwriting is asked once: not again for a path the Browse chooser confirmed.
-    const bool confirmed = (item.confirmed && absPath(s.outputPath) == absPath(item.output)) || outputConfirmed(s.outputPath);
-    if (!confirmed && QFileInfo::exists(s.outputPath)
-        && QMessageBox::question(this, tr("Export"), tr("%1 exists. Overwrite?").arg(QDir::toNativeSeparators(s.outputPath)))
-               != QMessageBox::Yes) {
-        item.state = QStringLiteral("skipped");
-        updateQueueTable();
-        runNext();
-        return;
-    }
-    item.state = QStringLiteral("running");
-    updateQueueTable();
     m_log->appendPlainText(cmd.join(QLatin1Char(' ')));
     m_progress->setValue(0);
     m_status->setText(tr("Starting %1…").arg(QFileInfo(s.outputPath).fileName()));
@@ -692,12 +525,7 @@ void ExportDialog::runNext()
                               .arg(left >= 0 ? tr(" · ~%1 s left").arg(left, 0, 'f', 0) : QString()));
     }, Qt::QueuedConnection);
     connect(m_job.get(), &ExportJob::message, m_log, &QPlainTextEdit::appendPlainText, Qt::QueuedConnection);
-    const int index = m_current;
-    connect(m_job.get(), &ExportJob::pausedChanged, this, [this, index](bool paused, const QString &msg) {
-        if (index < m_queue.size() && !isFinalState(m_queue[index].state)) {
-            m_queue[index].state = paused ? tr("paused (low disk space)") : QStringLiteral("running");
-            updateQueueTable();
-        }
+    connect(m_job.get(), &ExportJob::pausedChanged, this, [this](bool paused, const QString &msg) {
         m_progress->setFormat(paused ? tr("Paused – %p%") : QStringLiteral("%p%"));
         m_status->setText(msg);
     }, Qt::QueuedConnection);
@@ -711,6 +539,7 @@ void ExportDialog::runNext()
         }, Qt::QueuedConnection);
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    m_thread = thread;
     thread->start();
 }
 
@@ -720,23 +549,10 @@ void ExportDialog::cancel()
         m_job->cancel();
         m_status->setText(tr("Cancelling…"));
     }
-    for (QueueItem &q : m_queue)
-        if (q.state == QLatin1String("queued"))
-            q.state = QStringLiteral("cancelled");
-    updateQueueTable();
 }
 
 void ExportDialog::finished(const ExportResult &r)
 {
-    if (m_current >= 0 && m_current < m_queue.size()) {
-        QueueItem &item = m_queue[m_current];
-        if (r.ok)
-            item.state = tr("done (%1 frames, %2 s)").arg(r.frames).arg(r.seconds, 0, 'f', 1);
-        else if (r.cancelled)
-            item.state = QStringLiteral("cancelled");
-        else
-            item.state = tr("failed: %1").arg(r.error);
-    }
     if (!r.ffmpegLog.trimmed().isEmpty())
         m_log->appendPlainText(r.ffmpegLog.right(4000));
     m_progress->setFormat(QStringLiteral("%p%"));
@@ -748,9 +564,8 @@ void ExportDialog::finished(const ExportResult &r)
     if (!r.ok && !r.cancelled && !m_detailsToggle->isChecked())
         m_detailsToggle->setChecked(true); // show the log of a failure
     m_progress->setValue(r.ok ? 1000 : m_progress->value());
-    updateQueueTable();
     m_job.reset();
-    runNext();
+    setRunning(false); // a suggested output name moves on (the file exists now)
 }
 
 void ExportDialog::closeEvent(QCloseEvent *e)
