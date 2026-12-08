@@ -491,7 +491,10 @@ Result build(const QJsonObject &root, const Request &r)
 
     // inputs
     a << "-nostdin";
-    a << "-thread_queue_size" << QString::number(r.threadQueueSize) << "-i" << "pipe:0";
+    // LOCAL: upstream puts -thread_queue_size before each input; ffmpeg 9
+    // accepts it only as an output (muxer) option, so it goes before the
+    // output file instead (docs/UPSTREAM.md D8).
+    a << "-i" << "pipe:0";
     for (int i = 0; i < r.audio.size(); ++i) {
         const AudioInput &t = r.audio[i];
         if (t.bits != 16 && t.bits != 24 && t.bits != 32) {
@@ -634,6 +637,7 @@ Result build(const QJsonObject &root, const Request &r)
         a << "-shortest";
 
     // output (_get_output_opt)
+    a << "-thread_queue_size" << QString::number(r.threadQueueSize);
     if (r.checksum) {
         const QString target = outputFormat.isEmpty()
                                    ? res.outputPath

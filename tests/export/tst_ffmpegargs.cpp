@@ -126,15 +126,21 @@ QStringList expectedFromUpstream(QString line)
 {
     line.replace(QLatin1String("-thread_queue_size 1024 -i [PIPE_IN_TBC-CHROMA-DECODER_LUMA] -thread_queue_size 1024 -i "
                                "[PIPE_IN_TBC-CHROMA-DECODER_CHROMA]"),
-                 QLatin1String("-thread_queue_size 1024 -i pipe:0"));
+                 QLatin1String("-i pipe:0"));
     line.replace(QLatin1String("-thread_queue_size 1024 -i [PIPE_IN_TBC-CHROMA-DECODER_LUMA]"),
-                 QLatin1String("-thread_queue_size 1024 -i pipe:0"));
+                 QLatin1String("-i pipe:0"));
     line.replace(QLatin1String("-f rawvideo -pix_fmt gray16le -framerate pal -video_size 1135x626 -thread_queue_size 1024 -i pal_vhs.tbc"),
-                 QLatin1String("-thread_queue_size 1024 -i pipe:0"));
+                 QLatin1String("-i pipe:0"));
     line.replace(QLatin1String("[0:v]extractplanes=y[y];[1:v]extractplanes=u+v[u][v];[y][u][v]mergeplanes=0x001020:format=yuv444p16le,"),
                  QLatin1String("[0:v]"));
     line.replace(QLatin1String("[0:v]il=l=i:c=i,"), QLatin1String("[0:v]"));
-    return line.split(QLatin1Char(' '));
+    // -thread_queue_size is an output option here (ffmpeg 9): before the
+    // output, which is "<path>" or "-f <fmt> <path>".
+    QStringList a = line.split(QLatin1Char(' '));
+    const int at = a.size() >= 3 && a[a.size() - 3] == QLatin1String("-f") ? a.size() - 3 : a.size() - 1;
+    a.insert(at, QStringLiteral("1024"));
+    a.insert(at, QStringLiteral("-thread_queue_size"));
+    return a;
 }
 
 QString diff(const QStringList &a, const QStringList &b)
@@ -271,7 +277,7 @@ void TestFfmpegArgs::audioTracksAndChapters()
     QVERIFY2(res.ok(), qPrintable(res.error));
     QCOMPARE(res.outputPath, QStringLiteral("/x/capture.mkv"));
     const QString expected = QStringLiteral(
-        "-hide_banner -loglevel error -progress pipe:2 -y -threads 4 -nostdin -thread_queue_size 1024 -i pipe:0 "
+        "-hide_banner -loglevel error -progress pipe:2 -y -threads 4 -nostdin -i pipe:0 "
         "-probesize 32 -analyzeduration 0 -f s24le -ar 48000 -ac 2 -i {AUDIO0} -probesize 32 -analyzeduration 0 -f s16le -ar 44100 -ac 1 -i {AUDIO1} -i %1 "
         "-filter_complex [0:v]setfield=bff,pad=ceil(iw/2)*2:ceil(ih/2)*2:(ow-iw)/2:(oh-ih)/2,format=yuv422p10le,"
         "setparams=range=tv:colorspace=bt470bg:color_primaries=bt470bg:color_trc=bt470bg[v_output] "
@@ -282,7 +288,7 @@ void TestFfmpegArgs::audioTracksAndChapters()
         "-metadata tbc_source_white_16b_ire=59417.60008049011 -metadata tbc_source_blanking_16b_ire=16384.0 "
         "-metadata tbc_export_chroma_gain=1.5 -metadata title=Tape§1 "
         "-metadata:s:a:0 title=HiFi -metadata:s:a:0 language=eng -metadata:s:a:1 title=Linear -channel_layout:a:1 mono "
-        "-shortest /x/capture.mkv").arg(r.ffmetadataPath);
+        "-shortest -thread_queue_size 1024 /x/capture.mkv").arg(r.ffmetadataPath);
     QStringList exp = expected.split(QLatin1Char(' '));
     for (QString &s : exp)
         s.replace(QChar(0x00A7), QLatin1Char(' '));

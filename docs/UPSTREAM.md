@@ -374,10 +374,13 @@ including the upstream quirk that an unconstrained variant such as
 automatic `tbc_*` metadata, MKV JSON attachment and checksum tee. Deliberate
 differences:
 
-- One video input, `-thread_queue_size N -i pipe:0`: a y4m stream that is
+- One video input, `-i pipe:0`: a y4m stream that is
   already the merged YUV444P16 (GRAY16 for luma only / 4fsc) from ChromaStage,
   so the graph starts with `[0:v]`. Upstream has two chroma-decoder pipes and
   `extractplanes`/`mergeplanes` (bit-identical: OutputWriter is per-plane).
+- `-thread_queue_size N` is an output option, right before the output file:
+  ffmpeg 9 no longer accepts it before an input ("cannot be applied to input
+  url pipe:0"); upstream puts it before each video input.
 - Raw 4fsc luma: ExportJob sends the two fields woven into one GRAY16 y4m frame
   (`A0:0`, unknown SAR, like rawvideo) instead of `-f rawvideo … -i <tbc>` +
   `il=l=i:c=i`; the woven frame equals `il`'s output.
