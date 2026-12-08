@@ -1193,10 +1193,19 @@ void MainWindow::addRecent(const QString &path)
 
 QStringList MainWindow::recentFiles() const
 {
+    // Files that no longer exist are dropped from the stored list too.
+    QSettings s;
+    const QStringList stored = s.value(QStringLiteral("recent/files")).toStringList();
     QStringList out;
-    for (const QString &f : QSettings().value(QStringLiteral("recent/files")).toStringList())
+    for (const QString &f : stored)
         if (QFileInfo::exists(f))
             out << f;
+    if (out.size() != stored.size()) {
+        if (out.isEmpty())
+            s.remove(QStringLiteral("recent/files"));
+        else
+            s.setValue(QStringLiteral("recent/files"), out);
+    }
     return out;
 }
 

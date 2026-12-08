@@ -287,16 +287,13 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     const int ovFrames = src->overviewFrames();
     bool allReady = true;
     // The top level maps to the full lane height; beyond it the column is
-    // limited and drawn red.
+    // limited (the meters, not the waveform, flag real clipping).
     const float gain = float(std::pow(10.0, -m_topDb / 20));
-    const QColor overCol(225, 60, 55);
     auto drawColumn = [&](int x, int c, float lo, float hi) {
         const int mid = area.top() + laneH * c + laneH / 2;
-        QColor col = c == 0 ? (dark ? QColor(90, 200, 140) : QColor(30, 140, 80))
+        const QColor col = c == 0 ? (dark ? QColor(90, 200, 140) : QColor(30, 140, 80))
                             : (dark ? QColor(110, 160, 240) : QColor(40, 90, 200));
         const float slo = lo * gain, shi = hi * gain;
-        if (m_topDb < 0 && (shi > 1.0001f || slo < -1.0001f))
-            col = overCol;
         p.setPen(col);
         p.drawLine(QPointF(area.left() + x, mid - std::clamp(shi, -1.f, 1.f) * laneH / 2),
                    QPointF(area.left() + x, mid - std::clamp(slo, -1.f, 1.f) * laneH / 2));
