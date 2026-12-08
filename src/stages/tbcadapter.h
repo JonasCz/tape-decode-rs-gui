@@ -23,6 +23,10 @@ namespace TbcAdapter {
 // Returns false (and sets *error) for an unknown system or invalid geometry.
 bool toVideoParameters(const VideoParams &in, TbcMetaData::VideoParameters &out, QString *error = nullptr);
 
+// System name to use for decoder selection: in.system, except "SECAM" when the
+// colour system is SECAM but the decoder reported "PAL" (workaround).
+QString effectiveSystemName(const VideoParams &in);
+
 // Colour subcarrier frequency TbcMetaData assigns to a system (mirrors the
 // VIDEO_SYSTEM_DEFAULTS table in upstream tbcmetadata.cpp).
 double subcarrierFrequency(VideoSystem system);

@@ -208,7 +208,7 @@ bool ChromaStage::configure(const VideoParams &videoParams, const ChromaOptions 
     m_separate = m_src.hasChroma;
     QString chromaDec = m_opts.decoder.trimmed();
     if (chromaDec.isEmpty())
-        chromaDec = defaultDecoder(m_src.system, m_separate);
+        chromaDec = defaultDecoder(TbcAdapter::effectiveSystemName(m_src), m_separate);
     QString lumaDec = m_opts.lumaDecoder.trimmed();
     if (lumaDec.isEmpty())
         lumaDec = QStringLiteral("mono");

@@ -41,14 +41,27 @@ static qint32 roundIre(double v)
     return static_cast<qint32>(std::llround(v));
 }
 
+QString effectiveSystemName(const VideoParams &in)
+{
+    // Workaround: the decoder writes "PAL" as the system for SECAM/MESECAM
+    // (upstream fix pending), which would select the PAL decoders. The colour
+    // system is reported correctly, so force SECAM from it, as passing
+    // --video-system secam --chroma-decoder secam to tbc-video-export does.
+    if (in.colorSystem.compare(QLatin1String("SECAM"), Qt::CaseInsensitive) == 0
+        && !in.system.contains(QLatin1String("SECAM"), Qt::CaseInsensitive))
+        return QStringLiteral("SECAM");
+    return in.system;
+}
+
 bool toVideoParameters(const VideoParams &in, TbcMetaData::VideoParameters &out, QString *error)
 {
     out = TbcMetaData::VideoParameters();
 
     VideoSystem system = NTSC;
-    if (in.system.trimmed().isEmpty() || !parseVideoSystemName(in.system, system)) {
+    const QString systemName = effectiveSystemName(in);
+    if (systemName.trimmed().isEmpty() || !parseVideoSystemName(systemName, system)) {
         if (error)
-            *error = QStringLiteral("unknown video system \"%1\"").arg(in.system);
+            *error = QStringLiteral("unknown video system \"%1\"").arg(systemName);
         return false;
     }
     if (!in.isValid()) {
