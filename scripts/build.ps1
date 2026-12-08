@@ -74,6 +74,9 @@ Run cmake @('-G', 'Ninja', '-S', $root, '-B', $BuildDir, "-DCMAKE_BUILD_TYPE=$Co
             "-DTDGUI_RUST_TARGET_CPU=$rustCpu", "-DRust_CARGO_TARGET=$rustTarget")
 Step 'Building'
 Run cmake @('--build', $BuildDir)
+# Qt plugins + MSYS2 runtime DLLs next to the program, so it also starts without MSYS2 on PATH
+Run powershell @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'deploy-build-windows.ps1'),
+                 '-BuildDir', $BuildDir, '-EnvBin', $envBin, '-Config', $Config)
 
 if (-not $SkipTests) {
     Step 'Running tests'
