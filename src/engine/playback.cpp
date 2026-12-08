@@ -112,6 +112,7 @@ void PlaybackController::stopAudio()
 
 void PlaybackController::enterBuffering()
 {
+    m_bufferedShown = 0;
     stopAudio();
     resetStallWatch();
     double target = 0;
@@ -168,6 +169,7 @@ void PlaybackController::wrap()
     m_wrapping = true;
     m_rebuffering = false;
     m_engine->seek(m_loopBegin);
+    m_bufferedShown = 0;
     resetStallWatch();
     setState(State::Buffering);
     emit looped(m_loopBegin);
@@ -178,8 +180,13 @@ void PlaybackController::tickBuffering()
     const int ahead = m_engine->framesBufferedAhead();
     double target = 0;
     const int needed = neededFrames(&target);
-    const double secured = needed > 0 ? std::min(target, target * ahead / needed) : target;
-    emit bufferingProgress(secured, target, ahead, needed);
+    // The seconds decoded ahead so far. Not scaled by `needed`: that follows
+    // the decode-speed estimate, and the count jumped up and down with it.
+    // Never shown going back while this buffering lasts.
+    const double R = frameRate();
+    const double decoded = R > 0 ? std::min(target, ahead / R) : 0.0;
+    m_bufferedShown = std::max(m_bufferedShown, decoded);
+    emit bufferingProgress(m_bufferedShown, target, ahead, needed);
     if (ahead >= needed) {
         startPlaying();
         return;

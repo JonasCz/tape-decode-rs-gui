@@ -436,6 +436,11 @@ void MainWindow::buildUi()
     }
     m_playState->setForegroundRole(QPalette::PlaceholderText);
     m_spinner = new BusySpinner;
+    {
+        QSizePolicy sp = m_spinner->sizePolicy();
+        sp.setRetainSizeWhenHidden(true); // the status text does not move when it shows
+        m_spinner->setSizePolicy(sp);
+    }
     m_spinner->hide();
     // The last errors stay reachable here after their message is gone.
     m_errorButton = new QToolButton;
@@ -650,8 +655,9 @@ void MainWindow::buildMenus()
     sb->setSpacing(10);
     sb->addWidget(m_messageLabel, 1);
     sb->addWidget(m_errorButton);
-    sb->addWidget(m_spinner);
     sb->addWidget(m_playState);
+    sb->addWidget(m_spinner); // right of the status text; its room kept while hidden
+
     m_transport->addWidget(statusBox);
     m_transport->addSeparator();
     // Quick Export (the same action as File > Quick Export: enabled state, shortcut, tooltip), then the panels.

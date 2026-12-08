@@ -59,8 +59,10 @@ public:
 
 signals:
     void stateChanged(State state);
-    // While buffering: the seconds of smooth playback secured so far (of
-    // `targetSeconds`), and the frames buffered / needed for that.
+    // While buffering: the seconds decoded ahead so far (of `targetSeconds`;
+    // only rising while one buffering lasts; playback may start before the
+    // target when decoding is fast enough to fill the rest while playing),
+    // and the frames buffered / needed to start.
     void bufferingProgress(double seconds, double targetSeconds, int buffered, int needed);
     // The buffer ran dry while playing: playback buffers again.
     void underrun();
@@ -89,6 +91,7 @@ private:
     State m_state = State::Stopped;
     double m_fps = 25;
     double m_bufferSeconds = 15;
+    double m_bufferedShown = 0; // seconds shown while buffering (never going back)
     bool m_rebuffering = false; // buffering after an underrun (not the initial Play)
     bool m_audioOn = false;
     bool m_loop = false;
