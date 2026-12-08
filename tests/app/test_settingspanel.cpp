@@ -136,6 +136,49 @@ private slots:
         m.setValue(QStringLiteral("no_comb"), true);
         QVERIFY(p.commandLineText().contains(QStringLiteral("--no-comb"))); // the CLI is unchanged
     }
+    // Luma-only decode forces the preview and export luma-only: shown ticked and
+    // greyed, the user's own choice untouched and restored afterwards.
+    void forcedValuesShownAndRestored()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        SettingsPanel p(&m);
+        auto boxFor = [&](const char *key) {
+            for (QCheckBox *b : p.findChildren<QCheckBox *>())
+                if (b->property("tdgui_key").toString() == QLatin1String(key))
+                    return b;
+            return static_cast<QCheckBox *>(nullptr);
+        };
+        QCheckBox *prev = boxFor("preview_luma_only");
+        QVERIFY(prev);
+        VideoParams vp;
+        vp.system = vp.colorSystem = QStringLiteral("NTSC");
+        QVERIFY(!prev->isChecked());
+        QVERIFY(prev->isEnabled());
+        m.setValue(QStringLiteral("skip_chroma"), true);
+        QVERIFY(!prev->isEnabled());
+        QVERIFY(prev->isChecked());
+        QVERIFY(!m.flag(QStringLiteral("preview_luma_only"))); // not persisted as the user's choice
+        QVERIFY(m.isDefault(QStringLiteral("preview_luma_only")));
+        QVERIFY(stageoptions::chroma(m, vp, true).blackAndWhite);
+        m.setValue(QStringLiteral("skip_chroma"), false);
+        QVERIFY(prev->isEnabled());
+        QVERIFY(!prev->isChecked());
+        QVERIFY(!stageoptions::chroma(m, vp, true).blackAndWhite);
+        // The user's own choice returns.
+        m.setValue(QStringLiteral("preview_luma_only"), true);
+        m.setValue(QStringLiteral("skip_chroma"), true);
+        m.setValue(QStringLiteral("skip_chroma"), false);
+        QVERIFY(prev->isChecked() && prev->isEnabled());
+        // A profile without colour forces "Luma-only decode" itself.
+        m.setContext(QStringLiteral("PAL"), false);
+        QCheckBox *skip = boxFor("skip_chroma");
+        QVERIFY(skip);
+        QVERIFY(!skip->isEnabled() && skip->isChecked());
+        QVERIFY(!m.flag(QStringLiteral("skip_chroma")));
+        m.setContext(QStringLiteral("PAL"), true);
+        QVERIFY(skip->isEnabled() && !skip->isChecked());
+    }
     // Machine-level settings: not in the panel, presets or Reset All.
     void machineSettings()
     {

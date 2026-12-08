@@ -41,7 +41,7 @@ ChromaOptions chroma(const SettingsModel &s, const VideoParams &vp, bool forPrev
     if (lumaOnlyDecode && !vp.hasChroma && vp.colorSystem.toUpper() == QLatin1String("MONOCHROME"))
         o.decoder = QStringLiteral("mono");
     if (forPreview) {
-        if (s.flag("preview_luma_only"))
+        if (s.effectiveFlag("preview_luma_only"))
             o.blackAndWhite = true;
         if (s.flag("preview_chroma_2d")) {
             QString d = o.decoder.isEmpty() ? ChromaStage::defaultDecoder(vp.colorSystem, vp.hasChroma) : o.decoder;

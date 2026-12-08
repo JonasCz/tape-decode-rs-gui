@@ -38,7 +38,7 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
     s->distance = st.value("export_mt_distance").toInt();
     s->chromaThreads = st.value("export_chroma_threads").toInt();
     s->chroma = stageoptions::chroma(st, vp, false);
-    const bool lumaOnly = st.flag("export_luma_only") || st.flag("skip_chroma")
+    const bool lumaOnly = st.effectiveFlag("export_luma_only") || st.flag("skip_chroma")
         || vp.colorSystem.toUpper() == QLatin1String("MONOCHROME");
     if (lumaOnly)
         s->chroma.blackAndWhite = true;

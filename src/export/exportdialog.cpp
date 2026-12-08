@@ -326,7 +326,7 @@ void ExportDialog::syncOptions()
             c->setEnabled(false);
             return;
         }
-        c->setChecked(sm->flag(key));
+        c->setChecked(sm->effectiveFlag(key));
         c->setEnabled(sm->isEnabled(key));
         const QString reason = sm->disabledReason(key);
         c->setToolTip(!sm->isEnabled(key) && !reason.isEmpty() ? reason : d->help);

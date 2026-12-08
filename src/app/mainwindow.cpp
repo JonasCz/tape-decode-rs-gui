@@ -1136,7 +1136,8 @@ void MainWindow::updateExportChoices()
     m_settings->setExternalDisabled(QStringLiteral("export_chapters"),
         m_timeline->markers().isEmpty()
             ? tr("No markers on the timeline: add them with M, the marker button under the timeline or its right-click menu")
-            : QString());
+            : QString(),
+        false);
 }
 
 void MainWindow::rememberSettings()

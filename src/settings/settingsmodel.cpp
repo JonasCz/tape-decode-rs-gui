@@ -283,10 +283,13 @@ void SettingsModel::applyLinks()
 {
     QSet<QString> disabled, hidden;
     QHash<QString, QString> reasons;
-    auto disable = [&](const QString &key, const QString &why) {
+    QHash<QString, QJsonValue> forced;
+    auto disable = [&](const QString &key, const QString &why, const QJsonValue &force = QJsonValue::Undefined) {
         if (def(key)) {
             disabled.insert(key);
             reasons.insert(key, why);
+            if (!force.isUndefined())
+                forced.insert(key, force);
         }
     };
     auto disableGroup = [&](const QString &group, const QString &why, const QStringList &except = {}) {
@@ -304,8 +307,10 @@ void SettingsModel::applyLinks()
         disableGroup(QStringLiteral("chroma_decode"), why);
         disableGroup(QStringLiteral("chroma_decoder"), why);
         if (!m_colour)
-            disable(QStringLiteral("skip_chroma"), why);
-        disable(QStringLiteral("export_luma_only"), why + tr(" — the export is luma only"));
+            disable(QStringLiteral("skip_chroma"), why, true);
+        // Luma-only decode leaves no chroma: the preview and export are luma only too.
+        disable(QStringLiteral("export_luma_only"), why + tr(" — the export is luma only"), true);
+        disable(QStringLiteral("preview_luma_only"), why + tr(" — the preview is luma only"), true);
     }
     // System-specific options.
     for (const QString &k : {QStringLiteral("ntscj"), QStringLiteral("ntsc_phase_comp")})
@@ -330,8 +335,9 @@ void SettingsModel::applyLinks()
     }
     for (auto it = m_external.begin(); it != m_external.end(); ++it)
         if (!disabled.contains(it.key()))
-            disable(it.key(), it.value());
-    if (disabled != m_disabled || hidden != m_hiddenByRule || reasons != m_reasons) {
+            disable(it.key(), it.value(), m_externalForced.value(it.key(), QJsonValue::Undefined));
+    if (disabled != m_disabled || hidden != m_hiddenByRule || reasons != m_reasons || forced != m_forced) {
+        m_forced = forced;
         m_disabled = disabled;
         m_hiddenByRule = hidden;
         m_reasons = reasons;
@@ -348,14 +354,21 @@ void SettingsModel::setProfileDefaults(const QJsonObject &defaults)
     emit stateChanged();
 }
 
-void SettingsModel::setExternalDisabled(const QString &key, const QString &reason)
+void SettingsModel::setExternalDisabled(const QString &key, const QString &reason, const QJsonValue &forced)
 {
-    if (m_external.value(key) == reason)
+    const QJsonValue f = reason.isEmpty() ? QJsonValue(QJsonValue::Undefined) : forced;
+    if (m_external.value(key) == reason && m_externalForced.value(key, QJsonValue::Undefined) == f)
         return;
-    if (reason.isEmpty())
+    if (reason.isEmpty()) {
         m_external.remove(key);
-    else
+        m_externalForced.remove(key);
+    } else {
         m_external.insert(key, reason);
+        if (f.isUndefined())
+            m_externalForced.remove(key);
+        else
+            m_externalForced.insert(key, f);
+    }
     applyLinks();
 }
 

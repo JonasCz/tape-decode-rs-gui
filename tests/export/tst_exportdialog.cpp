@@ -99,14 +99,25 @@ void TestExportDialog::optionsBoundToSettings()
     luma->setChecked(false);
     QCOMPARE(model.flag(QStringLiteral("export_luma_only")), false);
 
+    // Luma-only decode forces the export luma only: ticked and greyed, the
+    // user's own choice (unticked) untouched and back afterwards.
+    QVERIFY(!luma->isChecked() && luma->isEnabled());
+    model.setValue(QStringLiteral("skip_chroma"), true);
+    QVERIFY(luma->isChecked() && !luma->isEnabled());
+    QCOMPARE(model.flag(QStringLiteral("export_luma_only")), false);
+    model.setValue(QStringLiteral("skip_chroma"), false);
+    QVERIFY(!luma->isChecked() && luma->isEnabled());
+
     // Allowed choices and external disabling.
     model.setAllowedChoices(QStringLiteral("export_hwaccel"), {QStringLiteral("none"), QStringLiteral("vaapi")});
     QCOMPARE(hw->count(), 2);
-    model.setExternalDisabled(QStringLiteral("export_chapters"), QStringLiteral("No markers"));
+    model.setValue(QStringLiteral("export_chapters"), true);
+    model.setExternalDisabled(QStringLiteral("export_chapters"), QStringLiteral("No markers"), false);
     QVERIFY(!chapters->isEnabled());
+    QVERIFY(!chapters->isChecked()); // forced off while there are no markers
     QCOMPARE(chapters->toolTip(), QStringLiteral("No markers"));
     model.setExternalDisabled(QStringLiteral("export_chapters"), QString());
-    QVERIFY(chapters->isEnabled());
+    QVERIFY(chapters->isEnabled() && chapters->isChecked());
 
     // "More Export Settings…"
     QSignalSpy more(&d, &ExportDialog::moreSettingsRequested);

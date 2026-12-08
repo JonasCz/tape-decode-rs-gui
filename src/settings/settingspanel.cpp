@@ -402,7 +402,7 @@ void SettingsPanel::refreshValue(const QString &key)
     if (it == m_rows.end())
         return;
     const SettingDef *d = m_model->def(key);
-    const QJsonValue v = m_model->value(key);
+    const QJsonValue v = m_model->effectiveValue(key);
     const bool wasUpdating = m_updating;
     m_updating = true;
     QWidget *e = it->editor;
@@ -496,6 +496,15 @@ void SettingsPanel::refreshState()
                 spin->setEnabled(enabled && autoBox->isChecked() == autoBox->property("tdgui_inverted").toBool());
         refreshAutoDisplay(it.key());
     }
+    // Forced settings show the effective value; ones no longer forced return to the user's.
+    QSet<QString> forcedNow;
+    for (auto it = m_rows.begin(); it != m_rows.end(); ++it)
+        if (m_model->isForced(it.key()))
+            forcedNow.insert(it.key());
+    const QSet<QString> changed = forcedNow | m_shownForced;
+    m_shownForced = forcedNow;
+    for (const QString &k : changed)
+        refreshValue(k);
     applyFilter(m_filter->text());
     if (!m_helpKey.isEmpty())
         showHelp(m_helpKey);

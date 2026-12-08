@@ -93,7 +93,16 @@ public:
     QJsonValue profileDefault(const QString &key) const { return m_profileDefaults.value(key); }
     // State decided outside the model (e.g. no markers -> no chapters): a
     // non-empty reason disables the key; an empty one clears it.
-    void setExternalDisabled(const QString &key, const QString &reason);
+    // `forced` (when not undefined) is the value the key effectively has while
+    // disabled (see effectiveValue()).
+    void setExternalDisabled(const QString &key, const QString &reason, const QJsonValue &forced = QJsonValue::Undefined);
+    // A disabled setting can be forced to a value by another one (luma-only
+    // decode -> luma-only preview and export). The stored user value is left
+    // alone (it returns when the setting is enabled again); UIs show, and
+    // consumers use, the effective value.
+    bool isForced(const QString &key) const { return m_forced.contains(key); }
+    QJsonValue effectiveValue(const QString &key) const { return m_forced.contains(key) ? m_forced.value(key) : value(key); }
+    bool effectiveFlag(const QString &key) const { return effectiveValue(key).toBool(); }
     // Enum choices currently allowed (empty = all), e.g. the hardware encoders
     // the selected export profile has.
     void setAllowedChoices(const QString &key, const QStringList &choices);
@@ -123,6 +132,7 @@ private:
     bool m_colour = true;
     QSet<QString> m_disabled, m_hiddenByRule;
     QHash<QString, QString> m_reasons;
+    QHash<QString, QJsonValue> m_forced, m_externalForced;
     QHash<QString, QString> m_external;
     QHash<QString, QStringList> m_allowed;
     QJsonObject m_profileDefaults;

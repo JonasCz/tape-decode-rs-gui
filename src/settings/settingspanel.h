@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QWidget>
 
 #include "settings/rowlayout.h"
@@ -82,6 +83,7 @@ private:
     QLineEdit *m_filter = nullptr;
     QLabel *m_help = nullptr;
     QString m_helpKey;
+    QSet<QString> m_shownForced; // rows currently showing a forced (effective) value
     QHash<QString, Row> m_rows;
     QHash<QString, rowlayout::Section> m_groups;
     QLabel *m_noMatch = nullptr;
