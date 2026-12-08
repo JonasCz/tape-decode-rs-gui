@@ -55,7 +55,7 @@ void PreviewEngine::stopHelpers()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_helpersStop = true;
-        ++m_segGen;
+        newSegGenLocked();
     }
     m_cv.notify_all();
     for (auto &t : m_helpers)
@@ -522,6 +522,13 @@ void PreviewEngine::decodeGenChangedLocked()
         m_diskStore->clear(m_decodeGen);
 }
 
+void PreviewEngine::newSegGenLocked()
+{
+    ++m_segGen;
+    for (td::Cancel *c : m_segCancels)
+        c->trigger();
+}
+
 quint64 PreviewEngine::restoreFromDisk(quint64 target, quint64 jobGen)
 {
     std::shared_ptr<DiskFrameStore> store;
@@ -575,7 +582,7 @@ quint64 PreviewEngine::restoreFromDisk(quint64 target, quint64 jobGen)
     if (jobGen == m_jobGen && resume != target) {
         // The segment helpers take over after the main run's first fields
         // from where decoding goes on, not inside the restored frames.
-        ++m_segGen;
+        newSegGenLocked();
         m_segBoundary = resume + quint64(kMainFields * spf);
         m_segNext = m_segBoundary;
         m_cv.notify_all();
@@ -716,6 +723,10 @@ FramePtr PreviewEngine::nextToRenderLocked() const
 
 bool PreviewEngine::renderAheadLocked(std::unique_lock<std::mutex> &lock, int maxCount)
 {
+    // The frames after the old current one are probably not wanted any more:
+    // the wanted frame first (serviceWant()), as the render threads do.
+    if (m_deliveredSerial != m_wantSerial)
+        return false;
     int rendered = 0;
     while (rendered < maxCount) {
         const FramePtr f = nextToRenderLocked();
@@ -1109,7 +1120,7 @@ void PreviewEngine::startJobLocked(quint64 target)
     // playback buffer's start (PlaybackController::neededFrames()).
     m_decodeMeter.times.clear();
     m_renderMeter.times.clear();
-    ++m_segGen;
+    newSegGenLocked();
     const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
     m_segBoundary = target + quint64(kMainFields * spf);
     m_segNext = m_segBoundary;
@@ -1566,6 +1577,12 @@ bool PreviewEngine::helperWorkLocked() const
 {
     if (m_stop || m_helpersStop || m_paused || !m_source || !m_spec || !m_current)
         return false;
+    // A seek (or the shown frame with new settings) not delivered yet: the
+    // main run decodes it, and the helpers wait. They would read and decode
+    // after the seek target at the same time, and with many of them, on a
+    // spinning disk above all, delay the frame asked for by seconds.
+    if (m_deliveredSerial != m_wantSerial)
+        return false;
     const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
     const quint64 len = m_source->lengthSamples();
     if (len && m_segNext >= len)
@@ -1634,6 +1651,22 @@ void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segG
     if (!session)
         return;
     td::Cancel cancel;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (segGen != m_segGen)
+            return; // superseded while opening
+        m_segCancels.push_back(&cancel);
+    }
+    struct Unregister {
+        PreviewEngine *e;
+        td::Cancel *c;
+        ~Unregister()
+        {
+            std::lock_guard<std::mutex> lock(e->m_mutex);
+            auto &v = e->m_segCancels;
+            v.erase(std::remove(v.begin(), v.end(), c), v.end());
+        }
+    } unregister{this, &cancel};
     FieldPtr pendingFirst;
     std::shared_ptr<Frame> openFrame;
     int index = 0;

@@ -267,6 +267,7 @@ private:
     quint64 restoreFromDisk(quint64 target, quint64 jobGen);
     // A new decode generation (lock held): what the disk store holds is stale.
     void decodeGenChangedLocked();
+    void newSegGenLocked();
     void startJobLocked(quint64 target);
     void deliverLocked(const FramePtr &frame, const QImage &image);
     void stopWorker();
@@ -335,6 +336,9 @@ private:
     quint64 m_segNext = 0;       // next segment to hand out
     quint64 m_segRunId = 1ull << 62;
     int m_segActive = 0;
+    // Cancels of the segments being decoded: triggered when m_segGen moves
+    // on (newSegGenLocked()), so a superseded segment stops reading at once.
+    std::vector<td::Cancel *> m_segCancels;
 
     // Converge pass (two-stage seek)
     int m_convergeFields = 4;

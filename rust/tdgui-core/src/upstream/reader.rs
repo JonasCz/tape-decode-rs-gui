@@ -2,7 +2,7 @@
 // Upstream: third_party/tape-decode-rs/crates/tape-decode-cli/src/reader.rs
 // Upstream commit: a2206f011e35135526e9cb42c01570e5eb7ed42c
 // Local changes (each marked `// LOCAL:`):
-//   - none
+//   - `open_source` reads the file through `LargeReadFile` (large reads: many preview sessions on a spinning disk).
 // See docs/UPSTREAM.md.
 // END-PROVENANCE
 use std::fs::File;
@@ -192,7 +192,8 @@ pub trait SampleSource: Send {
 /// seekable file. Raw formats stream bytes directly; `Flac` is decoded by
 /// [`crate::flac`].
 pub fn open_source(file: File, format: SampleFormat) -> Result<Box<dyn SampleSource>> {
-    let source: Box<dyn MediaSource> = Box::new(file);
+    // LOCAL: large reads (crate::largeread), not 32 KB ones.
+    let source: Box<dyn MediaSource> = Box::new(crate::largeread::LargeReadFile::new(file));
     match format {
         SampleFormat::U8 => raw::<U8Sample>(source),
         SampleFormat::S8 => raw::<S8Sample>(source),

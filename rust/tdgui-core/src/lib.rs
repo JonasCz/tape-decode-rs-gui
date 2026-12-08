@@ -17,6 +17,7 @@ pub mod ffi;
 pub mod field;
 pub mod flacmeta;
 pub mod hifi;
+pub mod largeread;
 pub mod options;
 pub mod session;
 pub mod source;
