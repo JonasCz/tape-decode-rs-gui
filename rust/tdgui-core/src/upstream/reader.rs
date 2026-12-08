@@ -3,6 +3,7 @@
 // Upstream commit: a2206f011e35135526e9cb42c01570e5eb7ed42c
 // Local changes (each marked `// LOCAL:`):
 //   - `open_source` reads the file through `LargeReadFile` (large reads: many preview sessions on a spinning disk).
+//   - `open_source_cancellable`: `open_source` whose disk reads fail once a cancel flag is raised.
 // See docs/UPSTREAM.md.
 // END-PROVENANCE
 use std::fs::File;
@@ -192,8 +193,17 @@ pub trait SampleSource: Send {
 /// seekable file. Raw formats stream bytes directly; `Flac` is decoded by
 /// [`crate::flac`].
 pub fn open_source(file: File, format: SampleFormat) -> Result<Box<dyn SampleSource>> {
+    open_source_cancellable(file, format, None)
+}
+
+// LOCAL: like `open_source`; reading the file fails once `cancel` is raised.
+pub fn open_source_cancellable(
+    file: File,
+    format: SampleFormat,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Box<dyn SampleSource>> {
     // LOCAL: large reads (crate::largeread), not 32 KB ones.
-    let source: Box<dyn MediaSource> = Box::new(crate::largeread::LargeReadFile::new(file));
+    let source: Box<dyn MediaSource> = Box::new(crate::largeread::LargeReadFile::with_cancel(file, cancel));
     match format {
         SampleFormat::U8 => raw::<U8Sample>(source),
         SampleFormat::S8 => raw::<S8Sample>(source),

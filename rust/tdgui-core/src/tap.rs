@@ -266,6 +266,9 @@ struct Shared {
     /// Signalled when the forerunner may read on (demand, horizon, reserve or
     /// reader progress moved; stop).
     more_work: Condvar,
+    /// Raised with `State::stop`: the forerunner's read in progress stops at
+    /// its next disk read (a stopped tap leaves the disk to the next one).
+    stopped: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -290,6 +293,7 @@ impl Shared {
     fn stop(&self) {
         let mut state = self.lock();
         state.stop = true;
+        self.stopped.store(true, Ordering::Relaxed);
         self.more_work.notify_all();
         self.data_ready.notify_all();
     }
@@ -325,6 +329,7 @@ impl InputTap {
             }),
             data_ready: Condvar::new(),
             more_work: Condvar::new(),
+            stopped: Arc::new(AtomicBool::new(false)),
         });
         let runner = Arc::clone(&shared);
         let source = source.clone();
@@ -401,7 +406,7 @@ fn forerun(shared: &Shared, source: &SourceDesc, start: u64) {
     let mut blocks = 0u64;
     let opened = (|| -> Result<(DecodeReader, Packing)> {
         let packing = Packing::for_source(source);
-        let mut reader = source.open_reader()?;
+        let mut reader = source.open_reader_cancellable(Some(Arc::clone(&shared.stopped)))?;
         if start > 0 {
             reader.seek_samples(start)?;
         }

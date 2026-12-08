@@ -334,9 +334,10 @@ std::unique_ptr<Session> Session::open(const SourcePtr &source, const SpecPtr &s
                                        const TapPtr &tap, const Cancel *cancel)
 {
     char *err = nullptr;
-    td_session *h = tap ? td_session_open_tap(source->handle(), spec->handle(), tap->handle(), startSample,
-                                              cancel ? cancel->handle() : nullptr, &err)
-                        : td_session_open(source->handle(), spec->handle(), startSample, &err);
+    // With a cancel, the session's own reads from the disk stop too once it is raised.
+    td_session *h = tap || cancel ? td_session_open_tap(source->handle(), spec->handle(), tap ? tap->handle() : nullptr,
+                                                        startSample, cancel ? cancel->handle() : nullptr, &err)
+                                  : td_session_open(source->handle(), spec->handle(), startSample, &err);
     if (!h) {
         const QString e = takeString(err);
         if (error)

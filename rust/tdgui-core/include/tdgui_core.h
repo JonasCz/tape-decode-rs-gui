@@ -414,10 +414,12 @@ struct td_session *td_session_open_seek(const struct td_source *source,
 /**
  * Like `td_session_open`, but the session reads its input from `tap` (shared
  * with other sessions) instead of opening its own reader, as long as the tap
- * still holds the samples the decoder starts at; otherwise it opens its own.
- * `cancel` (may be NULL) is the flag later passed to `td_session_next`: it
- * also interrupts a wait for samples the tap has not read yet (the call then
- * returns what it has, as on a cancel). The tap must outlive the session.
+ * still holds the samples the decoder starts at; otherwise (or with a NULL
+ * `tap`) it opens its own. `cancel` (may be NULL) is the flag later passed to
+ * `td_session_next`: it also interrupts a wait for samples the tap has not
+ * read yet and the session's own reads from the disk (the call then returns
+ * what it has, as on a cancel; opening fails when it is raised before). The
+ * tap must outlive the session.
  */
 struct td_session *td_session_open_tap(const struct td_source *source,
                                        const struct td_spec *spec,

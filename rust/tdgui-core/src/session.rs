@@ -43,22 +43,24 @@ impl Session {
         start_sample: u64,
         cancel: Option<&AtomicBool>,
     ) -> Result<Self> {
-        Self::open_with(source, spec, start_sample, cancel, None)
+        Self::open_with(source, spec, start_sample, cancel, None, None)
     }
 
     /// Like [`Session::open`], reading the input from `tap` (one sequential
     /// reader shared by several sessions) instead of a reader of its own,
-    /// unless the tap no longer holds the samples from `start_sample` on
-    /// (then it opens its own). `cancel` also interrupts a read waiting for
-    /// the tap: [`Session::next`] then returns what it has, as on a cancel.
+    /// unless there is none or it no longer holds the samples from
+    /// `start_sample` on (then it opens its own). Once `cancel` is raised,
+    /// reads stop: waiting for the tap, and reading the disk (an own reader;
+    /// opening fails then). [`Session::next`] then returns what it has, as on
+    /// a cancel.
     pub fn open_tap(
         source: &SourceDesc,
         spec: &Spec,
         start_sample: u64,
-        tap: &InputTap,
+        tap: Option<&InputTap>,
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<Self> {
-        Self::open_with(source, spec, start_sample, cancel.as_deref(), Some((tap, cancel.clone())))
+        Self::open_with(source, spec, start_sample, cancel.as_deref(), tap, cancel.clone())
     }
 
     fn open_with(
@@ -66,18 +68,19 @@ impl Session {
         spec: &Spec,
         start_sample: u64,
         cancel: Option<&AtomicBool>,
-        tap: Option<(&InputTap, Option<Arc<AtomicBool>>)>,
+        tap: Option<&InputTap>,
+        reader_cancel: Option<Arc<AtomicBool>>,
     ) -> Result<Self> {
         let decoder_spec: Arc<DecoderSpec> = spec.preview_spec(source, start_sample, cancel)?;
         let mut decoder = Decoder::new(Arc::clone(&decoder_spec), start_sample);
         // An empty window does no work and reports the first sample needed.
         let first_needed = decoder.decode(&[], 0, false).0;
-        let tapped = tap.and_then(|(tap, cancel)| tap.reader(first_needed, cancel).ok());
+        let tapped = tap.and_then(|tap| tap.reader(first_needed, reader_cancel.clone()).ok());
         let uses_tap = tapped.is_some();
         let reader = match tapped {
             Some(reader) => DecodeReader::new(Box::new(reader)),
             None => {
-                let mut reader = source.open_reader()?;
+                let mut reader = source.open_reader_cancellable(reader_cancel)?;
                 reader.seek_samples(first_needed)?;
                 reader
             }
@@ -166,8 +169,11 @@ impl Session {
             }
             match self.step() {
                 Ok(()) => {}
-                // A cancel noticed while waiting for the input tap.
-                Err(error) if is_interrupted(&error) => return Ok(out),
+                // A cancel noticed while waiting for the input tap, or
+                // reading the disk (the read fails then).
+                Err(error) if is_interrupted(&error) || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) => {
+                    return Ok(out)
+                }
                 Err(error) => return Err(error),
             }
         }

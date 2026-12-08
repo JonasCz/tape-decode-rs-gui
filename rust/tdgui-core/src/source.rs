@@ -3,11 +3,13 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use anyhow::{bail, Context as _, Result};
 
 use crate::flacmeta::read_flac_info;
-use crate::reader::{open_source, DecodeReader, SampleFormat};
+use crate::reader::{open_source_cancellable, DecodeReader, SampleFormat};
 
 /// Input sample rates the decoder accepts, in Hz (tape-decode `INPUT_RATE_MHZ`).
 pub const RF_HZ_RANGE: std::ops::RangeInclusive<f64> = 2.0e6..=1000.0e6;
@@ -182,9 +184,15 @@ impl SourceDesc {
 
     /// A new, independent reader positioned at sample 0.
     pub fn open_reader(&self) -> Result<DecodeReader> {
+        self.open_reader_cancellable(None)
+    }
+
+    /// Like [`SourceDesc::open_reader`]; its reads from the disk fail once
+    /// `cancel` is raised (a reader superseded by a seek stops reading).
+    pub fn open_reader_cancellable(&self, cancel: Option<Arc<AtomicBool>>) -> Result<DecodeReader> {
         let file = File::open(&self.path)
             .with_context(|| format!("failed to open input {}", self.path.display()))?;
-        Ok(DecodeReader::new(open_source(file, self.format.sample_format())?))
+        Ok(DecodeReader::new(open_source_cancellable(file, self.format.sample_format(), cancel)?))
     }
 
     /// The rate in MHz, as `DecodeRequest::inputfreq` takes it.

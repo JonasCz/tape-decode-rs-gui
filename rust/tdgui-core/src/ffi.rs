@@ -669,10 +669,12 @@ pub unsafe extern "C" fn td_session_open_seek(
 
 /// Like `td_session_open`, but the session reads its input from `tap` (shared
 /// with other sessions) instead of opening its own reader, as long as the tap
-/// still holds the samples the decoder starts at; otherwise it opens its own.
-/// `cancel` (may be NULL) is the flag later passed to `td_session_next`: it
-/// also interrupts a wait for samples the tap has not read yet (the call then
-/// returns what it has, as on a cancel). The tap must outlive the session.
+/// still holds the samples the decoder starts at; otherwise (or with a NULL
+/// `tap`) it opens its own. `cancel` (may be NULL) is the flag later passed to
+/// `td_session_next`: it also interrupts a wait for samples the tap has not
+/// read yet and the session's own reads from the disk (the call then returns
+/// what it has, as on a cancel; opening fails when it is raised before). The
+/// tap must outlive the session.
 #[no_mangle]
 pub unsafe extern "C" fn td_session_open_tap(
     source: *const td_source,
@@ -685,10 +687,10 @@ pub unsafe extern "C" fn td_session_open_tap(
     guard(err_out, std::ptr::null_mut(), || {
         let source = handle(source, "source")?;
         let spec = handle(spec, "spec")?;
-        let tap = handle(tap, "tap")?;
+        let tap = tap.as_ref().map(|t| &t.0);
         check_same_rate(source, spec)?;
         let cancel = cancel.as_ref().map(|c| Arc::clone(&c.0));
-        let session = Session::open_tap(&source.0, &spec.0, start_sample, &tap.0, cancel)?;
+        let session = Session::open_tap(&source.0, &spec.0, start_sample, tap, cancel)?;
         Ok(Box::into_raw(Box::new(td_session(session))))
     })
 }

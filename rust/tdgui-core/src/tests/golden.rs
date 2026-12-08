@@ -137,7 +137,7 @@ fn check_tap_sessions(source: &SourceDesc, spec: &Spec, starts: &[u64]) {
     tap.set_horizon(source.len_samples);
     for &start in starts {
         let mut own = Session::open(source, spec, start, None).unwrap();
-        let mut tapped = Session::open_tap(source, spec, start, &tap, None).unwrap();
+        let mut tapped = Session::open_tap(source, spec, start, Some(&tap), None).unwrap();
         assert!(tapped.uses_tap(), "session from {start} did not read from the tap");
         let a = own.next(6, 0, None).unwrap();
         let b = tapped.next(6, 0, None).unwrap();

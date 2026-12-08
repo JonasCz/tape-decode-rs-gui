@@ -212,14 +212,22 @@ StorageKind PreviewEngine::inputStorage() const
     return m_storage;
 }
 
+bool PreviewEngine::tapCoversLocked(quint64 start) const
+{
+    if (!m_tap)
+        return false;
+    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
+    const td::Tap::Info i = m_tap->info();
+    return start >= i.start + td::Tap::leadSamples() && start <= i.frontier + quint64(kTapContiguousFields * spf);
+}
+
 td::TapPtr PreviewEngine::acquireTapLocked(quint64 start)
 {
     if (!m_seqRead || !m_source)
         return nullptr;
-    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
     if (m_tap) {
-        const td::Tap::Info i = m_tap->info();
-        if (start >= i.start + td::Tap::leadSamples() && start <= i.frontier + quint64(kTapContiguousFields * spf)) {
+        if (tapCoversLocked(start)) {
+            const td::Tap::Info i = m_tap->info();
             if (debugEngine())
                 qDebug("tap: job at %llu reuses the tap [%llu, %llu) (%llu MB)", start, i.start, i.frontier, i.bufferedBytes >> 20);
             updateTapReserveLocked();
@@ -1246,9 +1254,20 @@ void PreviewEngine::startJobLocked(quint64 target)
     if (m_cancel)
         m_cancel->trigger();
     // The converge pass of the old job reads on its own: stop it before it
-    // competes with the new job for the disk.
+    // competes with the new job for the disk (the cancel also stops a read
+    // in progress, at its next block).
     if (m_convCancel)
         m_convCancel->trigger();
+    // An input tap this job cannot use stops reading now, not when the old
+    // run has wound down and the new one opens its own (acquireTapLocked()).
+    const quint64 warm = quint64(kFastWarmupFields * spf);
+    const quint64 runStart = target > warm ? target - warm : 0;
+    if (m_tap && !tapCoversLocked(runStart)) {
+        if (debugEngine())
+            qDebug("tap: stopped (a job at %llu)", target);
+        m_tap->stop();
+        m_tap.reset();
+    }
 }
 
 // --- UI-thread API ---------------------------------------------------------
@@ -2029,7 +2048,8 @@ void PreviewEngine::convergeRange(quint64 from, quint64 to, quint64 gen)
         }
     } unregister{this};
     QString error;
-    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), from, &error);
+    // The cancel also stops its reads from the disk: a seek meanwhile has the disk to itself.
+    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), from, &error, nullptr, &cancel);
     if (!session)
         return;
     FieldPtr pendingFirst;

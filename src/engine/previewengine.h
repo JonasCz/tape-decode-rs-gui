@@ -289,6 +289,8 @@ private:
     void decodeGenChangedLocked();
     void newSegGenLocked();
     void startJobLocked(quint64 target);
+    // Whether the input tap holds (or reads on to) a run starting at `start`.
+    bool tapCoversLocked(quint64 start) const;
     // Sequential read-ahead (lock held): the tap for a main run starting at
     // `start` (the current one when it holds `start` or is about to reach
     // it, else a new one; the old one is stopped), and the tap's reserve

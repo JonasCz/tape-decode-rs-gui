@@ -33,7 +33,7 @@ commit in a header between `UPSTREAM-PROVENANCE` and `END-PROVENANCE`.
 
 | Local file | Upstream file | Kind | Local changes | Why |
 |---|---|---|---|---|
-| `reader.rs` | `crates/tape-decode-cli/src/reader.rs` | copy | `open_source` wraps the file in the local `largeread::LargeReadFile` | Raw readers + `SampleSource`/`DecodeReader` (D2); large reads keep many parallel preview sessions fast on a spinning disk (symphonia reads 32 KB at a time). |
+| `reader.rs` | `crates/tape-decode-cli/src/reader.rs` | copy | `open_source` wraps the file in the local `largeread::LargeReadFile`; added `open_source_cancellable` (disk reads fail once a cancel flag is raised) | Raw readers + `SampleSource`/`DecodeReader` (D2); large reads keep many parallel preview sessions fast on a spinning disk (symphonia reads 32 KB at a time); a session or tap superseded by a seek stops reading at once. |
 | `flac.rs` | `crates/tape-decode-cli/src/flac.rs` | copy | `StreamInfoTotalHidden` wrapper; STREAMINFO parser appended | MISRC FLAC (D1; length rules in the local `flacmeta.rs`). |
 | `metadata.rs` | `crates/tape-decode-cli/src/metadata.rs` | copy | none | `.tbc.json` `videoParameters`/`pcmAudioParameters` (D2). |
 | `fields_match.rs` | `crates/tape-decode-cli/src/fields_match.rs` | copy | none | MSRE used by the MT stitch (D2). |
