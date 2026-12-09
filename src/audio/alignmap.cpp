@@ -209,6 +209,10 @@ void FieldAudioRenderer::render(const FieldSpan &span, QVector<float> &out)
         srcLen += miss;
     }
     const double ratio = double(span.outLen) / std::max(1e-9, srcLen);
+    // Step to the span's ratio: libsamplerate would otherwise ramp from the
+    // previous span's ratio, and consume a slightly different number of
+    // frames than srcLen, an error that accumulates into an A/V drift.
+    src_set_ratio(static_cast<SRC_STATE *>(m_src), ratio);
     long done = 0;
     while (done < span.outLen) {
         const long n = src_callback_read(static_cast<SRC_STATE *>(m_src), ratio, span.outLen - done,

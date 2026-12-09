@@ -128,6 +128,47 @@ private slots:
         qDebug() << "batched vs continuous SNR" << snr << "dB";
         QVERIFY(snr > 40);
     }
+    void renderDoesNotDriftOverLongRuns()
+    {
+        // Thousands of fields of jittery spacing: the rendered audio must stay
+        // where the spans put it, not slowly drift away.
+        const double rate = 48000, f = 10.0;
+        auto src = std::make_shared<ToneSource>(rate, 1, qint64(rate * 1000), f);
+        AlignParams p;
+        AlignMap m(p, rate);
+        const int n = 20000;
+        QVector<quint64> locs;
+        quint32 seed = 1;
+        for (int i = 0; i < n; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            const double jitter = (double(seed >> 8) / double(1 << 24) - 0.5) * 4000.0;
+            locs << quint64(40000000 + qint64(i) * 801500 + std::llround(20000.0 * std::sin(i / 9.0) + jitter));
+        }
+        const auto spans = m.spans(locs, 0, 0);
+        FieldAudioRenderer r(src);
+        QVector<float> out;
+        for (const auto &s : spans)
+            r.render(s, out);
+        // Time error over fields [a, b): fit the phase offset of the tone.
+        auto offsetMs = [&](int a, int b) {
+            double num = 0, den = 0;
+            qint64 j = 0;
+            for (int k = 0; k < a; ++k)
+                j += spans[k].outLen;
+            for (int k = a; k < b; ++k) {
+                const auto &s = spans[k];
+                for (int u = 0; u < s.outLen; ++u, ++j) {
+                    const double th = 2 * M_PI * f * (s.srcStart + s.srcLen * u / s.outLen) / rate;
+                    num += (out[j] - 0.5 * std::sin(th)) * std::cos(th);
+                    den += 0.5 * std::cos(th) * std::cos(th);
+                }
+            }
+            return num / den / (2 * M_PI * f) * 1000.0;
+        };
+        const double start = offsetMs(50, 250), end = offsetMs(n - 200, n);
+        qDebug() << "offset start" << start << "ms end" << end << "ms";
+        QVERIFY(std::abs(end - start) < 0.05);
+    }
     static QVector<quint64> locate(const QVector<QPair<double, bool>> &fields)
     {
         // Fields given in field slots (800000 RF samples) and duplicate flags.
