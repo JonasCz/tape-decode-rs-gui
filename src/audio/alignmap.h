@@ -45,6 +45,43 @@ private:
     double m_nominal;
 };
 
+// Assigns each field of a decoded stream the RF position its audio is taken
+// from. Normally that is the field's fileLoc. Where the decoder skipped a
+// field it writes a duplicate (carrying the location of the field it repeats)
+// and the fields around it sit off their regular slots; when such a stretch
+// holds as many output fields as it spans field slots of RF time, its fields
+// take consecutive slots instead, so the audio stays continuous (a jump or a
+// repeat would break it). Otherwise real fields keep their fileLoc and a
+// duplicate takes the slot after the field before it.
+class FieldAudioLocator
+{
+public:
+    explicit FieldAudioLocator(double nominalRfPerField);
+    void push(quint64 fileLoc, bool duplicate);
+    // Resolve every pushed field (end of stream).
+    void finish();
+    // Leading pushed fields whose position is known.
+    int resolved() const { return m_resolved; }
+    // Position of pushed field `i` (counted from the oldest kept); i < resolved().
+    quint64 at(int i) const { return m_out[i]; }
+    // Forget the oldest `n` fields (all resolved).
+    void drop(int n);
+    // The latest regular field spacing (RF samples).
+    double spacing() const { return m_spacing; }
+
+private:
+    void resolve(bool final);
+    bool regular(quint64 from, quint64 to) const;
+    void assign(int i, quint64 loc);
+    double m_nominal;
+    double m_spacing;
+    quint64 m_last = 0; // position of the last resolved field (0: none yet)
+    QVector<quint64> m_locs;
+    QVector<bool> m_dup;
+    QVector<quint64> m_out;
+    int m_resolved = 0;
+};
+
 // Streams field spans through a band-limited resampler (libsamplerate).
 // Contiguous spans are resampled seamlessly; a discontinuity (gap, drop,
 // duplicate) restarts the converter with a short fade-in.

@@ -25,15 +25,19 @@ QVector<FieldSpan> AlignMap::spans(const QVector<quint64> &fileLocs, quint64 nex
     QVector<FieldSpan> out;
     out.reserve(fileLocs.size());
     const double lo = m_nominal * 2.0 / 3.0, hi = m_nominal * 4.0 / 3.0;
+    auto plausible = [&](quint64 a, quint64 b) { return b > a && double(b - a) >= lo && double(b - a) <= hi; };
     for (int i = 0; i < fileLocs.size(); ++i) {
         const double loc = double(fileLocs[i]);
         const quint64 nxt = i + 1 < fileLocs.size() ? fileLocs[i + 1] : nextLoc;
+        const quint64 prv = i > 0 ? fileLocs[i - 1] : prevLoc;
+        // The distance to the next field; when that is unknown (or a gap),
+        // the distance from the previous one, which tracks the tape speed far
+        // better than the nominal length.
         double len = m_nominal;
-        if (nxt > fileLocs[i]) {
-            const double d = double(nxt - fileLocs[i]);
-            if (d >= lo && d <= hi)
-                len = d;
-        }
+        if (plausible(fileLocs[i], nxt))
+            len = double(nxt - fileLocs[i]);
+        else if (plausible(prv, fileLocs[i]))
+            len = double(fileLocs[i] - prv);
         FieldSpan s;
         s.srcStart = rfToSource(loc);
         s.srcLen = len * (m_srcRate / m_p.rfRate);
@@ -48,6 +52,98 @@ QVector<FieldSpan> AlignMap::spans(const QVector<quint64> &fileLocs, quint64 nex
         out.push_back(s);
     }
     return out;
+}
+
+// --- FieldAudioLocator --------------------------------------------------------
+
+namespace {
+// Longest irregular stretch (in fields) that is re-slotted as a whole.
+constexpr int kMaxStretch = 16;
+}
+
+FieldAudioLocator::FieldAudioLocator(double nominalRfPerField) : m_nominal(nominalRfPerField), m_spacing(nominalRfPerField) {}
+
+void FieldAudioLocator::push(quint64 fileLoc, bool duplicate)
+{
+    m_locs << fileLoc;
+    m_dup << duplicate;
+    m_out << 0;
+    resolve(false);
+}
+
+void FieldAudioLocator::finish()
+{
+    resolve(true);
+}
+
+void FieldAudioLocator::drop(int n)
+{
+    n = std::min(n, m_resolved);
+    m_locs.remove(0, n);
+    m_dup.remove(0, n);
+    m_out.remove(0, n);
+    m_resolved -= n;
+}
+
+bool FieldAudioLocator::regular(quint64 from, quint64 to) const
+{
+    if (to <= from)
+        return false;
+    const double d = double(to - from);
+    return d >= m_nominal * 2.0 / 3.0 && d <= m_nominal * 4.0 / 3.0;
+}
+
+void FieldAudioLocator::assign(int i, quint64 loc)
+{
+    if (!m_dup[i] && m_last && regular(m_last, loc))
+        m_spacing = double(loc - m_last);
+    m_out[i] = loc;
+    m_last = loc;
+}
+
+void FieldAudioLocator::resolve(bool final)
+{
+    const int n = m_locs.size();
+    while (m_resolved < n) {
+        const int i = m_resolved;
+        if (!m_last || (!m_dup[i] && regular(m_last, m_locs[i]))) {
+            assign(i, m_dup[i] && m_last ? m_last + quint64(std::llround(m_spacing)) : m_locs[i]);
+            ++m_resolved;
+            continue;
+        }
+        // An irregular stretch starts here: it ends at the first real field
+        // that sits regularly after the real field before it.
+        int end = -1;
+        quint64 prevReal = m_last;
+        for (int k = i; k < n && k < i + kMaxStretch; ++k) {
+            if (m_dup[k])
+                continue;
+            if (k > i && regular(prevReal, m_locs[k])) {
+                end = k;
+                break;
+            }
+            prevReal = m_locs[k];
+        }
+        if (end < 0 && !final && n < i + kMaxStretch)
+            return; // wait for the end of the stretch
+        if (end >= 0) {
+            const int m = end - i + 1;
+            const double span = m_locs[end] > m_last ? double(m_locs[end] - m_last) : 0;
+            if (std::abs(span - m * m_spacing) <= m_spacing / 3.0) {
+                // As many fields as field slots: consecutive slots.
+                const quint64 from = m_last;
+                for (int k = 0; k < m; ++k)
+                    m_out[i + k] = from + quint64(std::llround(span * (k + 1) / m));
+                m_last = m_locs[end];
+                m_resolved = end + 1;
+                continue;
+            }
+        }
+        // A real gap or an unmatched stretch: positions as decoded, one field
+        // at a time.
+        assign(i, m_dup[i] ? m_last + quint64(std::llround(m_spacing)) : m_locs[i]);
+        ++m_resolved;
+    }
 }
 
 // --- FieldAudioRenderer -------------------------------------------------------
@@ -97,13 +193,22 @@ void FieldAudioRenderer::render(const FieldSpan &span, QVector<float> &out)
     if (span.outLen <= 0)
         return;
     bool fadeIn = false;
-    if (std::abs(span.srcStart - m_expected) > 1.0) {
+    // Source frames to consume: the span, measured from where the converter is.
+    double srcLen = span.srcLen;
+    const double miss = span.srcStart - m_expected;
+    if (std::abs(miss) > std::max(1.0, 0.02 * span.srcLen)) {
         // Discontinuity: restart the converter at the span start.
         src_reset(static_cast<SRC_STATE *>(m_src));
         m_readPos = qint64(std::floor(span.srcStart));
+        srcLen += span.srcStart - double(m_readPos);
         fadeIn = m_expected > -1e299;
+    } else {
+        // Contiguous within a small mismatch (an estimated field length, tape
+        // speed changes): absorb it in this span instead of restarting (a
+        // click) or ignoring it (it would accumulate into an A/V drift).
+        srcLen += miss;
     }
-    const double ratio = double(span.outLen) / std::max(1e-9, span.srcLen);
+    const double ratio = double(span.outLen) / std::max(1e-9, srcLen);
     long done = 0;
     while (done < span.outLen) {
         const long n = src_callback_read(static_cast<SRC_STATE *>(m_src), ratio, span.outLen - done,

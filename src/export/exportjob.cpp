@@ -21,10 +21,12 @@ struct ExportFrame
 {
     FieldPtr first, second;
     // A black frame filling a stretch without fields (no signal): no fields,
-    // nominal RF positions for its two fields (audio spans).
+    // nominal RF positions for its two fields.
     bool black = false;
+    // RF positions the fields' audio is taken from (FieldAudioLocator: the
+    // fileLoc, except around a field the decoder skipped).
     quint64 loc0 = 0, loc1 = 0;
-    quint64 begin() const { return black ? loc0 : first->fileLoc; }
+    quint64 begin() const { return loc0; }
 };
 
 // Pool of configured ChromaStage instances, one per worker.
@@ -358,6 +360,8 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
     bool haveRealFrame = false;         // a decoded frame was queued
     quint64 nextExpected = 0;           // RF position the next frame should start at
     const double spf = std::max(1000.0, vp.rfSamplesPerField);
+    FieldAudioLocator locator(spf);     // audio locations of pendingFields
+    quint64 lastAudioLoc = 0;           // audio location of the last written field
     bool eof = false;
     bool failed = false;
 
@@ -370,22 +374,19 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
             const ExportFrame &f = frames[i];
             if (res.frames == 0)
                 res.firstFileLoc = f.begin();
-            QVector<quint64> locs;
-            if (f.black)
-                locs << f.loc0 << f.loc1;
-            else {
-                locs << f.first->fileLoc;
-                if (f.second)
-                    locs << f.second->fileLoc;
-            }
+            QVector<quint64> locs{f.loc0};
+            if (f.black || f.second)
+                locs << f.loc1;
             if (f.black)
                 res.blackFrames++;
             for (int t = 0; t < nAudio; ++t) {
-                // Next field location: from the following frame if known (gap detection inside the map).
+                // Next field location: from the following frame if known (gap
+                // detection inside the map; unknown at the end of a batch,
+                // where the map continues the previous field spacing).
                 quint64 nextLoc = 0;
                 if (i + 1 < frames.size())
                     nextLoc = frames[i + 1].begin();
-                const auto spans = maps[size_t(t)].spans(locs, nextLoc, outFieldIndex);
+                const auto spans = maps[size_t(t)].spans(locs, nextLoc, outFieldIndex, lastAudioLoc);
                 QVector<float> pcm;
                 for (const auto &s : spans)
                     renderers[size_t(t)]->render(s, pcm);
@@ -403,6 +404,7 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                 return false;
             }
             outFieldIndex += locs.size();
+            lastAudioLoc = locs.last();
             bool anyDropout = false;
             for (const FieldPtr &fp : {f.first, f.second}) {
                 if (!fp)
@@ -512,7 +514,7 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
         int consumed = 0;
         for (const auto &p : pairs) {
             const int last = std::max(p.first, p.second);
-            if (!final && last >= pendingFields.size() - 3)
+            if (!final && (last >= pendingFields.size() - 3 || last >= locator.resolved()))
                 break;
             ExportFrame f;
             f.first = p.first >= 0 && p.first < pendingFields.size() ? pendingFields[p.first] : nullptr;
@@ -539,6 +541,8 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                 // their metadata from a real frame.
                 stages.setBlankTemplate(f.first, f.second);
             }
+            f.loc0 = locator.at(p.first);
+            f.loc1 = locator.at(p.second);
             if (m_s.fillNoSignal) {
                 // A stretch of a frame and a half or more without fields (no
                 // signal: before the decoder first locked, or a gap) becomes
@@ -546,7 +550,7 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                 // length and the sidecar audio stays continuous.
                 const double frameLen = 2.0 * spf;
                 const quint64 from = haveRealFrame ? nextExpected : inS;
-                const quint64 to = f.first->fileLoc;
+                const quint64 to = f.loc0;
                 if (to > from && double(to - from) >= 1.5 * frameLen) {
                     const qint64 n = qint64(std::floor(double(to - from) / frameLen));
                     for (qint64 k = 0; k < n; ++k) {
@@ -561,11 +565,13 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                 }
             }
             haveRealFrame = true;
-            nextExpected = f.second ? f.second->fileLoc + (f.second->fileLoc - f.first->fileLoc) : f.first->fileLoc + quint64(2 * spf);
+            nextExpected = f.loc1 + quint64(std::llround(locator.spacing()));
             window.push_back(f);
             consumed = std::max(consumed, last + 1);
         }
-        pendingFields.remove(0, std::min(consumed, int(pendingFields.size())));
+        consumed = std::min(consumed, int(pendingFields.size()));
+        pendingFields.remove(0, consumed);
+        locator.drop(consumed);
     };
 
     double lastEmit = 0;
@@ -590,9 +596,12 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                 started = true;
             }
             pendingFields << f;
+            locator.push(f->fileLoc, f->isDuplicateField);
         }
-        if (chunk.eof)
+        if (chunk.eof) {
             eof = true;
+            locator.finish();
+        }
         pairAndQueue(eof);
         if (!dispatch(false)) {
             failed = true;

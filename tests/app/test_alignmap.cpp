@@ -89,6 +89,89 @@ private slots:
         qDebug() << "tone SNR" << snr << "dB";
         QVERIFY(snr > 60);
     }
+    void renderInBatchesMatchesContinuous()
+    {
+        // The export renders spans per batch of frames, without the location
+        // of the field after a batch. On a tape off nominal speed that must
+        // neither restart the converter (a click every batch) nor let the
+        // estimated lengths add up to an A/V drift.
+        auto src = std::make_shared<ToneSource>(78125, 2, 78125 * 30, 1000.0);
+        AlignParams p;
+        AlignMap m(p, 78125);
+        const int n = 1000;
+        QVector<quint64> locs;
+        // ~0.19 % slow tape with a wow of a few hundred RF samples per field
+        for (int i = 0; i < n; ++i)
+            locs << quint64(40000000 + qint64(i) * 801500 + std::llround(20000.0 * std::sin(i / 9.0)));
+        QVector<float> whole, batched;
+        {
+            FieldAudioRenderer r(src);
+            for (const auto &s : m.spans(locs, 0, 0))
+                r.render(s, whole);
+        }
+        {
+            FieldAudioRenderer r(src);
+            const int batch = 32;
+            for (int b = 0; b < n; b += batch) {
+                const QVector<quint64> part = locs.mid(b, batch);
+                for (const auto &s : m.spans(part, 0, b, b > 0 ? locs[b - 1] : 0))
+                    r.render(s, batched);
+            }
+        }
+        QCOMPARE(batched.size(), whole.size());
+        double err = 0, ref = 0;
+        for (int i = 480 * 2; i < whole.size(); ++i) {
+            err += std::pow(batched[i] - whole[i], 2);
+            ref += whole[i] * whole[i];
+        }
+        const double snr = 10 * std::log10(ref / std::max(1e-30, err));
+        qDebug() << "batched vs continuous SNR" << snr << "dB";
+        QVERIFY(snr > 40);
+    }
+    static QVector<quint64> locate(const QVector<QPair<double, bool>> &fields)
+    {
+        // Fields given in field slots (800000 RF samples) and duplicate flags.
+        FieldAudioLocator l(800000);
+        for (const auto &f : fields)
+            l.push(quint64(std::llround((10 + f.first) * 800000)), f.second);
+        l.finish();
+        QVector<quint64> out;
+        for (int i = 0; i < l.resolved(); ++i)
+            out << quint64(std::llround(double(l.at(i)) / 800000 - 10));
+        return out;
+    }
+    void locatorRegular()
+    {
+        QCOMPARE(locate({{0, false}, {1, false}, {2, false}, {3, false}}), (QVector<quint64>{0, 1, 2, 3}));
+    }
+    void locatorSkipBeforeDuplicate()
+    {
+        // tape-decode on a skipped field: the next field (order flipped), then
+        // a duplicate of an earlier one, then the stream goes on. Four output
+        // fields over four field slots: consecutive slots.
+        QCOMPARE(locate({{0, false}, {1, false}, {3, false}, {1, true}, {4, false}, {5, false}}),
+                 (QVector<quint64>{0, 1, 2, 3, 4, 5}));
+    }
+    void locatorSkipAfterDuplicate()
+    {
+        QCOMPARE(locate({{0, false}, {1, false}, {2, false}, {1, true}, {4, false}, {5, false}}),
+                 (QVector<quint64>{0, 1, 2, 3, 4, 5}));
+    }
+    void locatorRealGapKeepsPositions()
+    {
+        // A field missing without a duplicate: audio follows the video (skips).
+        QCOMPARE(locate({{0, false}, {1, false}, {3, false}, {4, false}, {5, false}}),
+                 (QVector<quint64>{0, 1, 3, 4, 5}));
+        // A long no-signal gap.
+        QCOMPARE(locate({{0, false}, {1, false}, {40, false}, {41, false}}), (QVector<quint64>{0, 1, 40, 41}));
+    }
+    void locatorDuplicateWithoutSkip()
+    {
+        // A duplicate with no slot to fill: it takes the next slot (the
+        // following field then repeats that slot's audio, as decoded).
+        QCOMPARE(locate({{0, false}, {1, false}, {1, true}, {2, false}, {3, false}}),
+                 (QVector<quint64>{0, 1, 2, 2, 3}));
+    }
     void rangeTrimLength()
     {
         // R12: audio of an exported range is exactly frames * samples-per-frame.
