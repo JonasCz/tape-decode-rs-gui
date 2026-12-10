@@ -72,6 +72,10 @@ qt_add_resources(tdgui-app "resources"
         ${CMAKE_SOURCE_DIR}/resources/icons/png/64.png
         ${CMAKE_SOURCE_DIR}/resources/icons/png/128.png
         ${CMAKE_SOURCE_DIR}/resources/icons/png/256.png
+        ${CMAKE_SOURCE_DIR}/resources/icons/png/macos-64.png
+        ${CMAKE_SOURCE_DIR}/resources/icons/png/macos-128.png
+        ${CMAKE_SOURCE_DIR}/resources/icons/png/macos-256.png
+        ${CMAKE_SOURCE_DIR}/resources/icons/png/macos-512.png
 )
 target_compile_definitions(tdgui-app PUBLIC TDGUI_VERSION="${PROJECT_VERSION}")
 

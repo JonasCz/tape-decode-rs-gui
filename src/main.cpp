@@ -99,10 +99,17 @@ int main(int argc, char *argv[])
     QApplication::setApplicationDisplayName(QStringLiteral("Jonas's Tape Decode"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
     // Title bars, taskbar, About box: PNGs from resources/icons/make_icons.py; 16-32 px are the
-    // simplified small design, QIcon picks the closest size for the device pixels it needs.
+    // simplified small design, QIcon picks the closest size for the device pixels it needs. On
+    // macOS the window icon is also the Dock icon, so it is the macOS one (on its cream tile, like
+    // the bundle's .icns) instead of the transparent drawing the other systems get.
     QIcon appIcon;
+#ifdef Q_OS_MACOS
+    for (int px : {64, 128, 256, 512})
+        appIcon.addFile(QStringLiteral(":/icons/png/macos-%1.png").arg(px), QSize(px, px));
+#else
     for (int px : {16, 24, 32, 48, 64, 128, 256})
         appIcon.addFile(QStringLiteral(":/icons/png/%1.png").arg(px), QSize(px, px));
+#endif
     QApplication::setWindowIcon(appIcon);
 
     QCommandLineParser parser;

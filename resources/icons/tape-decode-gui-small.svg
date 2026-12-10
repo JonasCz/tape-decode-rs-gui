@@ -1,21 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
   <title>Jonas's Tape-decode GUI</title>
-  <rect width="32" height="32" rx="7" fill="#f3e7cc"/>
-  <g transform="translate(0 -2)">
-  <rect x="5" y="15" width="8" height="4" fill="#5b3a29"/>
-  <rect x="7" y="16" width="4" height="1" fill="#ffb000"/>
-  <path d="M13 7 h8 v2 h-10 z" fill="#e2452f"/>
-  <path d="M11 9 h10 v2 h-12 z" fill="#f2c230"/>
-  <path d="M9 11 h12 v2 h-14 z" fill="#1f8f8c"/>
-  <path d="M7 13 h14 v2 h-16 z" fill="#2f58d6"/>
-  <rect x="22" y="7" width="2" height="2" fill="#e2452f"/>
-  <rect x="22" y="11" width="2" height="2" fill="#1f8f8c"/>
-  <rect x="25" y="9" width="2" height="2" fill="#f2c230"/>
-  <rect x="25" y="13" width="2" height="2" fill="#2f58d6"/>
-  <rect x="4" y="19" width="24" height="10" rx="1" fill="#25242b"/>
-  <circle cx="9" cy="24" r="3" fill="#f3e7cc"/>
-  <circle cx="23" cy="24" r="3" fill="#f3e7cc"/>
-  <rect x="14" y="22" width="4" height="4" fill="#f3e7cc"/>
-  <rect x="14" y="24" width="4" height="1" fill="#f0932b"/>
-  </g>
+  <rect x="3" y="11" width="9" height="6" fill="#5b3a29"/>
+  <rect x="5" y="13" width="5" height="1" fill="#ffb000"/>
+  <path d="M12 3 h11 v2 h-13 z" fill="#e2452f"/>
+  <path d="M10 5 h13 v2 h-15 z" fill="#f2c230"/>
+  <path d="M8 7 h15 v2 h-17 z" fill="#1f8f8c"/>
+  <path d="M6 9 h17 v2 h-19 z" fill="#2f58d6"/>
+  <rect x="24" y="3" width="2" height="2" fill="#e2452f"/>
+  <rect x="24" y="7" width="2" height="2" fill="#1f8f8c"/>
+  <rect x="27" y="5" width="2" height="2" fill="#f2c230"/>
+  <rect x="27" y="9" width="2" height="2" fill="#2f58d6"/>
+  <rect x="1" y="16" width="30" height="13" rx="1" fill="#25242b"/>
+  <rect x="2" y="16" width="28" height="2" fill="#45434f"/>
+  <circle cx="7" cy="23" r="4" fill="#f3e7cc"/>
+  <circle cx="25" cy="23" r="4" fill="#f3e7cc"/>
+  <circle cx="7" cy="23" r="1.2" fill="#0d0c11"/>
+  <circle cx="25" cy="23" r="1.2" fill="#0d0c11"/>
+  <rect x="13" y="21" width="6" height="4" fill="#f3e7cc"/>
+  <rect x="14" y="22" width="4" height="1" fill="#f0932b"/>
+  <rect x="14" y="23" width="4" height="1" fill="#1f8f8c"/>
 </svg>

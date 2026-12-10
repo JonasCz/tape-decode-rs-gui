@@ -155,9 +155,10 @@ At run time the decoder uses ONNX Runtime's CPU provider (`LDDECODE_NNTRANSFORM3
 ## App icon
 
 The icon is drawn by `resources/icons/make_icons.py`, which writes the SVGs (`tape-decode-gui.svg`, and
-`tape-decode-gui-small.svg` for 16-32 px) and the files made from them: `png/<n>.png` (window icon, compiled in
-through the Qt resources; Linux hicolor icons), `tape-decode-gui.ico` (built into the Windows `.exe`, installer)
-and `tape-decode-gui.icns` (macOS bundle). They are committed, so builds need no SVG renderer; after changing
+`tape-decode-gui-small.svg` for 16-32 px, on a transparent background; `tape-decode-gui-macos.svg`, on a cream
+tile as macOS icons are) and the files made from them: `png/<n>.png` (window icon, compiled in through the Qt
+resources; Linux hicolor icons), `png/macos-<n>.png` (the window/Dock icon on macOS), `tape-decode-gui.ico`
+(built into the Windows `.exe`, installer) and `tape-decode-gui.icns` (macOS bundle). They are committed, so builds need no SVG renderer; after changing
 the design run `python3 resources/icons/make_icons.py` on a Mac (it uses `swift` and `iconutil`) and commit the
 results.
 

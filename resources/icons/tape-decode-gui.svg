@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Jonas's Tape-decode GUI</title>
-  <rect width="1024" height="1024" rx="224" fill="#f3e7cc"/>
-  <g transform="translate(0 -127)">
+  <g transform="translate(512 512) scale(1.5) translate(-512 -639)">
   <!-- tape leaving the door: back of the tape with the RF wave -->
   <clipPath id="tape-back"><polygon points="232,495 432,330 432,602 232,602"/></clipPath>
   <g clip-path="url(#tape-back)">
