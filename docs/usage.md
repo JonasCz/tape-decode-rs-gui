@@ -172,7 +172,7 @@ and why it is unavailable, when it is.
 | Framing & Cropping | Pad, full frame, first/last active frame line, reverse field order |
 | Decode Output | Luma-only decode |
 | Preview | Luma-only preview, 2D chroma in preview. Never applied to export. |
-| Export Video | Export profile, hardware encoder, luma-only export, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, checksum, report, no-signal stretches, side outputs |
+| Export Video | Export profile, hardware encoder, luma-only export, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, no-signal stretches, side outputs |
 | Export Audio | Sample rate, PCM bit depth, audio codec |
 
 The `auto` chroma decoder follows tbc-video-export's choice for the system. `nntsc3d` (*NTSC NN Transform 3D*) is tbc-tools' neural-network 3D chroma filter for NTSC, run with the
@@ -549,9 +549,7 @@ Each defines codec, pixel format, container and audio profile. *Hardware encoder
 | Extra filters | empty | Appended to the ffmpeg `-vf` chain |
 | Metadata | empty | Container metadata, `key=value;key=value` |
 | Chapters | on | Timeline markers inside the range become chapters |
-| Checksum | off | Writes `<output>.sha256` |
 | Side outputs | off | Also keeps the TBC(s) and metadata of the exported range for other tools |
-| Write export report | on | Writes `<output>.report.json` and `<output>.report.txt` after every export (see below) |
 | Pause export below (Preferences) | 10 GB | Pauses the export while the output disk has this much free space or less (0 = never) |
 | Export decode threads / Decode worker spacing (Preferences) | 4 / 30 | tape-decode multithreaded workers (0 = serial) and the field spacing between worker starts |
 | Export chroma threads (Preferences) | 4 | Parallel chroma decoder instances |
@@ -594,16 +592,7 @@ logs the warning.
 *Pause below free space* it pauses: nothing more is decoded or written, ffmpeg is kept waiting (nothing is
 lost), and the progress dialog, the Export window and the Jobs window say *Paused: only 9.6 GB free on
 /media/x (needs 10 GB). Free up space to continue.* It checks again every 5 s and resumes by itself once more
-than the threshold + 1 GB is free. *Cancel* works while paused. Pauses are logged in the export report.
-
-**Export report** (setting *Write export report*, on by default). After every export, also a cancelled or
-failed one, `<output>.report.json` and a short `<output>.report.txt` are written next to the output: app,
-tdgui-core and ffmpeg versions; the source capture (path, size, format, rate), audio tracks and tape profile;
-every setting changed from its default; the range (in/out samples and timecode, duration); frame counts
-(frames, black-filled, incomplete frames left out, frames with dropouts, dropouts); the ffmpeg command line;
-output size and estimate; start/end time, wall time, paused time and average fps; low-disk-space pauses; the
-result (`ok`, `cancelled` or `error` with the message) and the SHA-256 of the output (computed after a
-successful export; skipped with a note otherwise).
+than the threshold + 1 GB is free. *Cancel* works while paused.
 
 **ffmpeg lookup.** The app runs ffmpeg as a subprocess. The first of these that exists is used:
 

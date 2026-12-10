@@ -205,7 +205,7 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
         QString err;
         if (!m_ctx.spec || !prepareExport(m_ctx, m_ctx.range, m_output->text(), trackEnabled(), &s, nullptr, &err))
             return;
-        if (!diskspace::confirmSpace(this, s.reportInfo.estimatedBytes, QFileInfo(s.outputPath).absolutePath()))
+        if (!diskspace::confirmSpace(this, s.estimatedBytes, QFileInfo(s.outputPath).absolutePath()))
             return;
         emit enqueueRequested(m_ctx.range, s.outputPath);
         // The next suggestion must not reuse this name.
@@ -459,7 +459,7 @@ void ExportDialog::refresh()
         if (s.outputPath != m_output->text())
             m_output->setText(s.outputPath); // the profile decides the container extension
         m_command->setPlainText(cmd.join(QLatin1Char(' ')));
-        updateEstimate(s.reportInfo.estimatedBytes, s.outputPath);
+        updateEstimate(s.estimatedBytes, s.outputPath);
         m_start->setEnabled(!m_running);
         m_queueAdd->setEnabled(!m_running);
         m_start->setToolTip(tr("Run this export now"));
@@ -512,7 +512,7 @@ void ExportDialog::start()
         QMessageBox::warning(this, tr("Export"), tr("Cannot export: %1").arg(err));
         return;
     }
-    if (!diskspace::confirmSpace(this, s.reportInfo.estimatedBytes, QFileInfo(s.outputPath).absolutePath()))
+    if (!diskspace::confirmSpace(this, s.estimatedBytes, QFileInfo(s.outputPath).absolutePath()))
         return;
     // Overwriting is asked once: not again for a path the Browse chooser confirmed.
     if (!outputConfirmed(s.outputPath) && QFileInfo::exists(s.outputPath)

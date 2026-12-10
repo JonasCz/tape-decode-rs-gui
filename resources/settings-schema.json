@@ -591,24 +591,6 @@
   "help": "Write the timeline markers as chapters. Add markers with M, the marker button under the timeline, or the timeline's right-click menu."
  },
  {
-  "key": "export_checksum",
-  "label": "SHA-256 checksum",
-  "group": "export",
-  "type": "bool",
-  "default": false,
-  "consumer": "export",
-  "help": "Write <output>.sha256 after export (--checksum)."
- },
- {
-  "key": "export_report",
-  "label": "Write export report",
-  "group": "export",
-  "type": "bool",
-  "default": true,
-  "consumer": "export",
-  "help": "After every export (also a cancelled or failed one), write <output>.report.json and a short <output>.report.txt next to the output: versions, source capture, audio tracks, tape profile, changed settings, range, frame and dropout counts, the ffmpeg command, size, timing, pauses for low disk space, the result and the SHA-256 of the output."
- },
- {
   "key": "export_min_free_gb",
   "label": "Pause export below",
   "group": "export",

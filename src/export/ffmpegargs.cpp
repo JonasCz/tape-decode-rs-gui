@@ -638,12 +638,7 @@ Result build(const QJsonObject &root, const Request &r)
 
     // output (_get_output_opt)
     a << "-thread_queue_size" << QString::number(r.threadQueueSize);
-    if (r.checksum) {
-        const QString target = outputFormat.isEmpty()
-                                   ? res.outputPath
-                                   : QStringLiteral("[f=%1]%2").arg(outputFormat, res.outputPath);
-        a << "-f" << "tee" << QStringLiteral("[f=streamhash]%1.sha256|%2").arg(res.outputPath, target);
-    } else if (!outputFormat.isEmpty()) {
+    if (!outputFormat.isEmpty()) {
         a << "-f" << outputFormat << res.outputPath;
     } else {
         a << res.outputPath;

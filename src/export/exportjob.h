@@ -15,7 +15,6 @@
 #include "audio/audiosource.h"
 #include "engine/tdcore.h"
 #include "export/diskspace.h"
-#include "export/exportreport.h"
 #include "stages/chromastage.h"
 #include "stages/dropoutcorrector.h"
 
@@ -48,10 +47,8 @@ struct ExportSettings
     // audio of that time) instead of skipping them.
     bool fillNoSignal = true;
     bool writeTbcSideOutputs = false; // <output>.tbc / _chroma.tbc / .tbc.json for the range
-    // <output>.report.json / .report.txt after the export (export_report);
-    // reportInfo is filled by prepareExport().
-    bool writeReport = false;
-    ExportReportInfo reportInfo;
+    // Size estimate of the output, filled by prepareExport().
+    qint64 estimatedBytes = 0;
     // Low disk space: pause while the output volume has <= minFreeBytes free
     // (export_min_free_gb; 0 = off), resume above minFreeBytes + hysteresis.
     double minFreeBytes = 0;
@@ -78,7 +75,6 @@ struct ExportResult
     qint64 dropouts = 0;      // dropout spans in the exported fields
     double pausedSeconds = 0; // paused for low disk space
     int pauses = 0;
-    QString reportPath;       // the .report.json written ("" = none)
     quint64 firstFileLoc = 0;
     quint64 lastFileLoc = 0;
     double seconds = 0;
@@ -105,7 +101,6 @@ signals:
 
 private:
     ExportResult runExport(LowSpaceGuard &guard);
-    void writeReport(ExportResult &res, const LowSpaceGuard &guard, const QDateTime &started);
     td::SourcePtr m_source;
     td::SpecPtr m_spec;
     ExportSettings m_s;

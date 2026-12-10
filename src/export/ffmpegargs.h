@@ -76,7 +76,6 @@ struct Request
     QString ffmetadataPath;       // where build() may write the ffmetadata file
     QString attachJsonPath;       // .tbc.json attached to MKV outputs ("" = none)
     QString timecode = QStringLiteral("00:00:00:00");
-    bool checksum = false;        // --checksum (streamhash tee)
     bool overwrite = true;        // -y
     int threads = 0;              // -threads (0 = ffmpeg default)
     int threadQueueSize = 1024;   // --thread-queue-size

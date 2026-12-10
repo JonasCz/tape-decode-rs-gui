@@ -143,7 +143,6 @@ void ExportJob::cancel()
 
 ExportResult ExportJob::run()
 {
-    const QDateTime started = QDateTime::currentDateTime();
     LowSpaceGuard::Options go;
     go.dir = QFileInfo(m_s.outputPath).absolutePath();
     go.minFreeBytes = m_s.outputPath.isEmpty() ? 0 : m_s.minFreeBytes;
@@ -160,53 +159,7 @@ ExportResult ExportJob::run()
     res.pausedSeconds = guard.pausedSeconds();
     for (const LowSpaceGuard::Event &e : guard.events())
         res.pauses += e.paused ? 1 : 0;
-    if (m_s.writeReport && !m_s.outputPath.isEmpty())
-        writeReport(res, guard, started);
     return res;
-}
-
-void ExportJob::writeReport(ExportResult &res, const LowSpaceGuard &guard, const QDateTime &started)
-{
-    ExportReport rep;
-    rep.info = m_s.reportInfo;
-    rep.outputPath = m_s.outputPath;
-    rep.ffmpeg = m_s.ffmpeg;
-    rep.ffmpegVersion = ffmpegVersionString(m_s.ffmpeg);
-    rep.commandLine = res.commandLine.isEmpty() ? QStringList{m_s.ffmpeg} + m_s.ffmpegArgs : res.commandLine;
-    rep.started = started;
-    rep.pausedSeconds = guard.pausedSeconds();
-    rep.pauses = guard.events();
-    rep.result = res.ok ? QStringLiteral("ok") : res.cancelled ? QStringLiteral("cancelled") : QStringLiteral("error");
-    rep.message = res.ok ? QString() : res.cancelled ? tr("cancelled by the user") : res.error;
-    rep.frames = res.frames;
-    rep.fields = res.fields;
-    rep.blackFrames = res.blackFrames;
-    rep.droppedFrames = res.droppedFrames;
-    rep.framesWithDropouts = res.framesWithDropouts;
-    rep.dropouts = res.dropouts;
-    rep.audioFrames = res.audioFrames;
-    const QFileInfo out(m_s.outputPath);
-    rep.outputBytes = out.exists() ? out.size() : -1;
-    if (rep.outputBytes < 0) {
-        rep.sha256Note = tr("no output file");
-    } else if (!res.ok) {
-        rep.sha256Note = res.cancelled ? tr("skipped: export cancelled") : tr("skipped: export failed");
-    } else {
-        emit message(tr("Computing the SHA-256 of the output…"));
-        QString err;
-        rep.sha256 = sha256OfFile(m_s.outputPath, [this] { return m_cancelled.load(); }, &err);
-        if (rep.sha256.isEmpty())
-            rep.sha256Note = m_cancelled ? tr("skipped: cancelled while hashing") : tr("failed: %1").arg(err);
-    }
-    rep.finished = QDateTime::currentDateTime();
-    rep.wallSeconds = started.msecsTo(rep.finished) / 1000.0;
-    QString err;
-    if (rep.write(&err)) {
-        res.reportPath = ExportReport::jsonPath(m_s.outputPath);
-        emit message(tr("Report written: %1").arg(res.reportPath));
-    } else {
-        emit message(tr("Cannot write the export report: %1").arg(err));
-    }
 }
 
 ExportResult ExportJob::runExport(LowSpaceGuard &guard)

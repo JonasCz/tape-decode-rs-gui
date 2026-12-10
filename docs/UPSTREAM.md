@@ -371,8 +371,8 @@ selection (hwaccel, video system, SECAM→PAL and PAL-M→NTSC geometry fallback
 including the upstream quirk that an unconstrained variant such as
 `h264_vaapi` wins before the fallback), filter chain, codec options
 (x264/x265 `videoformat=`, mpeg2 `-video_format`, ffv1 full-frame slices),
-automatic `tbc_*` metadata, MKV JSON attachment and checksum tee. Deliberate
-differences:
+automatic `tbc_*` metadata, MKV JSON attachment. Deliberate
+differences (the upstream checksum tee is not ported):
 
 - One video input, `-i pipe:0`: a y4m stream that is
   already the merged YUV444P16 (GRAY16 for luma only / 4fsc) from ChromaStage,
@@ -399,7 +399,7 @@ differences:
 Checked by `tests/export` `export_ffmpegargs`: the expected command lines are
 tbc-video-export's own `--dry-run` output (12 cases: ffv1 PAL Y/C, prores_hq,
 h264_web NTSC/SECAM/PAL-M anamorphic, luma-only, h264 VA-API, h265 NVENC +
-device, d10 SECAM, checksum + black level + D1, full-frame ffv1 slices, 4fsc),
+device, d10 SECAM, black level + D1, full-frame ffv1 slices, 4fsc),
 stored in the test and rewritten only by the differences above; when python3
 can run the pinned submodule the stored lines are re-checked live, so a bump
 that changes upstream's commands fails the test. `export_golden` runs the real

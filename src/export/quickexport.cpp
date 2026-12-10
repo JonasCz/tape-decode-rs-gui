@@ -142,7 +142,7 @@ ExportResult run(QWidget *parent, const ExportContext &ctx, const QString &outpu
         return res;
     }
     if (options.confirmDiskSpace
-        && !diskspace::confirmSpace(parent, s.reportInfo.estimatedBytes, QFileInfo(s.outputPath).absolutePath())) {
+        && !diskspace::confirmSpace(parent, s.estimatedBytes, QFileInfo(s.outputPath).absolutePath())) {
         res.cancelled = true;
         return res;
     }

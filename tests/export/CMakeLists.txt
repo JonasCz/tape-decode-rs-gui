@@ -48,9 +48,3 @@ target_link_libraries(tst_exportdialog PRIVATE tdgui-app Qt6::Test)
 add_test(NAME export_dialog COMMAND tst_exportdialog)
 set_tests_properties(export_dialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
-# Export report writer, size estimate and the low-disk-space pause (injected
-# free-space query; ExportJob on a generated noise capture). No samples needed.
-qt_add_executable(tst_exportreport tst_exportreport.cpp)
-target_link_libraries(tst_exportreport PRIVATE tdgui-app Qt6::Test)
-add_test(NAME export_report COMMAND tst_exportreport)
-set_tests_properties(export_report PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300)

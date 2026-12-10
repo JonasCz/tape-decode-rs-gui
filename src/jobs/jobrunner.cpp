@@ -58,7 +58,7 @@ bool runOne(JobQueue &queue, const QueueJob &job, int worker)
         // Headless: no question; warn, and rely on the low-space pause.
         const QString dir = QFileInfo(es.outputPath).absolutePath();
         const qint64 free = diskspace::freeBytes(dir);
-        const qint64 need = es.reportInfo.estimatedBytes;
+        const qint64 need = es.estimatedBytes;
         if (free >= 0 && need > free)
             say(tag + QStringLiteral(": warning: needs about %1, only %2 free on %3")
                           .arg(diskspace::formatBytes(double(need)), diskspace::formatBytes(double(free)), diskspace::volumeRoot(dir)));
@@ -114,8 +114,6 @@ bool runOne(JobQueue &queue, const QueueJob &job, int worker)
 
     if (r.pausedSeconds > 0)
         say(tag + QStringLiteral(": paused %1 time(s) for low disk space, %2 s in total").arg(r.pauses).arg(r.pausedSeconds, 0, 'f', 0));
-    if (!r.reportPath.isEmpty())
-        say(tag + QStringLiteral(": report ") + r.reportPath);
     if (r.ok) {
         say(tag + QStringLiteral(": done, %1 frames in %2 s").arg(r.frames).arg(r.seconds, 0, 'f', 1));
         queue.finish(job.id, QStringLiteral("done"), QString(), es.outputPath);
