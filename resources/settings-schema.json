@@ -34,7 +34,7 @@
   "label": "Buffer before playing",
   "group": "preview",
   "type": "int",
-  "default": 15,
+  "default": 10,
   "min": 0,
   "max": 120,
   "unit": "s",

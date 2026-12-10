@@ -423,7 +423,7 @@ quits; folders left behind by a crash are deleted the next time a disk cache sta
 | Mute (`Ctrl+Shift+M`, speaker button, *Audio ▸ Mute*) | Silences the audio (playback timing and the level meters are unchanged). Remembered. There is no volume control: use the system's. |
 
 Decoding may be slower than real time (roughly 0.4x for PAL VHS on four cores, faster on a desktop). The
-**Buffer before playing** setting (Preferences, default 15 s, 0 to 120) says how many seconds of video
+**Buffer before playing** setting (Preferences, default 10 s, 0 to 120) says how many seconds of video
 must be available before playing. It is one buffer for paused and playing alike: while paused, the preview
 decodes it ahead of the shown frame in the background, and Play uses those frames as they are (nothing is
 decoded again or dropped), so once it is full Play starts at once. Stopping keeps them for the next Play.
@@ -434,7 +434,7 @@ decoded again or dropped), so once it is full Play starts at once. Stopping keep
    (frames/s, measured, with a 20 % margin) and frame rate *R*, that takes `N x R x (1 - r/R)` frames (plus 2,
    at least 3), never more than the full `N x R`: what decoding adds while playing counts, so a fast machine
    starts sooner and one that decodes in real time starts at once. The play state shows
-   *buffering 3.2/15 s* (seconds secured so far; the tooltip has the frame counts). With a loop shorter than
+   *buffering 3.2/10 s* (seconds secured so far; the tooltip has the frame counts). With a loop shorter than
    the buffer, the loop's length is buffered. Paused or playing, the decoders keep those frames plus a
    margin decoded ahead (at least 2 s of frames for stepping). A decoded frame takes several MB (about 6 MB
    for PAL), so a long buffer on a slow machine takes a lot of memory.

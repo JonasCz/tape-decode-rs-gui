@@ -397,7 +397,7 @@ private:
     RateMeter m_decodeMeter, m_renderMeter;
     QElapsedTimer m_clock;
     RenderSettings m_settings;
-    double m_bufferSeconds = 15;
+    double m_bufferSeconds = 10;
     int m_readAhead = 50;   // frames, from m_bufferSeconds (updateReadAheadLocked())
     int m_maxCache = 160;   // working-set frames (never evicted for the limits below)
     CacheConfig m_cacheConfig;

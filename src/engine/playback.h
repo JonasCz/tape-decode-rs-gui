@@ -90,7 +90,7 @@ private:
     qint64 m_nextDueNs = 0;   // m_clock time the next frame is due
     State m_state = State::Stopped;
     double m_fps = 25;
-    double m_bufferSeconds = 15;
+    double m_bufferSeconds = 10;
     double m_bufferedShown = 0; // seconds shown while buffering (never going back)
     bool m_rebuffering = false; // buffering after an underrun (not the initial Play)
     bool m_audioOn = false;
