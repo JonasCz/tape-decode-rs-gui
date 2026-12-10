@@ -37,7 +37,7 @@ scripts/build.sh --rust-cpu native  # local-only build tuned for this CPU (defau
 ```
 
 Other distributions: install the equivalents of the packages named in `scripts/install-deps.sh`
-(Qt 6.2 or newer with Core, Gui, Widgets, Multimedia, Concurrent and Sql; FFTW3 including the float
+(Qt 6.2 or newer with Core, Gui, Widgets, Multimedia, Concurrent, Network and Sql; FFTW3 including the float
 library; libsndfile; libsamplerate; cmake 3.22+; ninja; a recent stable Rust via rustup).
 
 `scripts/build.sh` runs the tests under `xvfb-run` when no display is set (see

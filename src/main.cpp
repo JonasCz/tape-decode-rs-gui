@@ -133,5 +133,6 @@ int main(int argc, char *argv[])
         const QString file = parser.positionalArguments().first();
         QTimer::singleShot(0, &window, [&window, file] { window.openFile(file); });
     }
+    QTimer::singleShot(1500, &window, [&window] { window.checkForUpdatesAtStart(); });
     return app.exec();
 }

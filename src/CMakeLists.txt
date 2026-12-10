@@ -8,6 +8,7 @@ qt_add_library(tdgui-app STATIC
     app/mainwindow.cpp app/mainwindow.h
     app/captureguess.cpp app/captureguess.h
     app/sourcepanel.cpp app/sourcepanel.h
+    app/updatecheck.cpp app/updatecheck.h
     app/profiles.cpp app/profiles.h
     app/project.cpp app/project.h
     app/script.cpp app/script.h
@@ -52,7 +53,7 @@ qt_add_library(tdgui-app STATIC
 )
 target_include_directories(tdgui-app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(tdgui-app PUBLIC
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Multimedia Qt6::Concurrent Qt6::Svg
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Multimedia Qt6::Concurrent Qt6::Svg Qt6::Network
     PkgConfig::SNDFILE PkgConfig::SAMPLERATE
     tdgui-stages
     tdgui_core)

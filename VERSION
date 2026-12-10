@@ -1,4 +1,4 @@
 {
-  "version": "0.1.0",
-  "notes": "First development build: seekable RF preview, chroma decoding, scopes, sidecar audio and in-process export."
+  "version": "1.0",
+  "notes": "First release: seekable RF preview, chroma decoding, scopes, sidecar audio and in-process export."
 }

@@ -132,6 +132,16 @@
   "scope": "machine"
  },
  {
+  "key": "check_for_updates",
+  "label": "Check for updates",
+  "group": "project",
+  "type": "bool",
+  "default": true,
+  "consumer": "app",
+  "help": "At start-up, at most once a week, look on GitHub for a newer release and offer to open its download page. Nothing else is sent. Help ▸ Check for Updates always checks.",
+  "scope": "machine"
+},
+{
   "key": "autosave_project",
   "label": "Save the project automatically",
   "group": "project",

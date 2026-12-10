@@ -10,6 +10,8 @@
 #include "audio/hifisource.h"
 #include "engine/tdcore.h"
 
+#include "app/updatecheck.h"
+
 class PreviewEngine;
 class AudioEngine;
 class PlaybackController;
@@ -99,6 +101,7 @@ public:
     // capture with the format and rate guessed from its name (Source panel)
     // and its guessed sidecar / HiFi RF audio (or `sidecar` / `hifi`).
     void openFile(const QString &path, const QString &sidecar = QString(), const QString &hifi = QString());
+    void checkForUpdatesAtStart(); // weekly, if the "check_for_updates" preference is on
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -161,6 +164,8 @@ private:
     void seekFrames(int frames);
     void goToTimeDialog();
     void showShortcuts();
+    void checkForUpdates(bool interactive);
+    void showUpdate(const update::Info &info, bool interactive);
     // Enable what needs an open capture.
     void updateSourceState();
     // "<project or capture> — <profile>"; Qt appends the display name

@@ -11,6 +11,10 @@
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QCheckBox>
+#include <QDesktopServices>
+#include <QUrl>
+#include "app/updatecheck.h"
 #include <QSet>
 #include <QSettings>
 #include <QStyle>
@@ -864,6 +868,7 @@ void MainWindow::buildMenus()
     help->addAction(act(none, tr("&Keyboard Shortcuts"), {QKeySequence::HelpContents, Qt::CTRL | Qt::Key_Slash}, tr("List the keyboard shortcuts"),
                         false, [this] { showShortcuts(); }));
     help->addSeparator();
+    help->addAction(tr("Check for &Updates…"), this, [this] { checkForUpdates(true); });
     help->addAction(tr("&About Jonas's Tape-decode GUI"), this, [this] {
         QMessageBox::about(this, tr("About Jonas's Tape-decode GUI"),
             tr("<h3>Jonas's Tape-decode GUI %1</h3>"
@@ -1539,6 +1544,62 @@ void MainWindow::goToTimeDialog()
     }
     const double last = m_timeline->length() ? double(m_timeline->length() - 1) : 0;
     seekTo(quint64(std::min(target, last)));
+}
+
+void MainWindow::checkForUpdatesAtStart()
+{
+    if (!m_settings->value(QStringLiteral("check_for_updates")).toBool())
+        return;
+    const qint64 last = QSettings().value(QStringLiteral("update/lastCheck"), 0).toLongLong();
+    if (update::intervalElapsed(last, QDateTime::currentSecsSinceEpoch()))
+        checkForUpdates(false);
+}
+
+void MainWindow::checkForUpdates(bool interactive)
+{
+    auto *checker = new UpdateChecker(this);
+    connect(checker, &UpdateChecker::finished, this, [this, checker, interactive](bool ok, const update::Info &info) {
+        checker->deleteLater();
+        if (ok)
+            QSettings().setValue(QStringLiteral("update/lastCheck"), QDateTime::currentSecsSinceEpoch());
+        if (!ok) {
+            if (interactive)
+                QMessageBox::warning(this, tr("Check for Updates"), tr("Could not check for updates. Check your internet connection."));
+            return;
+        }
+        if (info.available || interactive)
+            showUpdate(info, interactive);
+    });
+    checker->start();
+}
+
+void MainWindow::showUpdate(const update::Info &info, bool interactive)
+{
+    if (!info.available) {
+        QMessageBox::information(this, tr("Check for Updates"),
+                                 tr("You have the latest version (%1).").arg(QStringLiteral(TDGUI_VERSION)));
+        return;
+    }
+    QMessageBox box(QMessageBox::Information, tr("Update available"),
+                    tr("<b>Version %1 is available</b> (you have %2).").arg(info.latest.toHtmlEscaped(), QStringLiteral(TDGUI_VERSION)),
+                    QMessageBox::NoButton, this);
+    if (!info.notes.isEmpty())
+        box.setInformativeText(info.notes);
+    QPushButton *download = box.addButton(tr("Download"), QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(download);
+    QCheckBox *never = nullptr;
+    if (!interactive) {
+        never = new QCheckBox(tr("Don't ask again"));
+        box.setCheckBox(never);
+    }
+    box.exec();
+    if (never && never->isChecked()) {
+        m_settings->setValue(QStringLiteral("check_for_updates"), false);
+        rememberSettings();
+    }
+    if (box.clickedButton() == download)
+        QDesktopServices::openUrl(QUrl(info.downloadUrl));
 }
 
 void MainWindow::showShortcuts()

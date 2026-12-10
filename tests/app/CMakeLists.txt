@@ -28,3 +28,4 @@ set_tests_properties(gui_selftest PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     SKIP_RETURN_CODE 77
     TIMEOUT 300)
+tdgui_add_test(test_updatecheck)

@@ -85,6 +85,7 @@ PreferencesDialog::PreferencesDialog(SettingsModel *model, QWidget *parent) : QD
         {QStringLiteral("export"), tr("Export"),
          {QStringLiteral("export_ffmpeg_path"), QStringLiteral("export_decode_threads"), QStringLiteral("export_mt_distance"),
           QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"), QStringLiteral("export_min_free_gb")}},
+        {QStringLiteral("general"), tr("General"), {QStringLiteral("check_for_updates")}},
     };
     QStringList shown;
     for (const auto &sec : sections) {
