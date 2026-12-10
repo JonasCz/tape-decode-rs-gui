@@ -323,8 +323,13 @@ void Tap::stop() { td_tap_stop(m_handle); }
 
 Tap::Info Tap::info() const
 {
+    // quint64 is unsigned long long; uint64_t is unsigned long on LP64 Linux
+    uint64_t start = 0, frontier = 0, bytes = 0;
     Info i;
-    i.ended = td_tap_info(m_handle, &i.start, &i.frontier, &i.bufferedBytes);
+    i.ended = td_tap_info(m_handle, &start, &frontier, &bytes);
+    i.start = start;
+    i.frontier = frontier;
+    i.bufferedBytes = bytes;
     return i;
 }
 

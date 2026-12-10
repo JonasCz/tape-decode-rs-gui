@@ -237,7 +237,7 @@ int main(int argc, char **argv)
     QJsonObject profiles;
     {
         QFile f(QStringLiteral(TDGUI_EXPORT_PROFILES));
-        f.open(QIODevice::ReadOnly);
+        check(f.open(QIODevice::ReadOnly), QStringLiteral("open ") + f.fileName());
         profiles = QJsonDocument::fromJson(f.readAll()).object();
         QJsonObject cfg = profiles;
         cfg.remove("_provenance");
@@ -250,7 +250,7 @@ int main(int argc, char **argv)
                                 { "output_format", "yuv4mpegpipe" }, { "opts", QJsonArray { "-strict", "-1" } } });
         cfg.insert("video_profiles", vs);
         QFile o(P("tve-config.json"));
-        o.open(QIODevice::WriteOnly);
+        check(o.open(QIODevice::WriteOnly), QStringLiteral("open ") + o.fileName());
         o.write(QJsonDocument(cfg).toJson());
     }
 

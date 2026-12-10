@@ -61,7 +61,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "${OS}" == macos ]] || die "macOS only"
-for tool in pkgbuild productbuild codesign ditto otool /usr/libexec/PlistBuddy; do
+for tool in pkgbuild productbuild codesign ditto otool plutil install_name_tool; do
     command -v "${tool}" >/dev/null 2>&1 || die "'${tool}' not found (needs the Xcode Command Line Tools)"
 done
 MACDEPLOYQT="$(command -v macdeployqt 2>/dev/null || true)"
@@ -105,9 +105,9 @@ chmod -R u+w "${APP}"   # Homebrew/CMake output can be read-only; PlistBuddy and
 
 PLIST="${APP}/Contents/Info.plist"
 plist_set() {   # KEY TYPE VALUE: set, or add when missing
-    # the value is quoted for PlistBuddy's own command parser (spaces, apostrophes)
-    /usr/libexec/PlistBuddy -c "Set :$1 \"$3\"" "${PLIST}" 2>/dev/null ||
-        /usr/libexec/PlistBuddy -c "Add :$1 $2 \"$3\"" "${PLIST}"
+    # plutil takes the value as its own argument: PlistBuddy's command parser trips over
+    # apostrophes ("Jonas's ...") however the value is quoted
+    plutil -replace "$1" "-$2" "$3" "${PLIST}"
 }
 plist_set CFBundleDisplayName string "${DISPLAY_NAME}"
 plist_set CFBundleName string "${DISPLAY_NAME}"
@@ -115,7 +115,7 @@ plist_set CFBundleShortVersionString string "${VERSION}"
 plist_set CFBundleVersion string "${VERSION}"
 plist_set LSMinimumSystemVersion string "15.0"
 plist_set LSApplicationCategoryType string "public.app-category.video"
-plist_set NSHighResolutionCapable bool true
+plist_set NSHighResolutionCapable bool YES
 plist_set NSHumanReadableCopyright string "Copyright (C) Tape-decode GUI contributors. Free software under the GNU General Public License, version 3 or later."
 plutil -lint "${PLIST}" >/dev/null
 
@@ -130,11 +130,18 @@ ff_libs="$(otool -L "${APP}/Contents/MacOS/ffmpeg" | tail -n +2 | awk '{print $1
 
 # --- 4. macdeployqt ---------------------------------------------------------------------
 step "macdeployqt"
-BREW_PREFIX="$(brew --prefix 2>/dev/null || echo /usr/local)"
-# Homebrew's split Qt: plugins (qpdf, virtual keyboard...) link frameworks that live in other qt* formulae
-qt_libpaths=()
-for d in "${BREW_PREFIX}"/opt/qt*/lib; do [[ -d "${d}" ]] && qt_libpaths+=("-libpath=${d}"); done
-"${MACDEPLOYQT}" "${APP}" -always-overwrite -executable="${APP}/Contents/MacOS/ffmpeg" -libpath="${BREW_PREFIX}/lib" "${qt_libpaths[@]}"
+"${MACDEPLOYQT}" "${APP}" -always-overwrite -executable="${APP}/Contents/MacOS/ffmpeg" -libpath="$(brew --prefix 2>/dev/null || echo /usr/local)/lib"
+# macdeployqt copies libraries reached through @rpath (e.g. Homebrew's libbrotlicommon) but can
+# leave their own install name pointing into Homebrew: give those their bundle name
+while IFS= read -r f; do
+    id="$(otool -D "${f}" 2>/dev/null | tail -n +2)"
+    if [[ "${id}" =~ ^(/opt/homebrew|/usr/local/(opt|Cellar|lib))/ ]]; then
+        install_name_tool -id "@executable_path/../Frameworks/${f##*/}" "${f}" 2>/dev/null
+    fi
+done < <(find "${APP}/Contents/Frameworks" -type f -name '*.dylib')
+# plugins macdeployqt copies whose frameworks Homebrew's Qt does not ship where it looks
+# ("Cannot resolve rpath" above): unused here (no PDF images, no on-screen keyboard) and unloadable
+rm -f "${APP}/Contents/PlugIns/imageformats/libqpdf.dylib"       "${APP}/Contents/PlugIns/platforminputcontexts/libqtvirtualkeyboardplugin.dylib"
 # nothing may still point into Homebrew
 bad=0
 while IFS= read -r f; do

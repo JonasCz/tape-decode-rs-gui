@@ -323,10 +323,16 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
     if (m_s.writeTbcSideOutputs) {
         const QString base = QFileInfo(m_s.outputPath).path() + QLatin1Char('/') + QFileInfo(m_s.outputPath).completeBaseName();
         tbcLuma = std::make_unique<QFile>(base + QStringLiteral(".tbc"));
-        tbcLuma->open(QIODevice::WriteOnly);
-        if (vp.hasChroma) {
+        bool opened = tbcLuma->open(QIODevice::WriteOnly);
+        if (opened && vp.hasChroma) {
             tbcChroma = std::make_unique<QFile>(base + QStringLiteral("_chroma.tbc"));
-            tbcChroma->open(QIODevice::WriteOnly);
+            opened = tbcChroma->open(QIODevice::WriteOnly);
+        }
+        if (!opened) {
+            const QFile &bad = (tbcChroma && !tbcChroma->isOpen()) ? *tbcChroma : *tbcLuma;
+            res.error = tr("Cannot write %1: %2").arg(bad.fileName(), bad.errorString());
+            res.ffmpegLog = sink ? sink->log() : QString();
+            return res;
         }
     }
 
