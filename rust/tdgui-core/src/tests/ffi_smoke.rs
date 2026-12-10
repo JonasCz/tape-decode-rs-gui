@@ -40,14 +40,17 @@ fn profiles_and_specs() {
 
         let profile = CString::new("NTSC_VHS").unwrap();
         let mut err = ptr::null_mut();
-        let defaults: serde_json::Value =
+        let mut defaults: serde_json::Value =
             serde_json::from_str(&take_string(td_profile_defaults_json(profile.as_ptr(), &mut err)))
                 .unwrap();
         assert!(err.is_null());
         assert!(defaults["cafc"].is_boolean());
         assert!(defaults["field_order_action"].is_string());
         assert_eq!(defaults["sharpness"], 0);
-        // The resolved defaults are themselves valid options.
+        assert!(defaults["video_lpf_order"].is_u64() && defaults["video_lpf_freq"].is_f64());
+        // The resolved defaults are themselves valid options (once the extra
+        // profile facts are taken out).
+        defaults.as_object_mut().unwrap().remove("fm_audio_carriers_mhz");
         crate::options::DecodeArgs::from_json(Some(&defaults.to_string())).unwrap();
 
         let bad = CString::new("NO_SUCH_PROFILE").unwrap();

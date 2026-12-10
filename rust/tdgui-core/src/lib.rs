@@ -2,7 +2,8 @@
 //!
 //! - [`upstream`]: code copied from the tape-decode CLI crate (D1, D2).
 //! - [`source`], [`flacmeta`], [`options`], [`spec`]: inputs (FLAC capture
-//!   rules in `flacmeta`) and decoder configuration.
+//!   rules in `flacmeta`) and decoder configuration; [`tuning`]: overrides of
+//!   the profile's decoder parameters.
 //! - [`session`] (preview) and [`export`] (deterministic decode) produce
 //!   [`field::Field`]s.
 //! - [`tap`]: one sequential reader shared by the preview sessions of a seek
@@ -25,6 +26,7 @@ pub mod session;
 pub mod source;
 pub mod spec;
 pub mod tap;
+pub mod tuning;
 
 #[cfg(test)]
 mod tests;

@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 class QAction;
@@ -70,6 +71,14 @@ bool loadPresetFile(const QString &path, Preset *out, QString *error);
 // now the preset <name>. Empty for other keys.
 QString legacyPresetName(const QString &key);
 
+// A vhs-decode parameters file ({"rf_params": {...}, "sys_params": {...}})
+// as settings: the Profile settings it names (vhs-decode's parameter
+// names), null for every other Profile setting (the tape profile's value).
+// `ignored` gets the parameters that have no setting. False (with `error`)
+// when a section is not an object.
+bool vhsDecodeParamsToSettings(const QJsonObject &file, const SettingsModel &model, QJsonObject *settings,
+                               QStringList *ignored, QString *error);
+
 class PresetController : public QObject
 {
     Q_OBJECT
@@ -104,6 +113,7 @@ public:
     void revertToSaved();
     void resetAllToDefaults();
     void loadFromFile();
+    void importVhsDecodeParams();
     void exportToFile();
     void showFolder();
 
@@ -127,7 +137,7 @@ private:
     QString m_tape;
     bool m_modified = false;
     QAction *m_save = nullptr, *m_saveAs = nullptr, *m_delete = nullptr, *m_revert = nullptr, *m_resetAll = nullptr,
-            *m_load = nullptr, *m_export = nullptr, *m_folder = nullptr;
+            *m_load = nullptr, *m_export = nullptr, *m_folder = nullptr, *m_importVhs = nullptr;
 };
 
 } // namespace profiles

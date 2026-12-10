@@ -11,7 +11,7 @@ use tape_decode::{ColorSystem, DecodeRequest, DecoderMetadata, DecoderSpec, Line
 use crate::cli::{build_request, resolve_profile, run_secam_calibration, wants_secam_calibration};
 use crate::metadata::metadata_to_tbc;
 use crate::options::DecodeArgs;
-use crate::profiles::profile_names;
+use crate::profiles::{flatten_profile, profile_names};
 use crate::source::SourceDesc;
 use crate::spec_metadata::metadata_for_request;
 
@@ -57,10 +57,26 @@ pub fn load_profile_arg(profile: &str) -> Result<tape_decode::DecodeProfile> {
     anyhow::bail!("unknown profile: {profile}")
 }
 
+/// Like [`load_profile_arg`], the flattened profile JSON (before it is
+/// deserialized; the profile tuning options apply to it).
+pub fn load_profile_json(profile: &str) -> Result<serde_json::Value> {
+    let names = profile_names()?;
+    if names.iter().any(|name| name == profile) {
+        return flatten_profile(Some(profile), None);
+    }
+    let path = Path::new(profile);
+    if path.is_file() || profile.ends_with(".json") {
+        return flatten_profile(None, Some(path));
+    }
+    anyhow::bail!("unknown profile: {profile}")
+}
+
 impl Spec {
     pub fn new(source: &SourceDesc, profile: &str, options_json: Option<&str>) -> Result<Self> {
         let args = DecodeArgs::from_json(options_json)?;
-        let profile = load_profile_arg(profile)?;
+        let mut profile_json = load_profile_json(profile)?;
+        let profile = crate::tuning::apply(&args.tuning, &mut profile_json)
+            .with_context(|| format!("failed to load profile {profile}"))?;
         let request = build_request(&args, profile, source.rf_mhz());
         let spec = Arc::new(DecoderSpec::new(&request).context("invalid decoder settings")?);
         let needs_secam_calibration = wants_secam_calibration(&args, &request, &spec);

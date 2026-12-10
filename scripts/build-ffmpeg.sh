@@ -178,6 +178,26 @@ case "${LICENSE_MODE}" in
 esac
 GPL_ARGS=(--enable-gpl --enable-libx264 --enable-libx265 --enable-encoder=libx264 --enable-encoder=libx265
           --pkg-config-flags=--static)
+# Linux: Debian/Ubuntu install libx264.so next to libx264.a and the linker prefers the shared one,
+# which would tie the .deb to the build host's soname packages (libx264-163, libx265-199 on
+# Ubuntu 22.04; other releases ship other sonames, so the package cannot be installed there).
+# A directory holding only the static archives, searched first, makes -lx264/-lx265/-lnuma
+# resolve to them.
+LINUX_STATIC_LIBS=(x264 x265 numa)
+if [[ "${OS}" == linux && "${LICENSE_MODE}" != lgpl && "${have_x26x}" -eq 1 ]]; then
+    W_STATIC="${WORK_ROOT}/build/ffmpeg-${PLATFORM}-staticlibs"
+    rm -rf "${W_STATIC:?}"; mkdir -p "${W_STATIC}"
+    for lib in "${LINUX_STATIC_LIBS[@]}"; do
+        a="$(${CC:-cc} -print-file-name="lib${lib}.a")"
+        if [[ "${a}" == /* && -f "${a}" ]]; then
+            ln -s "${a}" "${W_STATIC}/lib${lib}.a"
+        elif [[ "${lib}" != numa ]]; then
+            # libnuma1 has a stable package name, so a shared libnuma is acceptable
+            die "lib${lib}.a not found (install lib${lib}-dev); it must be linked statically"
+        fi
+    done
+    GPL_ARGS+=(--extra-ldflags="-L${W_STATIC}")
+fi
 
 # Per-platform additions: the target and the OS's own H.264 / HEVC encoders (LGPL-safe wrappers).
 case "${OS}" in
@@ -233,6 +253,10 @@ make install
 
 BIN="${PREFIX_DIR}/bin/ffmpeg${EXE}"
 [[ -x "${BIN}" ]] || die "${BIN} was not built"
+if [[ "${OS}" == linux ]] && command -v objdump >/dev/null 2>&1; then
+    shared_x26x="$(objdump -p "${BIN}" | awk '$1 == "NEEDED" && $2 ~ /^lib(x264|x265)\.so/ {print $2}')"
+    [[ -z "${shared_x26x}" ]] || die "${BIN} links ${shared_x26x//$'\n'/ } dynamically; it must be static"
+fi
 echo "${LICENSE_NAME}, FFmpeg ${FFMPEG_VERSION}" > "${PREFIX_DIR}/config.txt"
 sha256_of "${SELF}" > "${FFMPEG_STAMP}"
 

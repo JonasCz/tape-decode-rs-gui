@@ -116,6 +116,10 @@ next to the real executable; macOS: `Contents/MacOS/ffmpeg`; Windows: next to th
 NUT, WAV, y4m, FLAC; all filters that need no external library; `file` and `pipe` protocols). When static
 libx264/libx265 are found through `pkg-config` (the install-deps scripts install them) it is a GPL build
 with `libx264` and `libx265`; otherwise LGPL-only (`--lgpl` forces that, `--gpl` requires x264/x265).
+On Linux x264, x265 and libnuma are linked statically even though the `-dev` packages also ship shared
+libraries: a dynamic link would make the `.deb` depend on soname packages such as `libx264-163`, which
+exist only on the release it was built on. `build-ffmpeg.sh` and `package-linux.sh` refuse a built ffmpeg
+that still needs `libx264.so`/`libx265.so`.
 macOS and Windows builds also get the OS's hardware H.264/HEVC encoders. The build takes a few minutes
 (`--jobs N`), and is skipped when `build/ffmpeg-<platform>` is current (its `build-script.sha256` matches the
 script).

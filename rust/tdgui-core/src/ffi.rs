@@ -461,14 +461,16 @@ pub extern "C" fn td_profile_names() -> *mut c_char {
 /// The decoder options JSON object (every key of resources/decoder-options.json)
 /// with the CLI defaults, and the profile-derived defaults resolved for
 /// `profile` (a profile name or a profile JSON file path): `cafc`,
-/// `fallback_vsync`, `field_order_action`, `fm_audio_notch` and
-/// `disable_burst_hsync`. NULL on error.
+/// `fallback_vsync`, `field_order_action`, `fm_audio_notch`,
+/// `disable_burst_hsync` and the profile tuning keys (src/tuning.rs). NULL on
+/// error.
 #[no_mangle]
 pub unsafe extern "C" fn td_profile_defaults_json(
     profile: *const c_char,
     err_out: *mut *mut c_char,
 ) -> *mut c_char {
     guard(err_out, std::ptr::null_mut(), || {
+        let profile_arg = profile;
         let profile = load_profile_arg(str_arg(profile, "profile")?)?;
         let options = &profile.decode_options;
         let args = DecodeArgs {
@@ -488,6 +490,11 @@ pub unsafe extern "C" fn td_profile_defaults_json(
             }
             .into(),
         );
+        // The profile tuning options: the profile's decoder parameters.
+        let profile_json = crate::spec::load_profile_json(str_arg(profile_arg, "profile")?)?;
+        for (key, v) in crate::tuning::profile_values(&profile_json) {
+            value[key] = v;
+        }
         // Not a decoder option: the profile's FM (HiFi) audio carriers in MHz,
         // offered by the GUI as RF notch frequencies.
         if let Some(ch) = &profile.decoder_params.fm_audio_channels {

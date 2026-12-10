@@ -315,8 +315,9 @@ char *td_profile_names(void);
  * The decoder options JSON object (every key of resources/decoder-options.json)
  * with the CLI defaults, and the profile-derived defaults resolved for
  * `profile` (a profile name or a profile JSON file path): `cafc`,
- * `fallback_vsync`, `field_order_action`, `fm_audio_notch` and
- * `disable_burst_hsync`. NULL on error.
+ * `fallback_vsync`, `field_order_action`, `fm_audio_notch`,
+ * `disable_burst_hsync` and the profile tuning keys (src/tuning.rs). NULL on
+ * error.
  */
 char *td_profile_defaults_json(const char *profile, char **err_out);
 

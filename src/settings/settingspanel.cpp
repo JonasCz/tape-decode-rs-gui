@@ -191,7 +191,8 @@ void SettingsPanel::rebuild()
             any |= d.group == group && !d.hidden && !d.machine;
         if (!any)
             continue;
-        const bool expanded = group != QLatin1String("export") && group != QLatin1String("audio");
+        const bool expanded = group != QLatin1String("export") && group != QLatin1String("audio")
+                              && !group.startsWith(QLatin1String("profile_"));
         rowlayout::Section sec = rowlayout::makeSection(SettingsModel::groupLabel(group),
                                                         QStringLiteral("settingsPanel/expanded/") + group, expanded);
         for (const auto &d : m_model->defs()) {
@@ -386,11 +387,17 @@ QWidget *SettingsPanel::makeEditor(const SettingDef &d)
     }
     auto *le = new QLineEdit;
     le->setMinimumWidth(fontMetrics().averageCharWidth() * 8);
-    connect(le, &QLineEdit::editingFinished, this, [this, key, le] {
+    le->setClearButtonEnabled(d.nullable);
+    const bool nullable = d.nullable;
+    connect(le, &QLineEdit::editingFinished, this, [this, key, le, nullable] {
         if (m_updating)
             return;
         m_updating = true;
-        m_model->setValue(key, le->text());
+        // A nullable text: empty = Auto (the profile's value, shown as the placeholder).
+        if (nullable && le->text().trimmed().isEmpty())
+            m_model->setValue(key, QJsonValue());
+        else
+            m_model->setValue(key, le->text());
         m_updating = false;
     });
     return le;
@@ -644,6 +651,11 @@ QString SettingsPanel::commandLineText() const
         const QJsonValue v = m_model->value(d.key);
         if (d.consumer == QLatin1String("source") || d.machine)
             continue;
+        if (d.profileParam) {
+            comments << tr("%1 / %2 = %3: a tape profile parameter, no tape-decode option (set it in a --profile-file)")
+                            .arg(SettingsModel::groupLabel(d.group), d.label, SettingsModel::valueText(d, v));
+            continue;
+        }
         if (d.consumer != QLatin1String("decoder")) {
             if (!d.hidden)
                 comments << tr("%1 / %2 = %3: GUI setting, no tape-decode option")
@@ -763,6 +775,9 @@ void SettingsPanel::refreshAutoDisplay(const QString &key)
         combo->setItemData(kAutoIndex, known ? tr("The tape profile's value: %1").arg(SettingsModel::valueText(*d, shown))
                                              : tr("The tape profile's value"),
                            Qt::ToolTipRole);
+    } else if (auto *le = qobject_cast<QLineEdit *>(it->editor)) {
+        le->setPlaceholderText(known ? tr("Auto: %1").arg(shown.toVariant().toString()) : tr("Auto"));
+        le->setToolTip(known ? tr("The tape profile's value: %1").arg(shown.toVariant().toString()) : QString());
     } else if (QAbstractSpinBox *spin = spinOf(it->editor)) {
         if (isAuto) {
             // Greyed: the value "Auto" stands for, or the word when the profile has none.

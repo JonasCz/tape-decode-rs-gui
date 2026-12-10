@@ -158,6 +158,15 @@ after spec construction. The golden session tests assert it equals
 `.tbc.json` equals the CLI's. Review it by hand on every bump
 (`scripts/upstream-diff.sh --upstream-changes spec_metadata`).
 
+### D14 — profile parameters as GUI options (tape-decode-rs, derived)
+
+tape-decode sets its filter parameters only in profiles (`--profile-file` on
+the CLI). The GUI exposes them as options (the Profile groups, keys named like
+vhs-decode's parameters) and applies them to the flattened profile JSON before
+it is deserialized (`rust/tdgui-core/src/tuning.rs`; `Spec::new` loads the
+profile with `spec::load_profile_json` instead of `load_profile_arg`). With
+every Profile setting at Auto the profile is unchanged. Bump check: §5 step 5.
+
 ### D13 — shared sequential input for preview sessions (tape-decode-rs, derived)
 
 `rust/tdgui-core/src/tap.rs` (`InputTap`) re-expresses upstream's `Tape`
@@ -196,6 +205,15 @@ on a bump if upstream's `Tape` changes.
    `resources/decoder-options.json` — new, renamed or re-defaulted flags. The
    `cargo test` unit tests catch struct/schema drift; `DecodeRequest` changes
    surface as compile errors in `upstream/cli.rs`.
+   Profile parameters: the GUI's Profile settings (`rust/tdgui-core/src/tuning.rs`,
+   `PARAMS`) hardcode the JSON paths of `DecoderParams`, `NonlinearParams`,
+   `DecodeOptions` and `SysParams` (`crates/tape-decode/src/request.rs`). Compare
+   those structs with `PARAMS` and `resources/decoder-options.json`: new, renamed
+   or removed parameters, and parameters that became optional (a `none` value)
+   or gained a serde default (`missing`). `tuning::tests::every_profile_parameter_is_covered`
+   fails for a parameter an embedded profile sets that `PARAMS` lacks, and
+   `profile_values_round_trip_every_profile` for one whose mapping is wrong; a
+   parameter no embedded profile sets is only found by reading `request.rs`.
 6. Run the golden tests (acceptance gate): build the upstream CLI from the new
    submodule with the same `RUSTFLAGS` as the tests, then
    `TDGUI_SAMPLE_DIR=<samples> TDGUI_TD_CLI=<cli> RUSTFLAGS="-C target-cpu=native" cargo test --release -- --test-threads=1`

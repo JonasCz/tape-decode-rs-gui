@@ -8,11 +8,13 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMenu>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QUrl>
@@ -268,6 +270,109 @@ QString legacyPresetName(const QString &key)
 
 // --- PresetController ---
 
+bool vhsDecodeParamsToSettings(const QJsonObject &file, const SettingsModel &model, QJsonObject *settings,
+                               QStringList *ignored, QString *error)
+{
+    const bool wrapped = file.contains(QStringLiteral("rf_params")) || file.contains(QStringLiteral("sys_params"));
+    QJsonObject sections[2];
+    const QString names[2] = {QStringLiteral("rf_params"), QStringLiteral("sys_params")};
+    for (int i = 0; i < 2; ++i) {
+        const QJsonValue v = wrapped ? file.value(names[i]) : (i == 0 ? QJsonValue(file) : QJsonValue());
+        if (!v.isObject() && !v.isUndefined() && !v.isNull()) {
+            if (error)
+                *error = QObject::tr("\"%1\" is not an object.").arg(names[i]);
+            return false;
+        }
+        sections[i] = v.toObject();
+    }
+    QJsonObject out;
+    // Every profile setting not in the file: the tape profile's value.
+    for (const SettingDef &d : model.defs())
+        if (d.profileParam)
+            out.insert(d.key, QJsonValue());
+    // vhs-decode's null ("not used") as the value that does the same here.
+    static const QSet<QString> nullIsOne{QStringLiteral("nonlinear_scaling_1"), QStringLiteral("nonlinear_scaling_2")};
+    static const QSet<QString> nullIsZero{
+        QStringLiteral("nonlinear_static_factor"), QStringLiteral("nonlinear_bandpass_upper"),
+        QStringLiteral("nonlinear_logistic_rate"), QStringLiteral("nonlinear_deviation"),
+        QStringLiteral("burst_abs_ref"),           QStringLiteral("chroma_conversion_lo"),
+        QStringLiteral("chroma_carrier_mult"),     QStringLiteral("video_bpf_high"),
+        QStringLiteral("video_rf_peak_gain"),      QStringLiteral("boost_bpf_high"),
+        QStringLiteral("fm_audio_channel_0_freq"), QStringLiteral("video_eq_loband_corner"),
+    };
+    QStringList skipped;
+    for (int i = 0; i < 2; ++i) {
+        const QString prefix = i == 0 ? QString() : QStringLiteral("sys_params.");
+        for (auto it = sections[i].begin(); it != sections[i].end(); ++it) {
+            const QString key = it.key();
+            const QJsonValue v = it.value();
+            if (key == QLatin1String("video_eq")) {
+                // {"loband": {"corner", "transition", "order_limit"}} or null.
+                if (v.isNull()) {
+                    out.insert(QStringLiteral("video_eq_loband_corner"), 0.0);
+                    continue;
+                }
+                const QJsonObject lo = v.toObject().value(QStringLiteral("loband")).toObject();
+                if (lo.isEmpty()) {
+                    skipped << prefix + key;
+                    continue;
+                }
+                for (auto l = lo.begin(); l != lo.end(); ++l) {
+                    const QString k = QStringLiteral("video_eq_loband_") + l.key();
+                    if (model.def(k) && l.value().isDouble())
+                        out.insert(k, l.value());
+                    else
+                        skipped << prefix + key + QLatin1Char('.') + l.key();
+                }
+                continue;
+            }
+            const SettingDef *d = model.def(key);
+            if (!d || !d->profileParam) {
+                skipped << prefix + key;
+                continue;
+            }
+            if (key == QLatin1String("video_custom_luma_filters")) {
+                if (v.isArray())
+                    out.insert(key, QString::fromUtf8(QJsonDocument(v.toArray()).toJson(QJsonDocument::Compact)));
+                else if (v.isNull())
+                    out.insert(key, QStringLiteral("[]"));
+                else
+                    skipped << prefix + key;
+                continue;
+            }
+            if (key == QLatin1String("chroma_rotation")) {
+                const QJsonArray a = v.toArray();
+                if (v.isNull())
+                    out.insert(key, QStringLiteral("none"));
+                else if (a.size() == 2 && a[0].isDouble() && a[1].isDouble())
+                    out.insert(key, QStringLiteral("%1, %2").arg(a[0].toInteger()).arg(a[1].toInteger()));
+                else
+                    skipped << prefix + key;
+                continue;
+            }
+            if (v.isNull()) {
+                if (nullIsOne.contains(key))
+                    out.insert(key, 1.0);
+                else if (nullIsZero.contains(key))
+                    out.insert(key, d->type == QLatin1String("int") ? QJsonValue(0) : QJsonValue(0.0));
+                else
+                    skipped << prefix + key;
+                continue;
+            }
+            if (d->type == QLatin1String("bool") ? !v.isBool() : !v.isDouble()) {
+                skipped << prefix + key;
+                continue;
+            }
+            out.insert(key, d->type == QLatin1String("int") ? QJsonValue(v.toInteger()) : v);
+        }
+    }
+    if (settings)
+        *settings = out;
+    if (ignored)
+        *ignored = skipped;
+    return true;
+}
+
 namespace {
 constexpr int kNameRole = Qt::UserRole;
 constexpr int kKindRole = Qt::UserRole + 1;
@@ -309,6 +414,9 @@ PresetController::PresetController(SettingsModel *model, QWidget *window) : QObj
                               "tracks and Preferences are kept)"));
     m_load = add(tr("Load Preset from File…"), &PresetController::loadFromFile);
     m_export = add(tr("Export Preset to File…"), &PresetController::exportToFile);
+    m_importVhs = add(tr("Import vhs-decode Parameters…"), &PresetController::importVhsDecodeParams);
+    m_importVhs->setToolTip(tr("Set the Profile settings from a vhs-decode parameters file (its rf_params and "
+                               "sys_params); the tape profile is kept"));
     m_folder = add(tr("Show Presets Folder"), &PresetController::showFolder);
 
     connect(m_model, &SettingsModel::valueChanged, this, [this](const QString &key) {
@@ -329,6 +437,7 @@ void PresetController::populateMenu(QMenu *menu) const
     menu->addSeparator();
     menu->addAction(m_load);
     menu->addAction(m_export);
+    menu->addAction(m_importVhs);
     menu->addAction(m_folder);
 }
 
@@ -584,6 +693,38 @@ void PresetController::loadFromFile()
     }
     refill();
     selectPreset(p.name);
+}
+
+void PresetController::importVhsDecodeParams()
+{
+    const QString title = tr("Import vhs-decode Parameters");
+    const QString dir = QSettings().value(QStringLiteral("preset/vhsParamsDir"), QDir::homePath()).toString();
+    const QString f = QFileDialog::getOpenFileName(m_window, title, dir, tr("JSON files (*.json);;All files (*)"));
+    if (f.isEmpty())
+        return;
+    QSettings().setValue(QStringLiteral("preset/vhsParamsDir"), QFileInfo(f).absolutePath());
+    QFile file(f);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(m_window, title, tr("Cannot open %1: %2").arg(QDir::toNativeSeparators(f), file.errorString()));
+        return;
+    }
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &pe);
+    QJsonObject settings;
+    QStringList ignored;
+    QString err = doc.isObject() ? QString() : tr("Not a JSON object: %1").arg(pe.errorString());
+    if (!doc.isObject() || !vhsDecodeParamsToSettings(doc.object(), *m_model, &settings, &ignored, &err)) {
+        QMessageBox::warning(m_window, title, err);
+        return;
+    }
+    m_model->setValues(settings);
+    int n = 0;
+    for (auto it = settings.begin(); it != settings.end(); ++it)
+        n += !it.value().isNull();
+    emit message(tr("Imported %n setting(s) from %1", nullptr, n).arg(QFileInfo(f).fileName()));
+    if (!ignored.isEmpty())
+        QMessageBox::information(m_window, title,
+                                 tr("These parameters have no setting here and were left out:\n\n%1").arg(ignored.join(QStringLiteral(", "))));
 }
 
 void PresetController::exportToFile()

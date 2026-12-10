@@ -57,6 +57,7 @@ bool SettingsModel::loadSchema(const QByteArray &json, QString *error)
         d.invert = o.value("invert").toBool() && d.type == QLatin1String("bool") && !d.nullable;
         d.machine = o.value("scope").toString() == QLatin1String("machine");
         d.cliFlag = o.value("cli_flag").toString();
+        d.profileParam = o.value("profile_param").toBool();
         m_index.insert(d.key, m_defs.size());
         m_defs.push_back(d);
     }
@@ -73,7 +74,9 @@ const SettingDef *SettingsModel::def(const QString &key) const
 namespace {
 // Pipeline order: demodulation, time base, chroma, dropouts, decoding, output.
 const QStringList kGroupOrder{
-    QStringLiteral("input"),          QStringLiteral("rf_demod"),       QStringLiteral("sync_tbc"),
+    QStringLiteral("input"),          QStringLiteral("rf_demod"),       QStringLiteral("profile_rf"),
+    QStringLiteral("profile_luma"),   QStringLiteral("profile_chroma"), QStringLiteral("profile_levels"),
+    QStringLiteral("sync_tbc"),
     QStringLiteral("chroma_decode"),  QStringLiteral("dropouts"),       QStringLiteral("dropout_correction"),
     QStringLiteral("chroma_decoder"), QStringLiteral("framing"),        QStringLiteral("output"),
     QStringLiteral("preview"),        QStringLiteral("export"),         QStringLiteral("audio"),
@@ -101,6 +104,10 @@ QString SettingsModel::groupLabel(const QString &g)
     static const QHash<QString, QString> labels{
         {"input", tr("Input")},
         {"rf_demod", tr("RF & Demodulation")},
+        {"profile_rf", tr("Profile: RF Filters")},
+        {"profile_luma", tr("Profile: Luma & De-emphasis")},
+        {"profile_chroma", tr("Profile: Chroma")},
+        {"profile_levels", tr("Profile: Levels")},
         {"sync_tbc", tr("Sync & Time Base")},
         {"chroma_decode", tr("Chroma Demodulation")},
         {"dropouts", tr("Dropout Detection")},
@@ -333,6 +340,18 @@ void SettingsModel::applyLinks()
         disableGroup(QStringLiteral("dropout_correction"), why);
         disableGroup(QStringLiteral("chroma_decoder"), why);
     }
+    // The tape profile's own sub de-emphasis switch (or its override) is ORed
+    // with the Sub de-emphasis option: while it is on, the option is on too.
+    {
+        const QJsonValue own = value(QStringLiteral("use_sub_deemphasis"));
+        const bool profileSubdeemp = own.isBool() ? own.toBool() : m_profileDefaults.value(QStringLiteral("use_sub_deemphasis")).toBool();
+        if (profileSubdeemp)
+            disable(QStringLiteral("subdeemp"),
+                    own.isBool() ? tr("On while Profile: Luma & De-emphasis ▸ Sub de-emphasis in profile is On")
+                                 : tr("The tape profile turns sub de-emphasis on (turn it off with Profile: Luma & De-emphasis ▸ "
+                                      "Sub de-emphasis in profile)"),
+                    true);
+    }
     for (auto it = m_external.begin(); it != m_external.end(); ++it)
         if (!disabled.contains(it.key()))
             disable(it.key(), it.value(), m_externalForced.value(it.key(), QJsonValue::Undefined));
@@ -351,6 +370,7 @@ void SettingsModel::setProfileDefaults(const QJsonObject &defaults)
     if (defaults == m_profileDefaults)
         return;
     m_profileDefaults = defaults;
+    applyLinks(); // rules that read the profile's values
     emit stateChanged();
 }
 

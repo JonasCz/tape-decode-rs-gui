@@ -1,5 +1,6 @@
 //! Decoder options as they cross the C ABI: a JSON object whose keys are the
-//! `tape-decode decode` long flags with `-` replaced by `_` (plan §3.3).
+//! `tape-decode decode` long flags with `-` replaced by `_` (plan §3.3), plus
+//! the profile tuning keys of `src/tuning.rs` (no CLI flags).
 //!
 //! Every key is optional; a missing key takes the CLI default. Unknown keys are
 //! an error. `resources/decoder-options.json` describes every key for the GUI
@@ -67,6 +68,13 @@ pub struct DecodeArgs {
     pub dod_hysteresis: f32,
     pub wow_level_adjust_smoothing: Option<f32>,
     pub wow_interpolation_method: CliWowInterpolation,
+
+    /// Profile tuning (src/tuning.rs): overrides of the tape profile's
+    /// parameters, named like vhs-decode's `rf_params`; no CLI flags (the CLI
+    /// sets them in a --profile-file). Only the keys set (not null), with
+    /// values checked by `tuning::normalize`.
+    #[serde(skip)]
+    pub tuning: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for DecodeArgs {
@@ -113,6 +121,7 @@ impl Default for DecodeArgs {
             dod_hysteresis: DEFAULT_HYSTERESIS,
             wow_level_adjust_smoothing: None,
             wow_interpolation_method: CliWowInterpolation::Linear,
+            tuning: serde_json::Map::new(),
         }
     }
 }
@@ -155,7 +164,23 @@ impl DecodeArgs {
     pub fn from_json(json: Option<&str>) -> Result<Self> {
         let args: Self = match json.map(str::trim) {
             None | Some("") => Self::default(),
-            Some(text) => serde_json::from_str(text).context("invalid decoder options JSON")?,
+            Some(text) => {
+                let mut object: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(text).context("invalid decoder options JSON")?;
+                // The profile tuning keys go to `tuning`, the rest are the CLI's.
+                let mut tuning = serde_json::Map::new();
+                for param in crate::tuning::PARAMS {
+                    if let Some(value) = object.remove(param.key) {
+                        if let Some(value) = crate::tuning::normalize(param, &value)? {
+                            tuning.insert(param.key.to_string(), value);
+                        }
+                    }
+                }
+                let mut args: Self = serde_json::from_value(serde_json::Value::Object(object))
+                    .context("invalid decoder options JSON")?;
+                args.tuning = tuning;
+                args
+            }
         };
         args.validate()?;
         Ok(args)
@@ -192,7 +217,8 @@ mod tests {
             .collect();
         assert_eq!(schema_keys.len(), schema.len(), "duplicate keys in the schema");
         let defaults = serde_json::to_value(DecodeArgs::default()).unwrap();
-        let struct_keys: BTreeSet<String> = defaults.as_object().unwrap().keys().cloned().collect();
+        let mut struct_keys: BTreeSet<String> = defaults.as_object().unwrap().keys().cloned().collect();
+        struct_keys.extend(crate::tuning::PARAMS.iter().map(|p| p.key.to_string()));
         assert_eq!(schema_keys, struct_keys);
     }
 
@@ -200,7 +226,7 @@ mod tests {
     fn schema_entries_are_well_formed() {
         let schema: Vec<serde_json::Value> = serde_json::from_str(SCHEMA).unwrap();
         let defaults = serde_json::to_value(DecodeArgs::default()).unwrap();
-        let groups = ["input", "rf_demod", "sync_tbc", "chroma_decode", "dropouts", "output"];
+        let groups = ["input", "rf_demod", "profile_luma", "profile_rf", "profile_chroma", "profile_levels", "sync_tbc", "chroma_decode", "dropouts", "output"];
         for entry in &schema {
             let key = entry["key"].as_str().unwrap();
             let ty = entry["type"].as_str().unwrap();

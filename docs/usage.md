@@ -164,6 +164,10 @@ and why it is unavailable, when it is.
 | Group | Contents |
 |---|---|
 | RF & Demodulation | Chroma trap, sharpness, RF notch and Q, RF high boost, differential demod, FM audio notch, non-linear and sub de-emphasis |
+| Profile: RF Filters | Tape profile parameters (collapsed by default, *Auto* = the profile's value): video FM band-pass, extra low-/high-pass and orders, RF peaking, RF high-boost band and multiplier, linear RF boost ramp, FM audio carriers, subcarrier notch |
+| Profile: Luma & De-emphasis | De-emphasis gain, mid frequency and Q; whether the profile turns sub de-emphasis on; non-linear (sub) de-emphasis high-pass / band-pass, clip limits, order, amplitude low-pass, exponent, scalings, logistic midpoint and rate, static factor, deviation; video low-pass frequency, order and super-Gaussian shape; custom luma filters (JSON); Sharpness EQ band |
+| Profile: Chroma | Composite colour, colour-under carrier, chroma band-pass and order, chroma audio notch, chroma de-emphasis, conversion LO, carrier multiplier, track rotation, offset, AFC fine-tune ratio |
+| Profile: Levels | 0 IRE frequency, Hz per IRE, sync tip level, burst reference level |
 | Sync & Time Base | NTSC-J, level margin, 0 IRE level, burst / right-edge hsync fixes, fallback vsync, relaxed line 0, field order confidence and repair, saved levels, hsync refinement, wow smoothing and interpolation |
 | Chroma Demodulation | Luma comb clamp, chroma AFC, track phase and detection, colour killer, chroma phase fix, SECAM servo and LO trim, CTI mix and width, chroma comb |
 | Dropout Detection | Detection, thresholds (relative, absolute), hysteresis |
@@ -174,6 +178,24 @@ and why it is unavailable, when it is.
 | Preview | Luma-only preview, 2D chroma in preview. Never applied to export. |
 | Export Video | Export profile, hardware encoder, luma-only export, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, no-signal stretches, side outputs |
 | Export Audio | Sample rate, PCM bit depth, audio codec |
+
+The **Profile** groups override the tape profile's parameters (`decoder_params`, the `decode_options` without a
+flag, and the level entries of `sys_params`; the video standard's timing is not offered). tape-decode has no
+command-line flags for them (*Copy as Command Line* lists them as comments: on the command line they go in a
+`--profile-file`, e.g. one written by `tape-decode write-profile` and edited). A parameter the profile can leave
+out shows the value with the same effect: scalings 1; static factor, band-pass upper edge, logistic rate, deviation,
+burst reference, conversion LO and carrier multiplier 0. An optional filter is turned off by setting its marked
+member to 0 (band-pass high, RF peaking gain, high-boost high, first FM audio carrier, Sharpness EQ corner); turning
+one on that the profile does not have needs all of its members. *Sub de-emphasis in profile* is ORed with the
+*Sub de-emphasis* option: while it is on (as for S-VHS), that option is greyed out and on; set it to Off to let the
+option decide.
+
+The settings are named like vhs-decode's parameters, so a vhs-decode parameters file can be applied with *Preset ▸
+Import vhs-decode Parameters…*: the parameters it names (`rf_params` and `sys_params`) are set, the other Profile
+settings go back to *Auto*, a `null` becomes the value that turns that stage off, and parameters without a setting
+here (e.g. `fsc_mhz`) are listed and left out. *Custom luma filters* is a JSON array in vhs-decode's form, e.g.
+`[{"type": "analog", "zeros_tau": [1.305e-06, 6.383e-08], "poles_tau": [8.825e-07, 8.876e-08, 1.718e-08]}, {"type": "highshelf", "gain": 4.0, "midfreq": 2000000, "q": 0.4967}]`
+(`lowshelf` too); `[]` for none, empty for the profile's. *Chroma track rotation* is two whole numbers (`2, 0`) or `none`.
 
 The `auto` chroma decoder follows tbc-video-export's choice for the system. `nntsc3d` (*NTSC NN Transform 3D*) is tbc-tools' neural-network 3D chroma filter for NTSC, run with the
 bundled ONNX Runtime on the CPU. It is much slower than the comb filters, so the preview may lag (*2D chroma in preview* replaces it with `ntsc2d` there; the export always uses it).
@@ -216,7 +238,7 @@ tape profile. When the settings or the tape profile differ from the selected pre
 *<name> (Modified)*. The **Preset** menu (also the `▾` button beside the combo) has *Save Preset* (into the
 selected preset; for Default it asks for a name), *Save Preset As…*, *Delete Preset…*, *Revert to Saved*,
 *Reset All to Defaults*, *Load Preset from File…* (a file from elsewhere is added to the presets),
-*Export Preset to File…* and *Show Presets Folder*. Resetting never touches the tape profile, the source, the
+*Export Preset to File…*, *Import vhs-decode Parameters…* and *Show Presets Folder*. Resetting never touches the tape profile, the source, the
 audio tracks or the Preferences.
 
 ### Preferences

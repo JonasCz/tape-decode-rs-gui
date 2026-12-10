@@ -92,6 +92,13 @@ if [[ "${BUILD_FFMPEG}" -eq 1 && -z "${FFMPEG_ARG}" ]]; then
 fi
 resolve_ffmpeg "${FFMPEG_ARG}" "${BUILD_FFMPEG}"
 echo "ffmpeg: ${FFMPEG_BIN} (${FFMPEG_KIND})"
+# libx264-NNN / libx265-NNN are soname-versioned packages that differ between Debian and Ubuntu
+# releases: a package that depends on them installs only on the release it was built on.
+SHARED_X26X="$(objdump -p "${FFMPEG_BIN}" | awk '$1 == "NEEDED" && $2 ~ /^lib(x264|x265)\.so/ {print $2}' | tr '\n' ' ')"
+if [[ -n "${SHARED_X26X}" ]]; then
+    [[ "${FFMPEG_KIND}" != built ]] || die "the built ffmpeg links ${SHARED_X26X}dynamically (scripts/build-ffmpeg.sh --clean)"
+    warn "${FFMPEG_BIN} links ${SHARED_X26X}dynamically: the package will install only on this distribution release"
+fi
 
 # --- 2. Stage the package tree ----------------------------------------------------
 step "Staging ${PKG} ${VERSION} (${DEB_ARCH})"

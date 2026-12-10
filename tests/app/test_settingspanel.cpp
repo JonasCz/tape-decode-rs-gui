@@ -3,6 +3,7 @@
 // Format); presets.
 #include <QCheckBox>
 #include <QComboBox>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -85,6 +86,60 @@ private slots:
         QVERIFY(c.contains(QStringLiteral("'/tmp/a b.u8'")));
         QVERIFY2(c.contains(QStringLiteral("\n# ")) && c.contains(QStringLiteral("Chroma gain")), qPrintable(c));
         QVERIFY(!c.contains(QStringLiteral("--chroma-gain")));
+        // Profile tuning: no flag, a comment.
+        m.setValue(QStringLiteral("video_lpf_freq"), 4805000.0);
+        c = p.commandLineText();
+        QVERIFY(!c.contains(QStringLiteral("--video-lpf-freq")));
+        QVERIFY2(c.contains(QStringLiteral("--profile-file")), qPrintable(c));
+    }
+    void vhsDecodeParamsImport()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        m.setValue(QStringLiteral("deemph_q"), 0.3); // not in the file: back to the profile's
+        const QJsonObject file = QJsonDocument::fromJson(R"({"rf_params": {
+            "deemph_gain": 13.0, "deemph_mid": 273755.82, "nonlinear_bandpass_order": 1,
+            "nonlinear_scaling_1": null, "nonlinear_static_factor": 0.0, "use_sub_deemphasis": true,
+            "video_custom_luma_filters": [{"type": "highshelf", "gain": 4.0, "midfreq": 2000000, "q": 0.5}],
+            "video_lpf_supergauss": false, "chroma_rotation": [2, 0], "video_bpf_high": null,
+            "video_eq": {"loband": {"corner": 2620000.0, "order_limit": 20, "transition": 500000.0}},
+            "deemph_tau": 1e-6}, "sys_params": {"ire0": 3400000, "fsc_mhz": 4.43}})").object();
+        QJsonObject s;
+        QStringList ignored;
+        QVERIFY(profiles::vhsDecodeParamsToSettings(file, m, &s, &ignored, nullptr));
+        m.setValues(s);
+        QCOMPARE(m.value(QStringLiteral("deemph_gain")).toDouble(), 13.0);
+        QCOMPARE(m.value(QStringLiteral("deemph_mid")).toDouble(), 273755.82);
+        QVERIFY(m.isDefault(QStringLiteral("deemph_q")));
+        QCOMPARE(m.value(QStringLiteral("nonlinear_bandpass_order")).toInt(), 1);
+        QCOMPARE(m.value(QStringLiteral("nonlinear_scaling_1")).toDouble(), 1.0);
+        QCOMPARE(m.value(QStringLiteral("video_lpf_supergauss")).toBool(), false);
+        QCOMPARE(m.value(QStringLiteral("use_sub_deemphasis")).toBool(), true);
+        QCOMPARE(m.value(QStringLiteral("chroma_rotation")).toString(), QStringLiteral("2, 0"));
+        QCOMPARE(m.value(QStringLiteral("video_bpf_high")).toDouble(), 0.0);
+        QCOMPARE(m.value(QStringLiteral("video_eq_loband_order_limit")).toInt(), 20);
+        QCOMPARE(m.value(QStringLiteral("ire0")).toDouble(), 3400000.0);
+        QVERIFY(m.value(QStringLiteral("video_custom_luma_filters")).toString().contains(QStringLiteral("highshelf")));
+        QCOMPARE(ignored, (QStringList{QStringLiteral("deemph_tau"), QStringLiteral("sys_params.fsc_mhz")}));
+        QString err;
+        QVERIFY(!profiles::vhsDecodeParamsToSettings(QJsonObject{{"rf_params", 1}}, m, &s, &ignored, &err));
+    }
+    void subDeemphasisFollowsTheProfile()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        const QString key = QStringLiteral("subdeemp");
+        QVERIFY(m.isEnabled(key));
+        m.setProfileDefaults(QJsonObject{{"use_sub_deemphasis", true}}); // e.g. S-VHS
+        QVERIFY(!m.isEnabled(key));
+        QVERIFY(m.effectiveFlag(key));
+        QVERIFY(m.disabledReason(key).contains(QStringLiteral("Sub de-emphasis in profile")));
+        m.setValue(QStringLiteral("use_sub_deemphasis"), false); // overridden off: the option decides
+        QVERIFY(m.isEnabled(key));
+        QVERIFY(!m.effectiveFlag(key));
+        m.setProfileDefaults(QJsonObject{{"use_sub_deemphasis", false}});
+        m.setValue(QStringLiteral("use_sub_deemphasis"), true);
+        QVERIFY(!m.isEnabled(key));
     }
     // NTSC NN Transform 3D: offered exactly when this build has ONNX Runtime; the
     // preview's "2D chroma decoder" replaces it with ntsc2d.
@@ -282,7 +337,8 @@ private slots:
         SettingsModel m;
         m.loadBuiltinSchemas();
         const QStringList g = m.groups();
-        const QStringList want{QStringLiteral("rf_demod"), QStringLiteral("sync_tbc"), QStringLiteral("chroma_decode"),
+        const QStringList want{QStringLiteral("rf_demod"), QStringLiteral("profile_rf"), QStringLiteral("profile_luma"),
+                               QStringLiteral("profile_chroma"), QStringLiteral("profile_levels"), QStringLiteral("sync_tbc"), QStringLiteral("chroma_decode"),
                                QStringLiteral("dropouts"), QStringLiteral("dropout_correction"), QStringLiteral("chroma_decoder"),
                                QStringLiteral("framing"), QStringLiteral("output"), QStringLiteral("preview"),
                                QStringLiteral("export"), QStringLiteral("audio")};

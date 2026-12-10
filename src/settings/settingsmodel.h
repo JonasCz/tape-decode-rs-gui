@@ -36,6 +36,9 @@ struct SettingDef
     // by Reset All.
     bool machine = false;
     QString cliFlag;   // tape-decode option (decoder options only)
+    // Overrides a tape profile parameter (schema "profile_param"): no
+    // tape-decode flag, set in a --profile-file on the command line.
+    bool profileParam = false;
 };
 
 class SettingsModel : public QObject
