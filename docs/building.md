@@ -29,7 +29,7 @@ All of `build/` is git-ignored.
 
 ```sh
 scripts/install-deps.sh --tests     # apt: compiler, cmake, ninja, Qt 6, FFTW, libsndfile, libsamplerate,
-                                    # x264/x265, dpkg-dev, librsvg; --tests adds xvfb; also rustup
+                                    # x264/x265, dpkg-dev; --tests adds xvfb; also rustup
 scripts/build.sh                    # CMake + Ninja, Release, then ctest
 scripts/build.sh --skip-tests       # no ctest
 scripts/build.sh --config Debug --build-dir build-debug
@@ -71,7 +71,7 @@ Needs the Xcode Command Line Tools (`xcode-select --install`) and [Homebrew](htt
 
 ```sh
 scripts/install-deps.sh            # brew: cmake, ninja, nasm, pkgconf, qt, fftw, libsndfile, libsamplerate,
-                                   # x264, x265, librsvg; also rustup
+                                   # x264, x265; also rustup
 scripts/build.sh                   # -> build/macos-<arch>/cmake/src/tape-decode-gui.app
 scripts/package-macos.sh --build-ffmpeg   # .app + macdeployqt + ffmpeg + ad-hoc codesign -> .pkg
 ```
@@ -151,6 +151,15 @@ Studio's redistributable folder) and `licenses\onnxruntime`.
 
 At run time the decoder uses ONNX Runtime's CPU provider (`LDDECODE_NNTRANSFORM3D_PROVIDER=cpu` unless set;
 `coreml` can be tried on macOS) with its default thread count (`LDDECODE_NNTRANSFORM3D_THREADS` overrides it).
+
+## App icon
+
+The icon is drawn by `resources/icons/make_icons.py`, which writes the SVGs (`tape-decode-gui.svg`, and
+`tape-decode-gui-small.svg` for 16-32 px) and the files made from them: `png/<n>.png` (window icon, compiled in
+through the Qt resources; Linux hicolor icons), `tape-decode-gui.ico` (built into the Windows `.exe`, installer)
+and `tape-decode-gui.icns` (macOS bundle). They are committed, so builds need no SVG renderer; after changing
+the design run `python3 resources/icons/make_icons.py` on a Mac (it uses `swift` and `iconutil`) and commit the
+results.
 
 ## Headless GUI checks
 

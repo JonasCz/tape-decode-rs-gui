@@ -1,36 +1,50 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Jonas's Tape-decode GUI</title>
-  <!-- cassette body -->
-  <rect x="16" y="52" width="224" height="152" rx="14" fill="#2b2f3a" stroke="#14161c" stroke-width="4"/>
-  <!-- label -->
-  <rect x="32" y="66" width="192" height="70" rx="6" fill="#f2e9d0"/>
-  <rect x="32" y="66" width="192" height="18" rx="6" fill="#d9503f"/>
-  <rect x="32" y="78" width="192" height="6" fill="#d9503f"/>
-  <path d="M44 106h88M44 118h64" stroke="#555a66" stroke-width="3" stroke-linecap="round"/>
-  <!-- tape window -->
-  <rect x="62" y="140" width="132" height="40" rx="20" fill="#14161c"/>
-  <!-- reels -->
-  <g fill="#e8eaf0">
-    <circle cx="92" cy="160" r="15"/>
-    <circle cx="164" cy="160" r="15"/>
+  <rect width="1024" height="1024" rx="224" fill="#f3e7cc"/>
+  <g transform="translate(0 -127)">
+  <!-- tape leaving the door: back of the tape with the RF wave -->
+  <clipPath id="tape-back"><polygon points="232,495 432,330 432,602 232,602"/></clipPath>
+  <g clip-path="url(#tape-back)">
+  <rect x="232" y="330" width="200" height="272" fill="#5b3a29"/>
+  <rect x="416" y="330" width="16" height="272" fill="#7a5038"/>
+  <path d="M324.0 590 L339.9 587 L353.2 584 L361.7 581 L363.9 578 L359.5 575 L349.2 572 L334.8 569 L318.6 566 L303.2 563 L291.3 560 L284.8 557 L284.8 554 L291.3 551 L303.2 548 L318.6 545 L334.8 542 L349.2 539 L359.5 536 L363.9 533 L361.7 530 L353.2 527 L339.9 524 L324.0 521 L308.1 518 L294.8 515 L286.3 512 L284.1 509 L288.5 506 L298.8 503 L313.2 500 L329.4 497 L344.8 494 L356.7 491 L363.2 488 L363.2 485 L356.7 482 L344.8 479 L329.4 476 L313.2 473 L298.8 470 L288.5 467 L284.1 464 L286.3 461 L294.8 458 L308.1 455 L324.0 452 L339.9 449 L353.2 446 L361.7 443 L363.9 440 L359.5 437 L349.2 434 L334.8 431 L318.6 428 L303.2 425 L291.3 422 L284.8 419 L284.8 416 L291.3 413 L303.2 410 L318.6 407 L334.8 404 L349.2 401 L359.5 398 L363.9 395 L361.7 392 L353.2 389 L339.9 386 L324.0 383 L308.1 380 L294.8 377 L286.3 374 L284.1 371 L288.5 368 L298.8 365 L313.2 362 L329.4 359 L344.8 356 L356.7 353 L363.2 350 L363.2 347 L356.7 344 L344.8 341 L329.4 338 L313.2 335 L298.8 332" fill="none" stroke="#ffb000" stroke-width="14" stroke-linecap="butt" stroke-linejoin="round"/>
   </g>
-  <g fill="#14161c">
-    <circle cx="92" cy="160" r="5"/>
-    <circle cx="164" cy="160" r="5"/>
+  <polygon fill="#000000" opacity="0.3" points="232,495 432,495 432,503 232,511"/>
+  <!-- folded over: picture side, then quantised into pixels -->
+  <polygon fill="#e2452f" points="432.0,330.0 640.2,330.0 640.2,363.0 392.0,363.0"/>
+  <polygon fill="#f0932b" points="392.0,363.0 640.2,363.0 640.2,396.0 352.0,396.0"/>
+  <polygon fill="#f2c230" points="352.0,396.0 640.2,396.0 640.2,429.0 312.0,429.0"/>
+  <polygon fill="#1f8f8c" points="312.0,429.0 640.2,429.0 640.2,462.0 272.0,462.0"/>
+  <polygon fill="#2f58d6" points="272.0,462.0 640.2,462.0 640.2,495.0 232.0,495.0"/>
+  <polygon fill="#ffffff" opacity="0.28" points="432,330 232,495 258,495 458,330"/>
+  <rect x="645.1" y="330.0" width="33.0" height="33.0" fill="#e2452f"/>
+  <rect x="683.1" y="330.0" width="33.0" height="33.0" fill="#e2452f"/>
+  <rect x="759.0" y="330.0" width="33.0" height="33.0" fill="#e2452f"/>
+  <rect x="645.1" y="363.0" width="33.0" height="33.0" fill="#f0932b"/>
+  <rect x="683.1" y="363.0" width="33.0" height="33.0" fill="#f0932b"/>
+  <rect x="721.0" y="363.0" width="33.0" height="33.0" fill="#f0932b"/>
+  <rect x="645.1" y="396.0" width="33.0" height="33.0" fill="#f2c230"/>
+  <rect x="721.0" y="396.0" width="33.0" height="33.0" fill="#f2c230"/>
+  <rect x="759.0" y="396.0" width="33.0" height="33.0" fill="#f2c230"/>
+  <rect x="645.1" y="429.0" width="33.0" height="33.0" fill="#1f8f8c"/>
+  <rect x="683.1" y="429.0" width="33.0" height="33.0" fill="#1f8f8c"/>
+  <rect x="645.1" y="462.0" width="33.0" height="33.0" fill="#2f58d6"/>
+  <rect x="683.1" y="462.0" width="33.0" height="33.0" fill="#2f58d6"/>
+  <rect x="721.0" y="462.0" width="33.0" height="33.0" fill="#2f58d6"/>
+  <!-- cassette -->
+  <rect x="192" y="590" width="640" height="358" rx="19" fill="#25242b"/>
+  <rect x="211" y="590" width="602" height="47" fill="#45434f"/>
+  <rect x="227" y="676" width="186" height="215" rx="19" fill="#0d0c11"/>
+  <circle cx="320" cy="783" r="85" fill="#5b3a29"/>
+  <circle cx="320" cy="783" r="48" fill="#f3e7cc"/>
+  <circle cx="320" cy="783" r="17" fill="#0d0c11"/>
+  <rect x="611" y="676" width="186" height="215" rx="19" fill="#0d0c11"/>
+  <circle cx="704" cy="783" r="63" fill="#5b3a29"/>
+  <circle cx="704" cy="783" r="48" fill="#f3e7cc"/>
+  <circle cx="704" cy="783" r="17" fill="#0d0c11"/>
+  <rect x="440" y="722" width="144" height="122" rx="8" fill="#f3e7cc"/>
+  <rect x="454" y="760" width="116" height="15" fill="#f0932b"/>
+  <rect x="454" y="775" width="116" height="15" fill="#e2452f"/>
+  <rect x="454" y="790" width="116" height="15" fill="#1f8f8c"/>
   </g>
-  <g stroke="#14161c" stroke-width="3" stroke-linecap="round">
-    <path d="M92 148v-3M92 172v3M80 160h-3M104 160h3"/>
-    <path d="M164 148v-3M164 172v3M152 160h-3M176 160h3"/>
-  </g>
-  <!-- bottom trapezoid with head openings -->
-  <path d="M60 204l12-24h112l12 24z" fill="#3a3f4d" stroke="#14161c" stroke-width="3" stroke-linejoin="round"/>
-  <g fill="#14161c">
-    <circle cx="96" cy="194" r="4"/><circle cx="160" cy="194" r="4"/>
-    <rect x="118" y="189" width="20" height="9" rx="2"/>
-  </g>
-  <!-- screws -->
-  <g fill="#14161c"><circle cx="28" cy="64" r="3"/><circle cx="228" cy="64" r="3"/><circle cx="28" cy="192" r="3"/><circle cx="228" cy="192" r="3"/></g>
-  <!-- waveform accent: the decoded signal -->
-  <path d="M32 232c16 0 16-16 32-16s16 16 32 16 16-16 32-16 16 16 32 16 16-16 32-16 16 16 32 16" fill="none" stroke="#4fb3d9" stroke-width="6" stroke-linecap="round" transform="translate(0 -4)"/>
 </svg>

@@ -48,10 +48,9 @@ case "$(uname -s)" in
         # Build: compiler, cmake, ninja, pkg-config, git, Qt 6 (Core Gui Widgets Multimedia Svg
         # Concurrent Sql), FFTW, libsndfile, libsamplerate. ffmpeg (build-ffmpeg.sh): nasm,
         # curl, xz, make and the static x264/x265 for the GPL build. Package: dpkg-dev
-        # (dpkg-shlibdeps), binutils, rsvg-convert for the PNG icons.
+        # (dpkg-shlibdeps), binutils.
         pkgs=(build-essential:cc build-essential:make cmake:cmake ninja-build:ninja pkg-config:pkg-config
               git:git curl:curl xz-utils:xz nasm:nasm dpkg-dev:dpkg-shlibdeps binutils:objdump
-              librsvg2-bin:rsvg-convert
               qt6-base-dev:pc:Qt6Widgets qt6-multimedia-dev:pc:Qt6Multimedia qt6-svg-dev:pc:Qt6Svg qt6-base-dev-tools:qmake6
               libgl1-mesa-dev:pc:gl libvulkan-dev:pc:vulkan
               libqt6sql6-sqlite:dpkg:libqt6sql6-sqlite
@@ -85,8 +84,8 @@ case "$(uname -s)" in
         export HOMEBREW_NO_AUTO_UPDATE="${HOMEBREW_NO_AUTO_UPDATE:-1}"
         export HOMEBREW_NO_INSTALL_CLEANUP=1
         export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-        # nasm: x86_64 ffmpeg only; x264/x265: the GPL ffmpeg build; librsvg: the app icon
-        formulae=(cmake ninja nasm pkgconf qt fftw libsndfile libsamplerate x264 x265 librsvg xz)
+        # nasm: x86_64 ffmpeg only; x264/x265: the GPL ffmpeg build
+        formulae=(cmake ninja nasm pkgconf qt fftw libsndfile libsamplerate x264 x265 xz)
         for f in "${formulae[@]}"; do
             brew list --formula "${f}" >/dev/null 2>&1 || brew install --formula "${f}"
         done

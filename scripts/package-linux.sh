@@ -19,7 +19,7 @@
 #   /usr/share/doc/tape-decode-gui/{copyright,changelog.gz}
 #
 # and runs dpkg-deb --build --root-owner-group. Needs dpkg-deb, dpkg-shlibdeps (dpkg-dev),
-# objdump and strip (binutils); rsvg-convert or ImageMagick for the PNG icons (optional).
+# objdump and strip (binutils).
 #
 # Depends: computed by dpkg-shlibdeps from the program and ffmpeg (so Qt 6 and the other
 # libraries come from the distribution), the minimum glibc taken from the GLIBC_ symbol
@@ -125,18 +125,12 @@ fi
 
 install -m 644 "${ROOT}/packaging/linux/tape-decode-gui.desktop" "${STAGE}/usr/share/applications/${PKG}.desktop"
 install -m 644 "${ROOT}/packaging/linux/tape-decode-gui-mime.xml" "${STAGE}/usr/share/mime/packages/${PKG}.xml"
-install -m 644 "${ROOT}/packaging/icons/tape-decode-gui.svg" "${STAGE}/usr/share/icons/hicolor/scalable/apps/${PKG}.svg"
-# PNG icons when a renderer is installed (the SVG alone is enough for most desktops)
-for s in 16 32 48 64 128 256 512; do
+# the icons are generated and committed (resources/icons/make_icons.py)
+install -m 644 "${ROOT}/resources/icons/tape-decode-gui.svg" "${STAGE}/usr/share/icons/hicolor/scalable/apps/${PKG}.svg"
+for s in 16 24 32 48 64 128 256 512; do
     d="${STAGE}/usr/share/icons/hicolor/${s}x${s}/apps"
-    install -d -m 755 "${d}"
-    if "${ROOT}/scripts/make-icons.sh" png "${s}" "${d}/${PKG}.png" 2>/dev/null; then
-        chmod 644 "${d}/${PKG}.png"
-    else
-        rmdir "${d}" "$(dirname "${d}")"
-        echo "(no rsvg-convert / ImageMagick: PNG icons skipped)"
-        break
-    fi
+    install -d -m 755 "$(dirname "${d}")" "${d}"
+    install -m 644 "${ROOT}/resources/icons/png/${s}.png" "${d}/${PKG}.png"
 done
 
 # --- Dependencies -----------------------------------------------------------------

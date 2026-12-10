@@ -98,7 +98,12 @@ int main(int argc, char *argv[])
     // use the organization and application names above, which stay as they are).
     QApplication::setApplicationDisplayName(QStringLiteral("Jonas's Tape Decode"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
-    QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tape-decode-gui.svg")));
+    // Title bars, taskbar, About box: PNGs from resources/icons/make_icons.py; 16-32 px are the
+    // simplified small design, QIcon picks the closest size for the device pixels it needs.
+    QIcon appIcon;
+    for (int px : {16, 24, 32, 48, 64, 128, 256})
+        appIcon.addFile(QStringLiteral(":/icons/png/%1.png").arg(px), QSize(px, px));
+    QApplication::setWindowIcon(appIcon);
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Decode, preview and export analog tape RF captures."));

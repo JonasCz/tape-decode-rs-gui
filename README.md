@@ -1,3 +1,5 @@
+<p align="center"><img src="resources/icons/tape-decode-gui.svg" width="128" height="128" alt="Icon"></p>
+
 # Jonas's Tape-decode GUI
 
 Jonas's Tape-decode GUI (repository `tape-decode-rs-gui`, program `tape-decode-gui`) is a Qt 6 desktop application for analog-tape **RF captures** (VHS, Betamax, Video8, U-matic and the other

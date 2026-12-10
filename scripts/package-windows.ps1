@@ -241,17 +241,8 @@ $lic = Join-Path $outDir 'LICENSE.txt'
 $licText = [IO.File]::ReadAllText($licSrc) -replace "`r?`n", "`r`n"
 [IO.File]::WriteAllText($lic, $licText, (New-Object Text.UTF8Encoding($false)))
 
-# the icon (optional: needs ImageMagick in MSYS2; without it the installer has the default icon)
-$ico = Join-Path $outDir 'tape-decode-gui.ico'
-$env:MSYSTEM = $msystem
-$env:CHERE_INVOKING = '1'
-Push-Location $root
-try {
-    $icoUnix = $ico -replace '\\', '/'
-    & $sh -lc "scripts/make-icons.sh ico '$icoUnix'" 2>&1 | Out-Host
-    $icoOk = ($LASTEXITCODE -eq 0) -and (Test-Path $ico)
-} finally { Pop-Location }
-if (-not $icoOk) { Write-Warning 'no .ico made (ImageMagick missing?): the installer gets the default icon' }
+# the installer's icon (the .exe has the same one built in: src/CMakeLists.txt)
+$ico = Join-Path $root 'resources\icons\tape-decode-gui.ico'
 
 # The uninstaller removes exactly the files the installer puts down (NSIS "File /r" has no list of
 # its own), so a folder the user chose and filled with other files keeps everything else.
@@ -282,7 +273,7 @@ $nsisArgs = @(
     "/DOUTFILE=$out",
     "/DUNINSTALL_LIST=$ulist"
 )
-if ($icoOk) { $nsisArgs += "/DICON_FILE=$ico" }
+$nsisArgs += "/DICON_FILE=$ico"
 $nsisArgs += (Join-Path $src 'TapeDecodeGui.nsi')
 Run $nsis $nsisArgs
 

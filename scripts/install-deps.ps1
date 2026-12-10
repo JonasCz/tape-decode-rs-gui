@@ -7,7 +7,7 @@
   toolchain of -Arch:
 
     x64     UCRT64 gcc, cmake, ninja, pkgconf, nasm, Qt 6 (base, multimedia, tools), FFTW,
-            libsndfile, libsamplerate, x264, x265, ImageMagick (the .ico)
+            libsndfile, libsamplerate, x264, x265
     arm64   CLANGARM64 clang, cmake, ninja, pkgconf and the same libraries (no gcc, no nasm)
 
   plus make, diffutils (ffmpeg's build) and NSIS (the x86_64 package on both: NSIS makes x86
@@ -38,7 +38,7 @@ $ErrorActionPreference = 'Stop'
 $bash = Join-Path $Msys2 'usr\bin\bash.exe'
 if (-not (Test-Path $bash)) { throw "MSYS2 not found in $Msys2 (install it from https://www.msys2.org, or pass -Msys2 <root>)" }
 
-$libs = @('qt6-base', 'qt6-multimedia', 'qt6-svg', 'qt6-tools', 'fftw', 'libsndfile', 'libsamplerate', 'x264', 'x265', 'imagemagick')
+$libs = @('qt6-base', 'qt6-multimedia', 'qt6-svg', 'qt6-tools', 'fftw', 'libsndfile', 'libsamplerate', 'x264', 'x265')
 if ($Arch -eq 'arm64') {
     $prefix = 'mingw-w64-clang-aarch64'
     $envPkgs = @('clang', 'cmake', 'ninja', 'pkgconf')

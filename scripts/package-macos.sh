@@ -8,8 +8,8 @@
 # <arch> is the Mac's own: arm64 (Apple Silicon) or x86_64 (Intel); macOS 15+. Steps:
 #
 #   1. scripts/build.sh (unless --skip-build) -> build/macos-<arch>/cmake/src/tape-decode-gui.app
-#   2. copy it as "Tape Decode GUI.app", patch Info.plist (display name "Jonas's Tape-decode GUI", minimum OS, icon,
-#      copyright), add AppIcon.icns (from packaging/icons/tape-decode-gui.svg)
+#   2. copy it as "Tape Decode GUI.app", patch Info.plist (display name "Jonas's Tape-decode GUI", minimum OS,
+#      copyright); the build already put the icon (resources/icons/tape-decode-gui.icns) in the bundle
 #   3. bundle ffmpeg as Contents/MacOS/ffmpeg: the app looks for it, in this order, at
 #      "<app dir>/ffmpeg" (= Contents/MacOS/ffmpeg), "<app dir>/../Resources/bin/ffmpeg", then on PATH
 #   4. macdeployqt (Qt frameworks and plugins, FFTW/libsndfile/libsamplerate dylibs), then
@@ -22,7 +22,7 @@
 #
 # The package is not notarised, so Gatekeeper asks for confirmation when it was downloaded.
 # Needs the Xcode Command Line Tools (pkgbuild, productbuild, codesign, otool), Homebrew's Qt
-# (macdeployqt) and, for the icon, librsvg or ImageMagick (the icon is skipped without).
+# (macdeployqt).
 #
 # Usage:
 #   scripts/package-macos.sh [--skip-build] [--skip-tests] [--build-dir DIR]
@@ -116,13 +116,6 @@ plist_set LSApplicationCategoryType string "public.app-category.video"
 plist_set NSHighResolutionCapable bool true
 plist_set NSHumanReadableCopyright string "Copyright (C) Tape-decode GUI contributors. Free software under the GNU General Public License, version 3 or later."
 plutil -lint "${PLIST}" >/dev/null
-
-ICONSET="${OUT}/AppIcon.iconset"
-if "${ROOT}/scripts/make-icons.sh" iconset "${ICONSET}" 2>/dev/null && iconutil -c icns "${ICONSET}" -o "${APP}/Contents/Resources/AppIcon.icns"; then
-    plist_set CFBundleIconFile string "AppIcon"
-else
-    echo "(no rsvg-convert / ImageMagick: app icon skipped)"
-fi
 
 # --- 3. ffmpeg ------------------------------------------------------------------------
 # Next to the main executable, where codesign treats it as code like the app itself.
