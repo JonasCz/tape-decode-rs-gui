@@ -101,11 +101,13 @@ step "Staging ${APP_NAME}.app"
 rm -rf "${OUT:?}"
 mkdir -p "${STAGE}/app" "${OUT}/pkgs" "${OUT}/resources"
 ditto --norsrc --noextattr "${BUILT_APP}" "${APP}"
+chmod -R u+w "${APP}"   # Homebrew/CMake output can be read-only; PlistBuddy and macdeployqt write into it
 
 PLIST="${APP}/Contents/Info.plist"
 plist_set() {   # KEY TYPE VALUE: set, or add when missing
-    /usr/libexec/PlistBuddy -c "Set :$1 $3" "${PLIST}" 2>/dev/null ||
-        /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "${PLIST}"
+    # the value is quoted for PlistBuddy's own command parser (spaces, apostrophes)
+    /usr/libexec/PlistBuddy -c "Set :$1 \"$3\"" "${PLIST}" 2>/dev/null ||
+        /usr/libexec/PlistBuddy -c "Add :$1 $2 \"$3\"" "${PLIST}"
 }
 plist_set CFBundleDisplayName string "${DISPLAY_NAME}"
 plist_set CFBundleName string "${DISPLAY_NAME}"
@@ -128,7 +130,11 @@ ff_libs="$(otool -L "${APP}/Contents/MacOS/ffmpeg" | tail -n +2 | awk '{print $1
 
 # --- 4. macdeployqt ---------------------------------------------------------------------
 step "macdeployqt"
-"${MACDEPLOYQT}" "${APP}" -always-overwrite -executable="${APP}/Contents/MacOS/ffmpeg" -libpath="$(brew --prefix 2>/dev/null || echo /usr/local)/lib"
+BREW_PREFIX="$(brew --prefix 2>/dev/null || echo /usr/local)"
+# Homebrew's split Qt: plugins (qpdf, virtual keyboard...) link frameworks that live in other qt* formulae
+qt_libpaths=()
+for d in "${BREW_PREFIX}"/opt/qt*/lib; do [[ -d "${d}" ]] && qt_libpaths+=("-libpath=${d}"); done
+"${MACDEPLOYQT}" "${APP}" -always-overwrite -executable="${APP}/Contents/MacOS/ffmpeg" -libpath="${BREW_PREFIX}/lib" "${qt_libpaths[@]}"
 # nothing may still point into Homebrew
 bad=0
 while IFS= read -r f; do
