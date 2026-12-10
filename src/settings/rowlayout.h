@@ -1,7 +1,7 @@
 // One row layout for the whole Decode Settings dock (Preset row, Source,
 // Audio Tracks and the settings groups): a label column of one shared
 // width, the field, and one trailing accessory column (folder button, ▾
-// menu, reset button). Rows never wrap.
+// menu, reset button). Labels wrap onto more lines when the column is narrow.
 #pragma once
 
 #include <QString>
@@ -32,14 +32,14 @@ void setExpanded(const Section &s, bool on);
 QGridLayout *makeGrid(QWidget *body, bool topLevel = false);
 // Appends a row: label, field, optional accessory. Returns the row index.
 int addRow(QGridLayout *grid, QWidget *label, QWidget *field, QWidget *accessory = nullptr);
-// A row label: one line, its buddy gets the focus on the mnemonic and is
+// A row label (wraps when narrow), its buddy gets the focus on the mnemonic and is
 // named after it for screen readers.
 QLabel *makeLabel(const QString &text, QWidget *buddy = nullptr);
 // A small auto-raise button for the accessory column.
 QToolButton *accessoryButton();
 // Gives every row grid under `root` the same label column width: the widest
 // label, or less when `width` (the room for a row, e.g. the scroll area's
-// viewport) is too small (labels elide then).
+// viewport) is too small (labels wrap then).
 void align(QWidget *root, int width = -1);
 
 } // namespace rowlayout

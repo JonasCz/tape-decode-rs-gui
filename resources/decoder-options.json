@@ -364,7 +364,8 @@
     "help": "Midpoint of the logistic curve applied to the sub de-emphasis amplitude. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_luma",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "nonlinear_logistic_rate"
   },
   {
     "key": "nonlinear_logistic_rate",
@@ -496,7 +497,8 @@
     "help": "Transition width of the Sharpness EQ low band. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_luma",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "video_eq_loband_corner"
   },
   {
     "key": "video_eq_loband_order_limit",
@@ -510,7 +512,8 @@
     "help": "Order limit of the Sharpness EQ low band filter. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_luma",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "video_eq_loband_corner"
   },
   {
     "key": "video_bpf_low",
@@ -526,7 +529,8 @@
     "help": "Lower edge of the video FM band-pass. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_rf",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "video_bpf_high"
   },
   {
     "key": "video_bpf_high",
@@ -556,7 +560,8 @@
     "help": "Order of the video FM band-pass. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_rf",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "video_bpf_high"
   },
   {
     "key": "video_lpf_extra",
@@ -632,7 +637,8 @@
     "help": "Centre of the RF peaking filter. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_rf",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "video_rf_peak_gain"
   },
   {
     "key": "video_rf_peak_gain",
@@ -664,7 +670,8 @@
     "help": "Bandwidth of the RF peaking filter. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_rf",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "video_rf_peak_gain"
   },
   {
     "key": "boost_bpf_low",
@@ -680,7 +687,8 @@
     "help": "Lower edge of the RF high-boost band. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_rf",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "boost_bpf_high"
   },
   {
     "key": "boost_bpf_high",
@@ -711,7 +719,8 @@
     "help": "Multiplier of the RF high-boost band (the RF high boost option overrides it). Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_rf",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "boost_bpf_high"
   },
   {
     "key": "boost_rf_linear_0",
@@ -789,7 +798,8 @@
     "help": "Second FM (HiFi) audio carrier. Auto = the tape profile's value. No tape-decode flag: on the command line, set it in a --profile-file.",
     "group": "profile_rf",
     "consumer": "decoder",
-    "profile_param": true
+    "profile_param": true,
+    "group_switch": "fm_audio_channel_0_freq"
   },
   {
     "key": "use_fsc_notch_filter",

@@ -222,6 +222,20 @@ mod tests {
         assert_eq!(schema_keys, struct_keys);
     }
 
+    /// `group_switch` names the member that turns an optional parameter
+    /// group on (the GUI greys the other members while it reads 0).
+    #[test]
+    fn schema_group_switches_match_tuning() {
+        let schema: Vec<serde_json::Value> = serde_json::from_str(SCHEMA).unwrap();
+        for param in crate::tuning::PARAMS {
+            let entry = schema.iter().find(|e| e["key"] == param.key).unwrap();
+            let switch = crate::tuning::PARAMS
+                .iter()
+                .find(|s| s.off && !param.off && !param.group.is_empty() && s.group == param.group);
+            assert_eq!(entry.get("group_switch").and_then(|v| v.as_str()), switch.map(|s| s.key), "{}", param.key);
+        }
+    }
+
     #[test]
     fn schema_entries_are_well_formed() {
         let schema: Vec<serde_json::Value> = serde_json::from_str(SCHEMA).unwrap();

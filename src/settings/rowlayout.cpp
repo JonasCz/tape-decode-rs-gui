@@ -2,11 +2,7 @@
 
 #include <QEvent>
 #include <QGridLayout>
-#include <QHelpEvent>
 #include <QLabel>
-#include <QPainter>
-#include <QStyle>
-#include <QToolTip>
 #include <QSettings>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -20,37 +16,13 @@ const char *kGridProperty = "tdgui_rowgrid";
 constexpr int kIndent = 14; // rows sit under the header text, past its arrow
 constexpr int kAccessory = 22;
 
-// A one-line row label that elides (…) instead of wrapping or widening the
-// dock; the full text is its tooltip then.
+// A row label that wraps onto more lines when the label column is narrower
+// than its text (instead of eliding it or widening the dock).
 class RowLabel : public QLabel
 {
 public:
     using QLabel::QLabel;
     QSize minimumSizeHint() const override { return {fontMetrics().averageCharWidth() * 4, QLabel::minimumSizeHint().height()}; }
-
-protected:
-    void paintEvent(QPaintEvent *e) override
-    {
-        if (!elided()) {
-            QLabel::paintEvent(e);
-            return;
-        }
-        QPainter p(this);
-        const QRect r = contentsRect();
-        style()->drawItemText(&p, r, int(alignment()), palette(), isEnabled(),
-                              fontMetrics().elidedText(text(), Qt::ElideRight, r.width()), foregroundRole());
-    }
-    bool event(QEvent *e) override
-    {
-        if (e->type() == QEvent::ToolTip && toolTip().isEmpty() && elided()) {
-            QToolTip::showText(static_cast<QHelpEvent *>(e)->globalPos(), text(), this);
-            return true;
-        }
-        return QLabel::event(e);
-    }
-
-private:
-    bool elided() const { return fontMetrics().horizontalAdvance(text()) > contentsRect().width(); }
 };
 } // namespace
 
@@ -101,7 +73,7 @@ QGridLayout *makeGrid(QWidget *body, bool topLevel)
     if (topLevel)
         body->setProperty("tdgui_rowgrid_toplevel", true);
     g->setHorizontalSpacing(6);
-    g->setVerticalSpacing(3);
+    g->setVerticalSpacing(5); // keeps wrapped (two-line) labels apart from the next row
     g->setColumnStretch(1, 1);
     body->setProperty(kGridProperty, true);
     return g;
@@ -123,7 +95,7 @@ int addRow(QGridLayout *grid, QWidget *label, QWidget *field, QWidget *accessory
 QLabel *makeLabel(const QString &text, QWidget *buddy)
 {
     auto *l = new RowLabel(text);
-    l->setWordWrap(false);
+    l->setWordWrap(true);
     l->setTextFormat(Qt::PlainText);
     if (buddy) {
         l->setBuddy(buddy);
@@ -175,7 +147,7 @@ void align(QWidget *root, int width)
                     }
                 }
     if (width > 0 && !labels.isEmpty()) {
-        // Narrow dock: the labels give way (elide) before the fields do.
+        // Narrow dock: the labels give way (wrap) before the fields do.
         const int ch = labels.first()->fontMetrics().averageCharWidth();
         const int room = std::min(width - kIndent - 2 * 6 - kAccessory - fieldMin, (width - kIndent - kAccessory) * 52 / 100);
         labelW = std::clamp(room, ch * 7, std::max(labelW, ch * 7));

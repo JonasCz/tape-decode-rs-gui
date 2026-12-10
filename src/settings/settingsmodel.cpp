@@ -58,6 +58,7 @@ bool SettingsModel::loadSchema(const QByteArray &json, QString *error)
         d.machine = o.value("scope").toString() == QLatin1String("machine");
         d.cliFlag = o.value("cli_flag").toString();
         d.profileParam = o.value("profile_param").toBool();
+        d.groupSwitch = o.value("group_switch").toString();
         m_index.insert(d.key, m_defs.size());
         m_defs.push_back(d);
     }
@@ -351,6 +352,18 @@ void SettingsModel::applyLinks()
                                  : tr("The tape profile turns sub de-emphasis on (turn it off with Profile: Luma & De-emphasis ▸ "
                                       "Sub de-emphasis in profile)"),
                     true);
+    }
+    // Members of a profile parameter group that is off (its switch reads 0,
+    // set or the profile's value): the decoder ignores them.
+    for (const auto &d : m_defs) {
+        if (d.groupSwitch.isEmpty())
+            continue;
+        QJsonValue sw = value(d.groupSwitch);
+        if (sw.isNull() || sw.isUndefined())
+            sw = m_profileDefaults.value(d.groupSwitch);
+        if (sw.isDouble() && sw.toDouble() == 0.0)
+            if (const SettingDef *s = def(d.groupSwitch))
+                disable(d.key, tr("Unused while %1 is 0").arg(s->label));
     }
     for (auto it = m_external.begin(); it != m_external.end(); ++it)
         if (!disabled.contains(it.key()))

@@ -266,8 +266,20 @@ fn set_null(root: &mut Value, path: &[&str]) {
 pub fn apply(options: &Map<String, Value>, profile: &mut Value) -> Result<DecodeProfile> {
     let mut created: Vec<&'static [&'static str]> = Vec::new();
     let mut off: Vec<&'static [&'static str]> = Vec::new();
+    // A group the profile does not use stays off while its switch (the `off`
+    // member) is not set to a non-zero value: the other members alone are
+    // ignored, as the GUI shows them (unavailable while the switch reads 0).
+    let dormant: Vec<&'static [&'static str]> = PARAMS
+        .iter()
+        .filter(|param| param.off && get(profile, param.group).is_none_or(Value::is_null))
+        .filter(|switch| options.get(switch.key).and_then(Value::as_f64).is_none_or(|v| v == 0.0))
+        .map(|switch| switch.group)
+        .collect();
     for param in PARAMS {
         let Some(value) = options.get(param.key) else { continue };
+        if dormant.contains(&param.group) {
+            continue;
+        }
         if param.off && value.as_f64() == Some(0.0) {
             off.push(param.group);
             continue;
@@ -527,7 +539,10 @@ mod tests {
     fn groups_turn_on_and_off() {
         let mut json = load_profile_json("PAL_SVHS").unwrap(); // no video_bpf
         assert_eq!(profile_values(&json)["video_bpf_high"], json!(0.0));
-        let err = apply(&options(r#"{"video_bpf_low": 3e6}"#), &mut json.clone()).unwrap_err();
+        // Members without the switch (high) leave the group off.
+        let profile = apply(&options(r#"{"video_bpf_low": 3e6, "video_bpf_order": 4}"#), &mut json.clone()).unwrap();
+        assert!(profile.decoder_params.video_bpf.is_none());
+        let err = apply(&options(r#"{"video_bpf_high": 8e6}"#), &mut json.clone()).unwrap_err();
         assert!(format!("{err:#}").contains("video_bpf_low, video_bpf_high, video_bpf_order"), "{err:#}");
         let profile =
             apply(&options(r#"{"video_bpf_low": 3e6, "video_bpf_high": 8e6, "video_bpf_order": 4}"#), &mut json)

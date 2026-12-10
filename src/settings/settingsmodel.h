@@ -39,6 +39,9 @@ struct SettingDef
     // Overrides a tape profile parameter (schema "profile_param"): no
     // tape-decode flag, set in a --profile-file on the command line.
     bool profileParam = false;
+    // A member of an optional profile parameter group: the member that turns
+    // the group on (schema "group_switch"); unused while that reads 0.
+    QString groupSwitch;
 };
 
 class SettingsModel : public QObject
