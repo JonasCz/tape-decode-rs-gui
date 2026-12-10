@@ -228,30 +228,31 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
     QAction *clear = like(menu.addAction(tr("Clear in/out"), this, &Timeline::clearInOut), m_commands.clearInOut);
     clear->setEnabled(m_hasIn || m_hasOut);
     menu.addSeparator();
-    like(menu.addAction(tr("Add marker here"), this, [this, at] { emit addMarkerRequested(at); }), m_commands.addMarker);
-    // A marker within a few pixels of the click.
-    const quint64 near = quint64(std::max(1.0, 6.0 * double(span()) / std::max(1, width())));
-    int hit = -1;
-    for (int i = 0; i < m_markers.size(); ++i)
-        if ((m_markers[i] > at ? m_markers[i] - at : at - m_markers[i]) <= near)
-            hit = i;
-    QAction *remove = menu.addAction(tr("Remove this marker"), this, [this, hit] {
-        if (hit >= 0 && hit < m_markers.size()) {
-            m_markers.remove(hit);
-            update();
-            emit markersChanged();
-        }
-    });
-    remove->setEnabled(hit >= 0);
-    if (m_commands.removeMarker)
-        remove->setIcon(m_commands.removeMarker->icon());
-    QAction *removeAll = menu.addAction(tr("Remove all markers"), this, [this] {
-        m_markers.clear();
-        update();
-        emit markersChanged();
-    });
-    removeAll->setEnabled(!m_markers.isEmpty());
-    menu.addSeparator();
+    // Markers are hidden for now (re-enable together with the actions in MainWindow::buildMenus()).
+    // like(menu.addAction(tr("Add marker here"), this, [this, at] { emit addMarkerRequested(at); }), m_commands.addMarker);
+    // // A marker within a few pixels of the click.
+    // const quint64 near = quint64(std::max(1.0, 6.0 * double(span()) / std::max(1, width())));
+    // int hit = -1;
+    // for (int i = 0; i < m_markers.size(); ++i)
+    //     if ((m_markers[i] > at ? m_markers[i] - at : at - m_markers[i]) <= near)
+    //         hit = i;
+    // QAction *remove = menu.addAction(tr("Remove this marker"), this, [this, hit] {
+    //     if (hit >= 0 && hit < m_markers.size()) {
+    //         m_markers.remove(hit);
+    //         update();
+    //         emit markersChanged();
+    //     }
+    // });
+    // remove->setEnabled(hit >= 0);
+    // if (m_commands.removeMarker)
+    //     remove->setIcon(m_commands.removeMarker->icon());
+    // QAction *removeAll = menu.addAction(tr("Remove all markers"), this, [this] {
+    //     m_markers.clear();
+    //     update();
+    //     emit markersChanged();
+    // });
+    // removeAll->setEnabled(!m_markers.isEmpty());
+    // menu.addSeparator();
     if (!m_extraActions.isEmpty()) {
         menu.addSeparator();
         for (QAction *a : std::as_const(m_extraActions)) {
@@ -327,7 +328,7 @@ QWidget *Timeline::createLegend(QWidget *parent)
         g->addWidget(new QLabel(r.text), row, 1);
         ++row;
     }
-    auto *more = new QLabel(tr("Blue band: in/out range · yellow pins: markers · red line: playhead\n"
+    auto *more = new QLabel(tr("Blue band: in/out range · red line: playhead\n"
                                "Hover the timeline for the state and quality of the nearest field."));
     more->setForegroundRole(QPalette::PlaceholderText);
     g->addWidget(more, row, 0, 1, 2);
@@ -518,17 +519,17 @@ void Timeline::paintOverlay(QPainter &p)
         }
     }
 
-    // Markers
-    p.setPen(QPen(QColor(220, 200, 60), 1));
-    for (quint64 m : m_markers) {
-        const double x = xForSample(m);
-        if (x < -5 || x > w + 5)
-            continue;
-        p.drawLine(QPointF(x, kRulerH), QPointF(x, h));
-        QPolygonF tri({QPointF(x - 4, kRulerH), QPointF(x + 4, kRulerH), QPointF(x, kRulerH + 6)});
-        p.setBrush(QColor(220, 200, 60));
-        p.drawPolygon(tri);
-    }
+    // Markers (hidden for now)
+    // p.setPen(QPen(QColor(220, 200, 60), 1));
+    // for (quint64 m : m_markers) {
+    //     const double x = xForSample(m);
+    //     if (x < -5 || x > w + 5)
+    //         continue;
+    //     p.drawLine(QPointF(x, kRulerH), QPointF(x, h));
+    //     QPolygonF tri({QPointF(x - 4, kRulerH), QPointF(x + 4, kRulerH), QPointF(x, kRulerH + 6)});
+    //     p.setBrush(QColor(220, 200, 60));
+    //     p.drawPolygon(tri);
+    // }
 
     // Current frame span + playhead
     if (m_frameEnd > m_frameBegin) {

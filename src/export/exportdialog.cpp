@@ -107,7 +107,10 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     m_chapters = new QCheckBox(tr("Chapters from markers"));
     m_chapters->setObjectName(QStringLiteral("export_chapters"));
     checks->addWidget(m_lumaOnly);
-    checks->addWidget(m_chapters);
+    // Markers are hidden for now: keep the widget (other code syncs it) but don't show it.
+    // checks->addWidget(m_chapters);
+    m_chapters->setParent(this);
+    m_chapters->hide();
     checks->addStretch();
     auto *more = new QPushButton(tr("More Export Settings…"));
     more->setToolTip(tr("Show all export and audio options in the settings panel"));

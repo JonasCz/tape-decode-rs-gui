@@ -87,7 +87,8 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
         if (eq > 0)
             r.metadata.append({kv.left(eq).trimmed(), kv.mid(eq + 1).trimmed()});
     }
-    if (st.flag("export_chapters") && !ctx.markers.isEmpty()) {
+    // Chapters from markers are hidden for now (the "&& false" disables them even for old presets).
+    if (false && st.flag("export_chapters") && !ctx.markers.isEmpty()) {
         // Chapters at markers inside the range, relative to the in-point.
         const double rf = ctx.source->rfHz();
         const quint64 out = range.out ? range.out : ctx.source->lengthSamples();

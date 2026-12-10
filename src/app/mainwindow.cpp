@@ -80,7 +80,7 @@
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 {
-    setWindowTitle(QStringLiteral("Tape Decode"));
+    setWindowTitle(QGuiApplication::applicationDisplayName());
     setUnifiedTitleAndToolBarOnMac(true);
     m_engine = new PreviewEngine(this);
     m_audio = new AudioEngine(this);
@@ -231,6 +231,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 MainWindow::~MainWindow()
 {
     m_autoSaveWatcher.waitForFinished(); // it reads the engine's field index
+    delete m_jobs; // a top-level window of its own (showJobs)
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
@@ -603,22 +604,23 @@ void MainWindow::buildMenus()
     QAction *clearOut = act(none, tr("C&lear Out Point"), {Qt::ALT | Qt::Key_O}, tr("Clear the out point"), true, [this] { m_timeline->clearOut(); });
     QAction *clearIo = act(icons::clearInOut(), tr("Clear In &and Out"), {Qt::ALT | Qt::Key_X}, tr("Clear the in and out points"), true,
                            [this] { m_timeline->clearInOut(); });
-    QAction *marker = act(icons::addMarker(), tr("Add Ma&rker"), {Qt::Key_M}, tr("Add a marker at the current frame (exported as a chapter)"),
-                          true, [this, here] { m_timeline->addMarker(here()); });
-    QAction *removeMarker = act(icons::removeMarker(), tr("Remo&ve Nearest Marker"), {Qt::SHIFT | Qt::Key_M},
-                                tr("Remove the marker nearest to the playhead"), true, [this, here] { m_timeline->removeMarkerNear(here()); });
-    QAction *prevMarker = act(icons::previousMarker(), tr("Previous &Marker"), {Qt::SHIFT | Qt::Key_Up}, tr("Go to the previous marker"), true,
-                              [this, here] {
-                                  quint64 m;
-                                  if (m_timeline->previousMarker(here(), &m))
-                                      seekTo(m);
-                              });
-    QAction *nextMarker = act(icons::nextMarker(), tr("Next Mar&ker"), {Qt::SHIFT | Qt::Key_Down}, tr("Go to the next marker"), true,
-                              [this, here] {
-                                  quint64 m;
-                                  if (m_timeline->nextMarker(here(), &m))
-                                      seekTo(m);
-                              });
+    // Markers are hidden for now (menus, buttons, context menu, chapters on export).
+    // QAction *marker = act(icons::addMarker(), tr("Add Ma&rker"), {Qt::Key_M}, tr("Add a marker at the current frame (exported as a chapter)"),
+    //                       true, [this, here] { m_timeline->addMarker(here()); });
+    // QAction *removeMarker = act(icons::removeMarker(), tr("Remo&ve Nearest Marker"), {Qt::SHIFT | Qt::Key_M},
+    //                             tr("Remove the marker nearest to the playhead"), true, [this, here] { m_timeline->removeMarkerNear(here()); });
+    // QAction *prevMarker = act(icons::previousMarker(), tr("Previous &Marker"), {Qt::SHIFT | Qt::Key_Up}, tr("Go to the previous marker"), true,
+    //                           [this, here] {
+    //                               quint64 m;
+    //                               if (m_timeline->previousMarker(here(), &m))
+    //                                   seekTo(m);
+    //                           });
+    // QAction *nextMarker = act(icons::nextMarker(), tr("Next Mar&ker"), {Qt::SHIFT | Qt::Key_Down}, tr("Go to the next marker"), true,
+    //                           [this, here] {
+    //                               quint64 m;
+    //                               if (m_timeline->nextMarker(here(), &m))
+    //                                   seekTo(m);
+    //                           });
 
     // The panels: no title bars (their content says what they are), shown and
     // hidden from View/Window and the buttons at the right end of the transport bar.
@@ -677,9 +679,9 @@ void MainWindow::buildMenus()
     m_inOutLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_inOutLabel->setContentsMargins(6, 0, 6, 0);
     m_timelineBar->addWidget(m_inOutLabel);
-    m_timelineBar->addSeparator();
-    for (QAction *a : {prevMarker, marker, removeMarker, nextMarker})
-        m_timelineBar->addAction(a);
+    // m_timelineBar->addSeparator();
+    // for (QAction *a : {prevMarker, marker, removeMarker, nextMarker})
+    //     m_timelineBar->addAction(a);
     auto *spacer = new QWidget;
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_timelineBar->addWidget(spacer);
@@ -703,21 +705,21 @@ void MainWindow::buildMenus()
     m_timeline->setExtraContextActions({goIn, goOut, nullptr, exportAct, queueExportAct});
     connect(m_timeline, &Timeline::setInRequested, m_timeline, &Timeline::setInPoint);
     connect(m_timeline, &Timeline::setOutRequested, m_timeline, &Timeline::setOutPoint);
-    connect(m_timeline, &Timeline::addMarkerRequested, m_timeline, &Timeline::addMarker);
+    // connect(m_timeline, &Timeline::addMarkerRequested, m_timeline, &Timeline::addMarker);
 
     QMenu *playback = menuBar()->addMenu(tr("&Playback"));
     playback->addAction(m_playAction);
     playback->addSeparator();
     playback->addActions({back, fwd, back50, fwd50, back1s, fwd1s});
     playback->addSeparator();
-    playback->addActions({home, end, goIn, goOut, prevMarker, nextMarker, goTo});
+    playback->addActions({home, end, goIn, goOut, goTo});
     playback->addSeparator();
     playback->addAction(m_loopAction);
 
     QMenu *mark = menuBar()->addMenu(tr("&Mark"));
     mark->addActions({setIn, setOut, clearIn, clearOut, clearIo});
-    mark->addSeparator();
-    mark->addActions({marker, removeMarker, prevMarker, nextMarker});
+    // mark->addSeparator();
+    // mark->addActions({marker, removeMarker, prevMarker, nextMarker});
 
     // --- Audio (the nouns of the Source panel's Audio Tracks rows) ---
     QMenu *audioMenu = menuBar()->addMenu(tr("&Audio"));
@@ -818,7 +820,7 @@ void MainWindow::buildMenus()
                         [this] { m_view->setZoom(0); }));
     view->addAction(act(none, tr("Zoom &1:1"), {Qt::CTRL | Qt::Key_1}, tr("One picture pixel per screen pixel"), false,
                         [this] { m_view->setZoom(1); }));
-    m_timeline->setCommandActions({setIn, setOut, clearIo, marker, removeMarker});
+    m_timeline->setCommandActions({setIn, setOut, clearIo /*, marker, removeMarker*/});
     view->addSeparator();
     view->addActions({showSettings, showScopes, showTimeline});
     view->addSeparator();
@@ -1140,12 +1142,12 @@ void MainWindow::updateExportChoices()
                                     allowed.size() > 1 ? QString() : tr("The %1 profile has no hardware encoder on this platform").arg(profile));
     if (!allowed.contains(m_settings->value(QStringLiteral("export_hwaccel")).toString()))
         m_settings->setValue(QStringLiteral("export_hwaccel"), QStringLiteral("none"));
-    // Chapters come from markers.
-    m_settings->setExternalDisabled(QStringLiteral("export_chapters"),
-        m_timeline->markers().isEmpty()
-            ? tr("No markers on the timeline: add them with M, the marker button under the timeline or its right-click menu")
-            : QString(),
-        false);
+    // Chapters come from markers (hidden for now).
+    // m_settings->setExternalDisabled(QStringLiteral("export_chapters"),
+    //     m_timeline->markers().isEmpty()
+    //         ? tr("No markers on the timeline: add them with M, the marker button under the timeline or its right-click menu")
+    //         : QString(),
+    //     false);
 }
 
 void MainWindow::rememberSettings()
@@ -1316,8 +1318,8 @@ QString MainWindow::profileDisplayName() const
 
 void MainWindow::updateWindowTitle()
 {
-    // Qt adds the application display name ("Tape Decode") itself on Linux and
-    // Windows ("name — profile — Tape Decode"); macOS shows it in the menu bar,
+    // Qt adds the application display name ("Jonas's Tape Decode") itself on Linux and
+    // Windows ("name — profile — Jonas's Tape Decode"); macOS shows it in the menu bar,
     // so its title is the document alone. "[*]": setWindowModified() marks
     // unsaved changes (projects are saved automatically, so none so far).
     if (!m_engine->source()) {
@@ -2297,9 +2299,18 @@ void MainWindow::updateSourceModes(const VideoParams &p)
 
 JobsWindow *MainWindow::showJobs()
 {
-    if (!m_jobs)
-        m_jobs = new JobsWindow(this);
-    m_jobs->show();
+    // No parent: an owned window has no taskbar button on Windows, and
+    // minimizing it leaves a title-bar stub on the desktop. Deleted with the
+    // main window (~MainWindow); closing the main window still quits.
+    if (!m_jobs) {
+        m_jobs = new JobsWindow;
+        m_jobs->setAttribute(Qt::WA_QuitOnClose, false);
+    }
+    if (m_jobs->isMinimized())
+        m_jobs->showNormal();
+    else
+        m_jobs->show();
     m_jobs->raise();
+    m_jobs->activateWindow();
     return m_jobs;
 }

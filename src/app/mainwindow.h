@@ -164,7 +164,7 @@ private:
     // Enable what needs an open capture.
     void updateSourceState();
     // "<project or capture> — <profile>"; Qt appends the display name
-    // ("Tape Decode") on Linux and Windows, macOS shows it in the menu bar.
+    // ("Jonas's Tape Decode") on Linux and Windows, macOS shows it in the menu bar.
     void updateWindowTitle();
     QString profileDisplayName() const;
     // A transient message in the transport bar; its tooltip is the full text

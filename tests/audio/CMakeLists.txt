@@ -21,6 +21,13 @@ else()
 endif()
 add_test(NAME hifi_rust
     COMMAND "${TDGUI_CARGO}" test --release --manifest-path "${CMAKE_SOURCE_DIR}/rust/tdgui-hifi/Cargo.toml")
+# The rustc beside that cargo: from PATH, the rustup proxy would pick the default toolchain
+# (e.g. MSVC on Windows), which does not match the GNU one the build uses.
+set(_hifi_env "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/cargo-hifi-tests")
+get_filename_component(_cargo_dir "${TDGUI_CARGO}" DIRECTORY)
+if(EXISTS "${_cargo_dir}/rustc${CMAKE_EXECUTABLE_SUFFIX}")
+    list(APPEND _hifi_env "RUSTC=${_cargo_dir}/rustc${CMAKE_EXECUTABLE_SUFFIX}")
+endif()
 set_tests_properties(hifi_rust PROPERTIES
-    ENVIRONMENT "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/cargo-hifi-tests"
+    ENVIRONMENT "${_hifi_env}"
     TIMEOUT 1800)

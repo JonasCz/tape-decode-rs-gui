@@ -195,7 +195,7 @@ void TestExportDialog::exportsWithDifferentRanges()
     for (QPushButton *b : d.findChildren<QPushButton *>()) {
         if (b->text() == QStringLiteral("Export"))
             exportButton = b;
-        if (b->text() == QStringLiteral("Add to Job Queue File"))
+        if (b->text() == QStringLiteral("Add to Job Queue"))
             jobFileButton = b;
     }
     QVERIFY(exportButton && jobFileButton);

@@ -301,7 +301,7 @@ Errors (decode errors, an audio file that cannot be opened, invalid decoder sett
 few seconds and stay behind the warning button: click it for the last error and its time, with the earlier ones
 under *Show Details*; *Clear* removes the button.
 
-The window title is `<project or capture> — <tape profile> — Jonas's Tape-decode GUI` (a project saved under its own
+The window title is `<project or capture> — <tape profile> — Jonas's Tape Decode` (a project saved under its own
 name shows that name; an unnamed project shows the capture's file name).
 
 ## Timeline
@@ -626,10 +626,12 @@ settings, audio tracks, range and output, so the GUI state can change after queu
   mode. Jobs can be added while workers are running.
 - **Jobs window** (*Window ▸ Jobs…*, `Ctrl+J`): pick the queue file (default `queue.tdjobs` in the application
   data folder), see each job's state, progress, fps and the worker (`host:pid #worker`) that runs it;
-  *Up/Down* reorder waiting jobs, *Postpone* keeps waiting jobs from being started until *Resume* (the same
-  button) puts them back to waiting, *Reset* puts finished/failed jobs back to waiting, *Abort* asks the worker
-  to stop (a waiting job is marked aborted), *Remove*, *Clear finished*, *Show output*. *Start runner* starts
-  a background process (below) that exits when no job is left; start several to run jobs in parallel.
+  *Up/Down* reorder waiting jobs, *Postpone* keeps waiting jobs from being started until *Un-postpone* (the same
+  button) puts them back to waiting, *Reset* puts finished/failed jobs back to waiting and clears their last run (progress, fps, worker, time, error), *Abort* asks the worker
+  to stop (a waiting job is marked aborted), *Remove*, *Clear finished*, *Show output*. Buttons that would not
+  change any selected job are disabled. *Start runner* starts
+  a background process (below) that exits when no job is left; start several to run jobs in parallel. It is
+  disabled while no job is waiting (all postponed, running or finished).
 - **Runner:** `tape-decode-gui --run-queue <file.tdjobs> [--workers N] [--watch]` runs without a display.
   Each worker claims the first waiting job, exports it, and claims the next; `--workers N` runs N jobs at once
   in one process; `--watch` keeps waiting for new jobs (stop with Ctrl+C: the running jobs go back to

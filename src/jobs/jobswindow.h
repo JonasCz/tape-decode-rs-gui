@@ -5,6 +5,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QSet>
 #include <QTimer>
 #include <QWidget>
 
@@ -31,14 +32,15 @@ private:
     QStringList selectedIds() const;
     void modifySelected(const std::function<void(QueueJob &)> &fn);
     void move(int delta);
-    void updatePostponeButton();
+    void updateButtons();
 
     QLineEdit *m_path;
     QTableWidget *m_table;
     QLabel *m_status;
     QSpinBox *m_workers;
-    QPushButton *m_postpone;
+    QPushButton *m_up, *m_down, *m_postpone, *m_reset, *m_abort, *m_remove, *m_clear, *m_openOut, *m_start;
     QHash<QString, QString> m_jobStates; // id -> state, as last read
+    QSet<QString> m_abortRequested;      // ids of running jobs already asked to stop
     QTimer m_timer;
     QDateTime m_lastModified;
     int m_ticks = 0;

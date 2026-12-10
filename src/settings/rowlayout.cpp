@@ -61,7 +61,7 @@ Section makeSection(const QString &title, const QString &stateKey, bool defaultE
     auto *bl = new QVBoxLayout(s.box);
     bl->setContentsMargins(0, 0, 0, 0);
     bl->setSpacing(1);
-    s.header = new QToolButton;
+    s.header = new QToolButton(s.box);
     s.header->setText(QString(title).replace(QLatin1Char('&'), QStringLiteral("&&"))); // not a mnemonic
     s.header->setCheckable(true);
     s.header->setChecked(stateKey.isEmpty() ? defaultExpanded : QSettings().value(stateKey, defaultExpanded).toBool());
@@ -73,7 +73,7 @@ Section makeSection(const QString &title, const QString &stateKey, bool defaultE
     QFont f = s.header->font();
     f.setBold(true);
     s.header->setFont(f);
-    s.body = new QWidget;
+    s.body = new QWidget(s.box); // parented before setVisible: a parentless widget shown is a window of its own
     s.grid = makeGrid(s.body);
     s.body->setVisible(s.header->isChecked());
     QToolButton *header = s.header;

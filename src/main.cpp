@@ -2,6 +2,7 @@
 #include <QIcon>
 #include <QCommandLineParser>
 #include <QTimer>
+#include <QWidget>
 
 #include "app/mainwindow.h"
 #include "app/script.h"
@@ -13,12 +14,20 @@
 namespace {
 // TDGUI_DEBUG_UI_STALL=<ms> (default 40): report each event the UI thread
 // takes longer than that to handle (event type, receiver), innermost first.
+// TDGUI_DEBUG_WINDOWS=1: report each top-level window as it is shown (class,
+// object name, title, size), e.g. to find a stray window flashing at start.
 class App : public QApplication
 {
 public:
     using QApplication::QApplication;
     bool notify(QObject *receiver, QEvent *event) override
     {
+        if (m_logWindows && event->type() == QEvent::Show && receiver->isWidgetType()) {
+            const auto *w = static_cast<QWidget *>(receiver);
+            if (w->isWindow())
+                fprintf(stderr, "window shown: %s \"%s\" \"%s\" %dx%d parent %s\n", w->metaObject()->className(),
+                        qPrintable(w->objectName()), qPrintable(w->windowTitle()), w->width(), w->height(),
+                        w->parentWidget() ? w->parentWidget()->metaObject()->className() : "none");        }
         if (m_stallMs < 0)
             return QApplication::notify(receiver, event);
         QElapsedTimer t;
@@ -38,6 +47,7 @@ private:
         ? (qEnvironmentVariableIntValue("TDGUI_DEBUG_UI_STALL") > 0 ? qEnvironmentVariableIntValue("TDGUI_DEBUG_UI_STALL") : 40)
         : -1;
     int m_depth = 0;
+    const bool m_logWindows = qEnvironmentVariableIsSet("TDGUI_DEBUG_WINDOWS");
 };
 } // namespace
 
@@ -86,7 +96,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("tape-decode-gui"));
     // Short name for window titles and the macOS application menu (QSettings
     // use the organization and application names above, which stay as they are).
-    QApplication::setApplicationDisplayName(QStringLiteral("Tape Decode"));
+    QApplication::setApplicationDisplayName(QStringLiteral("Jonas's Tape Decode"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/tape-decode-gui.svg")));
 

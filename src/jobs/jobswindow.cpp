@@ -57,21 +57,21 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
         buttons->addWidget(b);
         return b;
     };
-    QPushButton *up = addButton(tr("Up"), tr("Move the selected jobs up"));
-    QPushButton *down = addButton(tr("Down"), tr("Move the selected jobs down"));
-    m_postpone = addButton(tr("Postpone"), tr("Keep the selected waiting jobs from being started until they are resumed (the same button)"));
-    QPushButton *reset = addButton(tr("Reset"), tr("Set the selected jobs back to waiting"));
-    QPushButton *abort = addButton(tr("Abort"), tr("Ask the worker running the job to stop; waiting jobs are marked aborted"));
-    QPushButton *remove = addButton(tr("Remove"), tr("Remove the selected jobs (not while running)"));
-    QPushButton *clear = addButton(tr("Clear finished"), tr("Remove done, failed and aborted jobs"));
-    QPushButton *openOut = addButton(tr("Show output"), tr("Open the folder of the selected job's output"));
+    m_up = addButton(tr("Up"), tr("Move the selected jobs up"));
+    m_down = addButton(tr("Down"), tr("Move the selected jobs down"));
+    m_postpone = addButton(tr("Postpone"), tr("Keep the selected waiting jobs from being started until they are un-postponed (the same button)"));
+    m_reset = addButton(tr("Reset"), tr("Set the selected finished jobs back to waiting"));
+    m_abort = addButton(tr("Abort"), tr("Ask the worker running the job to stop; waiting jobs are marked aborted"));
+    m_remove = addButton(tr("Remove"), tr("Remove the selected jobs (not while running)"));
+    m_clear = addButton(tr("Clear finished"), tr("Remove done, failed and aborted jobs"));
+    m_openOut = addButton(tr("Show output"), tr("Open the folder of the selected job's output"));
     buttons->addStretch();
     buttons->addWidget(new QLabel(tr("Workers:")));
     m_workers = new QSpinBox;
     m_workers->setRange(1, 16);
     m_workers->setToolTip(tr("Jobs the started runner process works on at the same time"));
     buttons->addWidget(m_workers);
-    QPushButton *start = addButton(tr("Start runner"), tr("Start a background process (tape-decode-gui --run-queue) that works through the waiting jobs and exits when none are left; several runners can share one queue"));
+    m_start = addButton(tr("Start runner"), tr("Start a background process (tape-decode-gui --run-queue) that works through the waiting jobs and exits when none are left; several runners can share one queue"));
     v->addLayout(buttons);
     m_status = new QLabel;
     m_status->setWordWrap(true);
@@ -89,29 +89,40 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
             setQueuePath(f.endsWith(QLatin1String(".tdjobs")) ? f : f + QStringLiteral(".tdjobs"));
     });
     connect(m_path, &QLineEdit::editingFinished, this, [this] { setQueuePath(m_path->text()); });
-    connect(up, &QPushButton::clicked, this, [this] { move(-1); });
-    connect(down, &QPushButton::clicked, this, [this] { move(+1); });
-    connect(reset, &QPushButton::clicked, this, [this] {
+    connect(m_up, &QPushButton::clicked, this, [this] { move(-1); });
+    connect(m_down, &QPushButton::clicked, this, [this] { move(+1); });
+    connect(m_reset, &QPushButton::clicked, this, [this] {
         modifySelected([](QueueJob &j) {
             if (j.state != QLatin1String("running")) {
+                // Back to a fresh waiting job: drop the last run's owner and stats.
                 j.state = QStringLiteral("waiting");
-                j.error.clear();
+                j.abortRequested = false;
+                j.host.clear();
+                j.pid = 0;
+                j.worker = 0;
+                j.started.clear();
+                j.heartbeat.clear();
+                j.finished.clear();
                 j.progress = 0;
+                j.frames = 0;
+                j.fps = 0;
+                j.error.clear();
+                j.note.clear();
             }
         });
     });
     connect(m_postpone, &QPushButton::clicked, this, [this] {
-        // Resume when every selected job that can be is postponed, else postpone.
-        const bool resume = m_postpone->property("resume").toBool();
-        modifySelected([resume](QueueJob &j) {
-            if (resume && j.state == QLatin1String("postponed"))
+        // Un-postpone when every selected job that can be is postponed, else postpone.
+        const bool unpostpone = m_postpone->property("unpostpone").toBool();
+        modifySelected([unpostpone](QueueJob &j) {
+            if (unpostpone && j.state == QLatin1String("postponed"))
                 j.state = QStringLiteral("waiting");
-            else if (!resume && j.state == QLatin1String("waiting"))
+            else if (!unpostpone && j.state == QLatin1String("waiting"))
                 j.state = QStringLiteral("postponed");
         });
     });
-    connect(m_table, &QTableWidget::itemSelectionChanged, this, &JobsWindow::updatePostponeButton);
-    connect(abort, &QPushButton::clicked, this, [this] {
+    connect(m_table, &QTableWidget::itemSelectionChanged, this, &JobsWindow::updateButtons);
+    connect(m_abort, &QPushButton::clicked, this, [this] {
         modifySelected([](QueueJob &j) {
             if (j.state == QLatin1String("running"))
                 j.abortRequested = true;
@@ -119,7 +130,7 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
                 j.state = QStringLiteral("aborted");
         });
     });
-    connect(remove, &QPushButton::clicked, this, [this] {
+    connect(m_remove, &QPushButton::clicked, this, [this] {
         const QStringList ids = selectedIds();
         JobQueue q(queuePath());
         QString err;
@@ -132,7 +143,7 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
         }, &err);
         refresh();
     });
-    connect(clear, &QPushButton::clicked, this, [this] {
+    connect(m_clear, &QPushButton::clicked, this, [this] {
         JobQueue q(queuePath());
         q.modify([](QVector<QueueJob> &jobs) {
             const auto before = jobs.size();
@@ -141,14 +152,14 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
         });
         refresh();
     });
-    connect(openOut, &QPushButton::clicked, this, [this] {
+    connect(m_openOut, &QPushButton::clicked, this, [this] {
         const int row = m_table->currentRow();
         if (row < 0)
             return;
         const QString out = m_table->item(row, ColOutput)->text();
         QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(out).absolutePath()));
     });
-    connect(start, &QPushButton::clicked, this, &JobsWindow::startWorkers);
+    connect(m_start, &QPushButton::clicked, this, &JobsWindow::startWorkers);
 
     m_timer.setInterval(1000);
     connect(&m_timer, &QTimer::timeout, this, [this] {
@@ -228,28 +239,72 @@ void JobsWindow::refresh()
             m_table->selectRow(i);
     }
     m_jobStates.clear();
-    for (const QueueJob &j : jobs)
+    m_abortRequested.clear();
+    for (const QueueJob &j : jobs) {
         m_jobStates.insert(j.id, j.state);
-    updatePostponeButton();
+        if (j.abortRequested)
+            m_abortRequested.insert(j.id);
+    }
+    updateButtons();
     m_status->setText(tr("%1 jobs · %2 waiting · %3 running%4 — runners: tape-decode-gui --run-queue \"%5\" [--workers N] [--watch]")
                           .arg(jobs.size()).arg(waiting).arg(running)
                           .arg(postponed ? tr(" · %1 postponed").arg(postponed) : QString(), queuePath())
                       + (paused.isEmpty() ? QString() : QStringLiteral("\n") + paused.join(QLatin1Char('\n'))));
 }
 
-void JobsWindow::updatePostponeButton()
+void JobsWindow::updateButtons()
 {
-    // "Resume" when the selection has postponed jobs and no waiting one.
-    bool anyPostponed = false, anyWaiting = false;
+    // Enable a button only when it would change one of the selected jobs.
+    bool anyPostponed = false, anyWaiting = false, anyFinished = false, anyNotRunning = false, anyAbortable = false;
     for (const QString &id : selectedIds()) {
         const QString st = m_jobStates.value(id);
+        const bool running = st == QLatin1String("running");
         anyPostponed |= st == QLatin1String("postponed");
         anyWaiting |= st == QLatin1String("waiting");
+        anyFinished |= st == QLatin1String("done") || st == QLatin1String("failed") || st == QLatin1String("aborted");
+        anyNotRunning |= !running;
+        anyAbortable |= (running && !m_abortRequested.contains(id)) || st == QLatin1String("waiting")
+                        || st == QLatin1String("postponed");
     }
-    const bool resume = anyPostponed && !anyWaiting;
-    m_postpone->setProperty("resume", resume);
-    m_postpone->setText(resume ? tr("Resume") : tr("Postpone"));
+    // "Un-postpone" when the selection has postponed jobs and no waiting one.
+    const bool unpostpone = anyPostponed && !anyWaiting;
+    m_postpone->setProperty("unpostpone", unpostpone);
+    m_postpone->setText(unpostpone ? tr("Un-postpone") : tr("Postpone"));
     m_postpone->setEnabled(anyPostponed || anyWaiting);
+    m_reset->setEnabled(anyFinished);
+    m_abort->setEnabled(anyAbortable);
+    m_remove->setEnabled(anyNotRunning);
+
+    // Up/Down only when a selected row has an unselected one above/below it.
+    bool canUp = false, canDown = false;
+    const int rows = m_table->rowCount();
+    auto isSel = [this](int r) { return m_table->selectionModel()->isRowSelected(r, QModelIndex()); };
+    for (int r = 0; r < rows; ++r) {
+        if (!isSel(r))
+            continue;
+        canUp |= r > 0 && !isSel(r - 1);
+        canDown |= r + 1 < rows && !isSel(r + 1);
+    }
+    m_up->setEnabled(canUp);
+    m_down->setEnabled(canDown);
+
+    bool anyFinishedInQueue = false;
+    for (const QString &st : std::as_const(m_jobStates))
+        anyFinishedInQueue |= st == QLatin1String("done") || st == QLatin1String("failed") || st == QLatin1String("aborted");
+    m_clear->setEnabled(anyFinishedInQueue);
+
+    // A runner only claims waiting jobs; with none it would exit at once.
+    bool anyWaitingInQueue = false;
+    for (const QString &st : std::as_const(m_jobStates))
+        anyWaitingInQueue |= st == QLatin1String("waiting");
+    m_start->setEnabled(anyWaitingInQueue);
+    m_start->setToolTip(anyWaitingInQueue
+                            ? tr("Start a background process (tape-decode-gui --run-queue) that works through the waiting jobs and exits when none are left; several runners can share one queue")
+                            : tr("No waiting jobs to run (postponed jobs are skipped; Reset finished ones to run them again)"));
+
+    const int row = m_table->currentRow();
+    const QTableWidgetItem *out = row >= 0 ? m_table->item(row, ColOutput) : nullptr;
+    m_openOut->setEnabled(out && !out->text().isEmpty());
 }
 
 QStringList JobsWindow::selectedIds() const

@@ -22,6 +22,10 @@ $env:PATH = "$EnvBin;$env:PATH"
 $mode = if ($Config -eq 'Debug') { '--debug' } else { '--release' }
 & $deployqt $mode --no-translations --dir $dir $exe | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
+# The tests run this program with QT_QPA_PLATFORM=offscreen (tests\app\CMakeLists.txt); windeployqt
+# deploys only qwindows, and without the plugin Qt stops at a modal "no Qt platform plugin" dialog.
+$offscreen = Join-Path $EnvBin '..\share\qt6\plugins\platforms\qoffscreen.dll'
+if (Test-Path $offscreen) { Copy-Item $offscreen (Join-Path $dir 'platforms') }
 
 $objdump = @('objdump.exe', 'llvm-objdump.exe') | ForEach-Object { Join-Path $EnvBin $_ } |
     Where-Object { Test-Path $_ } | Select-Object -First 1
