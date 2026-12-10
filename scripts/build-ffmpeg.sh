@@ -40,10 +40,10 @@ usage() { sed -n '/^# Usage:/,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//';
 SELF="${ROOT}/scripts/build-ffmpeg.sh"
 
 # --- Pinned release ---------------------------------------------------------------
-FFMPEG_VERSION="8.1.3"
+FFMPEG_VERSION="9.1"
 FFMPEG_TARBALL="ffmpeg-${FFMPEG_VERSION}.tar.xz"
 FFMPEG_URL="https://ffmpeg.org/releases/${FFMPEG_TARBALL}"
-FFMPEG_SHA256="7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3"
+FFMPEG_SHA256="1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 
 CLEAN=0
 LICENSE_MODE="auto"

@@ -111,7 +111,7 @@ The app runs ffmpeg as a subprocess. It looks for it in this order: the *ffmpeg 
 put it in the first of those places that applies to the platform (Linux: `/usr/lib/tape-decode-gui/ffmpeg`,
 next to the real executable; macOS: `Contents/MacOS/ffmpeg`; Windows: next to the `.exe`).
 
-`scripts/build-ffmpeg.sh` builds the bundled one: ffmpeg 8.1.3 with only what the export profiles need
+`scripts/build-ffmpeg.sh` builds the bundled one: ffmpeg 9.1 (the release gems-tools was tested with; its native AAC encoder needs >= 9.1) with only what the export profiles need
 (ffv1, prores_ks, v210, rawvideo, utvideo, huffyuv, dnxhd, flac, alac, aac, PCM; Matroska, MOV/MP4, AVI,
 NUT, WAV, y4m, FLAC; all filters that need no external library; `file` and `pipe` protocols). When static
 libx264/libx265 are found through `pkg-config` (the install-deps scripts install them) it is a GPL build
