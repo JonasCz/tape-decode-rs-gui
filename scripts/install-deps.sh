@@ -51,7 +51,7 @@ case "$(uname -s)" in
         # (dpkg-shlibdeps), binutils.
         pkgs=(build-essential:cc build-essential:make cmake:cmake ninja-build:ninja pkg-config:pkg-config
               git:git curl:curl xz-utils:xz nasm:nasm dpkg-dev:dpkg-shlibdeps binutils:objdump
-              qt6-base-dev:pc:Qt6Widgets qt6-multimedia-dev:pc:Qt6Multimedia qt6-svg-dev:pc:Qt6Svg qt6-base-dev-tools:qmake6
+              qt6-base-dev:pc:Qt6Widgets qt6-multimedia-dev:pc:Qt6Multimedia libqt6svg6-dev:pc:Qt6Svg qt6-base-dev-tools:qmake6
               libgl1-mesa-dev:pc:gl libvulkan-dev:pc:vulkan
               libqt6sql6-sqlite:dpkg:libqt6sql6-sqlite
               libfftw3-dev:pc:fftw3 libfftw3-dev:pc:fftw3f libsndfile1-dev:pc:sndfile libsamplerate0-dev:pc:samplerate
