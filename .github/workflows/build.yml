@@ -23,10 +23,6 @@ on:
         description: macOS arm64 (Apple Silicon)
         type: boolean
         default: true
-      macos_x64:
-        description: macOS x86_64 (Intel)
-        type: boolean
-        default: true
       linux_x64:
         description: Linux x86_64 (.deb)
         type: boolean
@@ -77,7 +73,6 @@ jobs:
             windows-x86_64=${{ inputs.windows_x64 }}
             windows-arm64=${{ inputs.windows_arm64 }}
             macos-arm64=${{ inputs.macos_arm64 }}
-            macos-x86_64=${{ inputs.macos_x64 }}
             linux-x86_64=${{ inputs.linux_x64 }}
             linux-arm64=${{ inputs.linux_arm64 }}
         run: |
@@ -85,7 +80,7 @@ jobs:
           # platform -> GitHub-hosted runner
           declare -A runner=(
             [windows-x86_64]=windows-2025   [windows-arm64]=windows-11-arm
-            [macos-arm64]=macos-15          [macos-x86_64]=macos-15-intel
+            [macos-arm64]=macos-15
             [linux-x86_64]=ubuntu-22.04     [linux-arm64]=ubuntu-22.04-arm
           )
           m='[]'

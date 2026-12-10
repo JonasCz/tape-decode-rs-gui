@@ -44,7 +44,6 @@ Every platform is built natively on its own GitHub-hosted runner, all in paralle
 | windows-x86_64 | `windows-2025` | `tape-decode-gui-<v>-windows-x86_64-setup.exe` |
 | windows-arm64 | `windows-11-arm` | `tape-decode-gui-<v>-windows-arm64-setup.exe` |
 | macos-arm64 | `macos-15` | `tape-decode-gui-<v>-macos-arm64.pkg` |
-| macos-x86_64 | `macos-15-intel` | `tape-decode-gui-<v>-macos-x86_64.pkg` |
 | linux-x86_64 | `ubuntu-22.04` | `tape-decode-gui_<v>_amd64.deb` |
 | linux-arm64 | `ubuntu-22.04-arm` | `tape-decode-gui_<v>_arm64.deb` |
 

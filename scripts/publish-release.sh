@@ -87,7 +87,7 @@ for f in "${FILES[@]}"; do
         *) die "${b} does not carry version ${VERSION} in its name: remove it from ${DIR}, or bump VERSION" ;;
     esac
 done
-for want in "windows-x86_64-setup.exe" "windows-arm64-setup.exe" "macos-arm64.pkg" "macos-x86_64.pkg" \
+for want in "windows-x86_64-setup.exe" "windows-arm64-setup.exe" "macos-arm64.pkg" \
             "_amd64.deb" "_arm64.deb"; do
     found=0
     for f in "${FILES[@]}"; do

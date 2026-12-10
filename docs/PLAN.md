@@ -806,7 +806,7 @@ These mirror the conventions of `JonasCz/MarvinCapture` (`.github/workflows/buil
     - `publish`: "artifacts only" / "draft release"
     - `version`: empty means use `VERSION`
   - A `setup` job builds the matrix with `jq`, using these runners:
-    `windows-2025`, `windows-11-arm`, `macos-15`, `macos-15-intel`,
+    `windows-2025`, `windows-11-arm`, `macos-15`,
     `ubuntu-22.04`, `ubuntu-22.04-arm`.
   - The YAML only picks runners, restores and saves caches, and hands the
     installers on. **All logic lives in scripts** that also work locally.
