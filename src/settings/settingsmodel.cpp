@@ -4,6 +4,7 @@
 
 #include <QFile>
 #include <QJsonDocument>
+#include <QScopedValueRollback>
 #include <QLocale>
 
 #include <algorithm>
@@ -231,6 +232,7 @@ void SettingsModel::reset(const QString &key)
 
 void SettingsModel::resetAll()
 {
+    const QScopedValueRollback<bool> bulk(m_bulk, true);
     const QStringList keys = m_values.keys();
     for (const QString &k : keys)
         if (!isMachine(k))
@@ -311,6 +313,7 @@ void SettingsModel::setValues(const QJsonObject &stored)
         changed << it.key();
     }
     applyLinks();
+    const QScopedValueRollback<bool> bulk(m_bulk, true);
     for (const QString &k : std::as_const(changed))
         emit valueChanged(k, def(k)->consumer);
 }

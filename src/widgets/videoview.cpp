@@ -238,6 +238,22 @@ void VideoView::setAspectCorrection(bool on)
     update();
 }
 
+void VideoView::setWidescreen(bool on)
+{
+    m_widescreen = on;
+    update();
+}
+
+void VideoView::setBlackLevel(int level)
+{
+    level = std::clamp(level, 0, 254);
+    if (level == m_blackLevel)
+        return;
+    m_blackLevel = level;
+    m_layoutDirty = true;
+    update();
+}
+
 void VideoView::setShowDropouts(bool on)
 {
     m_dropouts = on;
@@ -300,7 +316,22 @@ QImage VideoView::layout() const
     if (m_image.isNull())
         return m_layoutCache;
     const QRect src = sourceRect();
-    const QImage woven = m_image.copy(src);
+    QImage woven = m_image.copy(src);
+    if (m_blackLevel > 0) {
+        // colorlevels=rimin=N/255 (…): out = (in - N) / (255 - N) * 255.
+        if (woven.format() != QImage::Format_RGB888 && woven.format() != QImage::Format_Grayscale8)
+            woven = woven.convertToFormat(QImage::Format_RGB888);
+        uchar lut[256];
+        const double scale = 255.0 / (255 - m_blackLevel);
+        for (int v = 0; v < 256; ++v)
+            lut[v] = uchar(std::clamp(int(std::lround((v - m_blackLevel) * scale)), 0, 255));
+        const int bytes = woven.width() * (woven.format() == QImage::Format_RGB888 ? 3 : 1);
+        for (int y = 0; y < woven.height(); ++y) {
+            uchar *line = woven.scanLine(y);
+            for (int x = 0; x < bytes; ++x)
+                line[x] = lut[line[x]];
+        }
+    }
     if (m_picture == Picture::Frame) {
         m_layoutCache = woven;
         return m_layoutCache;
@@ -360,7 +391,8 @@ QRectF VideoView::targetRect(const QSize &imageSize) const
         activeLines(m_params, &first, &last);
         const double activeW = std::max(1, m_params.activeVideoEnd - m_params.activeVideoStart);
         const double activeH = last - first;
-        const double par = (4.0 / 3.0 * activeH) / activeW; // pixel aspect ratio of the frame
+        const double dar = m_widescreen || m_params.isWidescreen ? 16.0 / 9.0 : 4.0 / 3.0;
+        const double par = (dar * activeH) / activeW; // pixel aspect ratio of the frame
         double lineScale = 1.0;
         if (m_picture == Picture::FirstField || m_picture == Picture::SecondField)
             lineScale = 2.0;

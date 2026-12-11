@@ -193,6 +193,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_restoring = false;
     m_playback->setBufferSeconds(m_settings->value(QStringLiteral("playback_buffer_seconds")).toDouble());
     applyFrameCache();
+    applyPreviewLook();
     // The tape profile ("profile/tape"; formerly "profile/last", which could
     // name a user profile, now a preset) and the preset.
     const QString legacyProfile = s.value(QStringLiteral("profile/last")).toString();
@@ -2248,6 +2249,21 @@ void MainWindow::updateScopes()
 
 void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
 {
+    // The preview's luma-only, 16:9 and black level also set the export's
+    // (the default there; it can still be changed in the Export window).
+    // Not when a project, the last session or a preset restores values: they
+    // carry their own export settings.
+    static const QHash<QString, QString> exportOf{
+        {QStringLiteral("preview_luma_only"), QStringLiteral("export_luma_only")},
+        {QStringLiteral("preview_anamorphic"), QStringLiteral("export_anamorphic")},
+        {QStringLiteral("preview_black_level"), QStringLiteral("export_black_level")},
+    };
+    if (exportOf.contains(key) && !m_restoring && !m_settings->isApplyingMany())
+        m_settings->setValue(exportOf.value(key), m_settings->value(key));
+    if (key == QLatin1String("preview_anamorphic") || key == QLatin1String("preview_black_level")) {
+        applyPreviewLook();
+        return;
+    }
     if (consumer == QLatin1String("decoder"))
         m_respecTimer.start(); // debounce: a spec rebuild re-seeks (~0.2-0.5 s)
     else if (consumer == QLatin1String("chroma") || consumer == QLatin1String("dropout")
@@ -2263,6 +2279,13 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         applyPreviewThreads();
     else if (key.startsWith(QLatin1String("frame_cache_")) && !m_restoring)
         applyFrameCache(); // at startup: once, after all are restored
+}
+
+void MainWindow::applyPreviewLook()
+{
+    m_view->setWidescreen(m_settings->flag(QStringLiteral("preview_anamorphic")));
+    const QString black = m_settings->value(QStringLiteral("preview_black_level")).toString();
+    m_view->setBlackLevel(black == QLatin1String("auto") ? 0 : black.toInt());
 }
 
 void MainWindow::applyFrameCache()

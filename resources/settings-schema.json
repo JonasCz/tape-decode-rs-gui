@@ -6,7 +6,7 @@
   "type": "bool",
   "default": false,
   "consumer": "preview",
-  "help": "Preview without chroma decoding: faster, for finding a spot or checking sync. Never applied to the export (that is Luma only in the Export window)."
+  "help": "Preview without chroma decoding: faster, for finding a spot or checking sync. Turning it on or off also sets Luma only in the Export window (which can still be changed there)."
  },
  {
   "key": "preview_chroma_2d",
@@ -16,6 +16,34 @@
   "default": false,
   "consumer": "preview",
   "help": "Use the 2D variant of the selected chroma decoder in the preview: faster than the 3D decoders. Never applied to the export."
+ },
+ {
+  "key": "preview_anamorphic",
+  "label": "16:9 preview",
+  "group": "preview",
+  "type": "bool",
+  "default": false,
+  "consumer": "preview",
+  "help": "Show the picture at 16:9 instead of 4:3 (with View > Aspect Ratio Correction; captures marked widescreen always show at 16:9). Turning it on or off also sets Anamorphic (16:9) in the Export window (which can still be changed there)."
+ },
+ {
+  "key": "preview_black_level",
+  "label": "Black level in preview",
+  "group": "preview",
+  "type": "enum",
+  "default": "auto",
+  "consumer": "preview",
+  "help": "Show the picture with this black level, as the export's Black level makes it (input level 16 becomes black and the rest is stretched). Changing it also sets Black level in the Export window (which can still be changed there).",
+  "choices": [
+   "auto",
+   "16",
+   "0"
+  ],
+  "choice_labels": {
+   "auto": "Auto",
+   "16": "16",
+   "0": "0"
+  }
  },
  {
   "key": "preview_threads",
@@ -140,8 +168,8 @@
   "consumer": "app",
   "help": "At start-up, at most once a week, look on GitHub for a newer release and offer to open its download page. Nothing else is sent. Help ▸ Check for Updates always checks.",
   "scope": "machine"
-},
-{
+ },
+ {
   "key": "autosave_project",
   "label": "Save the project automatically",
   "group": "project",

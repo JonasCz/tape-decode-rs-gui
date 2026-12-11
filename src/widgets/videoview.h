@@ -23,6 +23,11 @@ public:
     void setPicture(Picture p);
     void setRange(Range r);
     void setAspectCorrection(bool on);
+    // Show 4:3 captures at 16:9 (with aspect correction), as an anamorphic export.
+    void setWidescreen(bool on);
+    // Black level as the export's colorlevels filter makes it: input level
+    // `level` (0..255) becomes black and the rest is stretched; 0: unchanged.
+    void setBlackLevel(int level);
     void setShowDropouts(bool on);
     void setShowGuides(bool on);
     void setZoom(double zoom); // 0 = fit
@@ -85,6 +90,8 @@ private:
     Picture m_picture = Picture::Frame;
     Range m_range = Range::Active;
     bool m_aspect = true;
+    bool m_widescreen = false;
+    int m_blackLevel = 0;
     bool m_dropouts = true;
     bool m_guides = false;
     double m_zoom = 0;

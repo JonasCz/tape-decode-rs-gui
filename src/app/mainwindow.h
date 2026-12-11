@@ -144,6 +144,7 @@ private:
     void applyPreviewThreads();
     // Preferences ▸ Decoded Frame Cache -> the preview engine (applies at once).
     void applyFrameCache();
+    void applyPreviewLook(); // 16:9 and black level of the preview
     void scheduleAutoSave();
     bool autoSaveEnabled() const; // the "autosave_project" preference (off by default)
     void applyProjectState(const Project &p);

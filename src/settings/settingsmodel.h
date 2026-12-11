@@ -128,6 +128,9 @@ public:
 
     // Effective boolean for convenience.
     bool flag(const QString &key) const { return value(key).toBool(); }
+    // True while resetAll() or setValues() emits valueChanged (a preset, a
+    // project or the last session), not for a single edit.
+    bool isApplyingMany() const { return m_bulk; }
 
 signals:
     void valueChanged(const QString &key, const QString &consumer);
@@ -147,4 +150,5 @@ private:
     QHash<QString, QStringList> m_allowed;
     QJsonObject m_profileDefaults;
     bool m_machineLocked = false;
+    bool m_bulk = false; // isApplyingMany()
 };
