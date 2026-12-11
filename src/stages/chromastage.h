@@ -86,6 +86,10 @@ struct ChromaOptions
     int lastActiveFieldLine = -1;    // --lfll
     int firstActiveFrameLine = -1;   // --ffrl
     int lastActiveFrameLine = -1;    // --lfrl
+    // GUI-only (docs/UPSTREAM.md D15): move the active area this many 4fsc
+    // samples right (negative = left). Width unchanged; clamped by
+    // clampActiveAreaShift(). Ignored with fullFrame.
+    int activeAreaShift = 0;
     // -r. Not used by the stage itself (it consumes (first, second) frame
     // pairs); for the caller's pairing, see TbcAdapter::pairFields().
     bool reverse = false;
@@ -128,6 +132,15 @@ public:
     // (Re)configure. Returns false and sets *error if the decoder does not
     // accept this video (e.g. a PAL decoder on NTSC) or an option is invalid.
     bool configure(const VideoParams &videoParams, const ChromaOptions &options, QString *error = nullptr);
+
+    // The active-area shift actually applied: `shift` limited so the area
+    // [start, end) stays at least kActiveAreaEdgeMargin samples inside the
+    // line (the full-frame decode margin). Never moves an area that already
+    // reaches past the margin further out.
+    static constexpr int kActiveAreaEdgeMargin = 16;
+    static int clampActiveAreaShift(int start, int end, int fieldWidth, int shift);
+    // `vp` with its active area moved by clampActiveAreaShift().
+    static VideoParams withActiveAreaShift(VideoParams vp, int shift);
     bool isConfigured() const { return m_configured; }
 
     // Frames of context decodeFrames() needs before startIndex / after endIndex.

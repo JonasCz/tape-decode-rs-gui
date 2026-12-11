@@ -428,6 +428,19 @@ tbc-video-export (with our reference tbc-chroma-decoder/tbc-dropout-correct on
 PATH) against ExportJob: byte-identical y4m (pal2d, transform3d), identical
 decoded ffv1 frames and stream parameters, identical raw 4fsc frames.
 
+#### D15 — horizontal shift of the active area (tbc-tools, GUI-only)
+
+`tbc-chroma-decoder` takes the active area's horizontal bounds only from the
+`.tbc.json` (`activeVideoStart`/`End`); it has no option to move them. The
+Framing setting *Shift active area* (`active_area_shift`, ±64 samples) adds an
+offset to both bounds in `ChromaStage::configure` after the line overrides,
+so the output width is unchanged. `ChromaStage::clampActiveAreaShift` keeps
+the area 16 samples inside the line (the full-frame decode margin);
+`--full-frame` replaces the bounds, so the shift does nothing there. The
+preview's crop, guides and scopes use the same shifted bounds
+(`MainWindow::previewParams`). TBC side outputs keep the capture's bounds.
+At 0 the stage is unchanged, so the golden test still applies.
+
 ### 6.5 Tests
 
 `export_ffmpegargs` and `export_golden` (tests/export) cover D8 and the whole

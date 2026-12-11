@@ -349,6 +349,18 @@
   "help": "Output the full 4fsc frame, including blanking and VBI. (--full-frame)"
  },
  {
+  "key": "active_area_shift",
+  "label": "Shift active area",
+  "group": "framing",
+  "type": "int",
+  "default": 0,
+  "consumer": "chroma",
+  "help": "Move the active picture area right (positive) or left (negative) by this many 4fsc samples; the output size is unchanged. Kept 16 samples inside the line. Ignored with Full 4fsc frame. (GUI only)",
+  "min": -64,
+  "max": 64,
+  "unit": "px"
+ },
+ {
   "key": "first_active_frame_line",
   "label": "First active frame line",
   "group": "framing",

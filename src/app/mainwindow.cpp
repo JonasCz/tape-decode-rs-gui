@@ -2114,7 +2114,7 @@ void MainWindow::requestSeek(quint64 sample)
 void MainWindow::onFrame(const FramePtr &frame, const QImage &image)
 {
     m_frame = frame;
-    m_view->setFrame(frame, image, m_engine->videoParams());
+    m_view->setFrame(frame, image, previewParams());
     m_image = image;
     for (QAction *a : std::as_const(m_frameActions))
         a->setEnabled(!image.isNull());
@@ -2206,7 +2206,7 @@ void MainWindow::updateScopes()
     ScopeInput in;
     in.frame = m_frame;
     in.rgb = m_image;
-    in.params = m_engine->videoParams();
+    in.params = previewParams();
     m_scopes->setInput(in); // only the shown scopes compute; the others catch up when shown
 }
 
@@ -2294,6 +2294,17 @@ void MainWindow::applyPreviewThreads()
     m_engine->setSequentialRead(seq == QLatin1String("on") ? PreviewEngine::SequentialRead::On
                                 : seq == QLatin1String("off") ? PreviewEngine::SequentialRead::Off
                                                                : PreviewEngine::SequentialRead::Auto);
+}
+
+// The capture's video parameters as the preview shows them: the active area
+// moved by the Framing setting, as the chroma stage moves it, so the view's
+// active-area crop and guides and the scopes follow it.
+VideoParams MainWindow::previewParams() const
+{
+    const VideoParams vp = m_engine->videoParams();
+    if (!vp.isValid() || m_settings->flag(QStringLiteral("full_frame")))
+        return vp;
+    return ChromaStage::withActiveAreaShift(vp, m_settings->value(QStringLiteral("active_area_shift")).toInt());
 }
 
 void MainWindow::updateRenderer()

@@ -24,6 +24,8 @@
 #include "transformpal3d.h"
 
 #include <QMutexLocker>
+
+#include <algorithm>
 #include <QtEndian>
 
 #include <algorithm>
@@ -105,6 +107,21 @@ void setErr(QString *error, const QString &msg)
 }
 
 } // namespace
+
+int ChromaStage::clampActiveAreaShift(int start, int end, int fieldWidth, int shift)
+{
+    const int minShift = std::min(0, kActiveAreaEdgeMargin - start);
+    const int maxShift = std::max(0, (fieldWidth - kActiveAreaEdgeMargin) - end);
+    return std::clamp(shift, minShift, maxShift);
+}
+
+VideoParams ChromaStage::withActiveAreaShift(VideoParams vp, int shift)
+{
+    const int s = clampActiveAreaShift(vp.activeVideoStart, vp.activeVideoEnd, vp.fieldWidth, shift);
+    vp.activeVideoStart += s;
+    vp.activeVideoEnd += s;
+    return vp;
+}
 
 // --- decoder pass ---------------------------------------------------------------
 
@@ -201,6 +218,13 @@ bool ChromaStage::configure(const VideoParams &videoParams, const ChromaOptions 
     lineParameters.firstActiveFrameLine = m_opts.firstActiveFrameLine;
     lineParameters.lastActiveFrameLine = m_opts.lastActiveFrameLine;
     lineParameters.applyTo(vp);
+    // LOCAL: GUI-only horizontal shift of the active area (UPSTREAM.md D15).
+    // Full-frame bounds below replace it.
+    {
+        const int shift = clampActiveAreaShift(vp.activeVideoStart, vp.activeVideoEnd, vp.fieldWidth, m_opts.activeAreaShift);
+        vp.activeVideoStart += shift;
+        vp.activeVideoEnd += shift;
+    }
     m_secamNominalFirstActiveFieldLine = vp.firstActiveFieldLine;
     m_vpUnpadded = vp;
 

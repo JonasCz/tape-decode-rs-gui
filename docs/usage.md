@@ -181,7 +181,7 @@ and why it is unavailable, when it is.
 | Dropout Detection | Detection, thresholds (relative, absolute), hysteresis |
 | Dropout Correction | Corrector (None or `tbc`), inter-field correction, overcorrect, correct in preview |
 | Colour Decoding | Decoder (`auto`, `pal2d`, `transform2d`, `transform3d`, `ntsc1d`, `ntsc2d`, `ntsc3d`, `ntsc3dnoadapt`, `nntsc3d`, `mono`, `secam`, `secam-predemod`), luma decoder (for separate Y/C), chroma gain and phase, luma and chroma NR, transform threshold, simple PAL, NTSC phase compensation, adaptive threshold, SECAM first line red (preview and export) |
-| Framing & Cropping | Pad, full frame, first/last active frame line, reverse field order |
+| Framing & Cropping | Pad, full frame, shift active area left/right (output size unchanged), first/last active frame line, reverse field order |
 | Decode Output | Luma-only decode |
 | Preview | Luma-only preview, 2D chroma in preview. Never applied to export. |
 | Export Video | Export profile, hardware encoder, luma-only export, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, no-signal stretches, side outputs |

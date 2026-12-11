@@ -116,6 +116,7 @@ private slots:
     void golden_data();
     void golden();
     void displayAndPlanar();
+    void activeAreaShift();
     void concurrentStagesMatchSerial();
     void nnTransform3d();
 
@@ -469,6 +470,46 @@ void TestChromaStage::displayAndPlanar()
     QCOMPARE(stage.toPlanar(of, ChromaStage::PlanarFormat::Yuv420p8).size(), ws * hs + 2 * ((ws + 1) / 2) * ((hs + 1) / 2));
     QCOMPARE(stage.toPlanar(of, ChromaStage::PlanarFormat::Gray8).size(), ws * hs);
     QVERIFY(stage.y4mStreamHeader(ChromaStage::PlanarFormat::Yuv422p8).contains(" C422 "));
+}
+
+void TestChromaStage::activeAreaShift()
+{
+    // Clamp: keeps the area 16 samples inside the line, never pushes an area
+    // already past that margin further out.
+    QCOMPARE(ChromaStage::clampActiveAreaShift(185, 1107, 1135, 20), 12);
+    QCOMPARE(ChromaStage::clampActiveAreaShift(185, 1107, 1135, -64), -64);
+    QCOMPARE(ChromaStage::clampActiveAreaShift(20, 1107, 1135, -64), -4);
+    QCOMPARE(ChromaStage::clampActiveAreaShift(185, 1130, 1135, 5), 0);
+    QCOMPARE(ChromaStage::clampActiveAreaShift(185, 1130, 1135, -5), -5);
+    QCOMPARE(ChromaStage::clampActiveAreaShift(10, 1130, 1135, 0), 0);
+
+    if (!m_haveData)
+        QSKIP("no test TBCs");
+    ChromaStage ref;
+    ChromaOptions o;
+    QString err;
+    QVERIFY2(ref.configure(m_vp, o, &err), qPrintable(err));
+    const int shift = std::min(20, ChromaStage::clampActiveAreaShift(m_vp.activeVideoStart, m_vp.activeVideoEnd,
+                                                                     m_vp.fieldWidth, 20));
+    QVERIFY(shift > 0);
+    ChromaStage shifted;
+    o.activeAreaShift = shift;
+    QVERIFY2(shifted.configure(m_vp, o, &err), qPrintable(err));
+    QCOMPARE(shifted.videoParameters().activeVideoStart, ref.videoParameters().activeVideoStart + shift);
+    QCOMPARE(shifted.videoParameters().activeVideoEnd, ref.videoParameters().activeVideoEnd + shift);
+    QCOMPARE(shifted.outputWidth(), ref.outputWidth());
+    QCOMPARE(shifted.outputHeight(), ref.outputHeight());
+    const VideoParams moved = ChromaStage::withActiveAreaShift(m_vp, shift);
+    QCOMPARE(moved.activeVideoStart, m_vp.activeVideoStart + shift);
+
+    // Full frame replaces the bounds: the shift does nothing.
+    ChromaOptions full;
+    full.fullFrame = true;
+    ChromaStage a, b;
+    QVERIFY(a.configure(m_vp, full, &err));
+    full.activeAreaShift = shift;
+    QVERIFY(b.configure(m_vp, full, &err));
+    QCOMPARE(b.videoParameters().activeVideoStart, a.videoParameters().activeVideoStart);
 }
 
 void TestChromaStage::concurrentStagesMatchSerial()

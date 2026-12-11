@@ -135,6 +135,7 @@ private:
     void rebuildSpec();
     void applySpec(const td::SpecPtr &spec, const QByteArray &options);
     void updateRenderer();
+    VideoParams previewParams() const;
     void updateSourceModes(const VideoParams &p);
     void applyPreviewThreads();
     // Preferences ▸ Decoded Frame Cache -> the preview engine (applies at once).

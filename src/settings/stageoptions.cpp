@@ -36,6 +36,7 @@ ChromaOptions chroma(const SettingsModel &s, const VideoParams &vp, bool forPrev
         o.firstActiveFrameLine = s.value("first_active_frame_line").toInt();
     if (s.value("last_active_frame_line").isDouble())
         o.lastActiveFrameLine = s.value("last_active_frame_line").toInt();
+    o.activeAreaShift = s.value("active_area_shift").toInt();
     o.reverse = s.flag("reverse_field_order");
     const bool lumaOnlyDecode = s.flag("skip_chroma") || vp.colorSystem.toUpper() == QLatin1String("MONOCHROME");
     if (lumaOnlyDecode && !vp.hasChroma && vp.colorSystem.toUpper() == QLatin1String("MONOCHROME"))
