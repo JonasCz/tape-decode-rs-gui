@@ -106,6 +106,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     // A seek or a settings change decoding while paused: "Decoding…" in the status.
     connect(m_engine, &PreviewEngine::busyChanged, this, [this] { updatePlayRate(); });
     connect(m_engine, &PreviewEngine::noSignal, this, &MainWindow::onNoSignal);
+    connect(m_engine, &PreviewEngine::searchGaveUp, this, &MainWindow::onSearchGaveUp);
     connect(m_engine, &PreviewEngine::errorOccurred, this,
             [this](const QString &msg) { reportError(tr("Decode error: %1").arg(msg)); });
     connect(m_engine, &PreviewEngine::bufferChanged, this, [this](int ahead) {
@@ -342,16 +343,13 @@ void MainWindow::buildUi()
         if (!job.spec) {
             reportError(tr("Invalid decoder settings: %1").arg(job.error));
             if (m_engine->spec() && m_engine->spec()->profile() != job.profile) {
-                // No decoder for the new tape profile: the capture still
-                // decodes (and shows) with the old one, so show that one.
-                const QString old = m_engine->spec()->profile();
-                m_open.profile = old;
-                QSettings().setValue(QStringLiteral("profile/tape"), old);
-                m_sourcePanel->setTapeProfile(old);
-                m_presets->setTapeProfile(old);
-                updateProfileDefaults();
-                updateWindowTitle();
-                updateSourceState();
+                // No decoder for the new tape profile: stop decoding with the
+                // old one (the panels show the new one) and show nothing, as
+                // when the capture is opened with this profile.
+                m_engine->setInput(m_engine->source(), nullptr);
+                clearPicture();
+                m_view->setMessage(tr("Invalid decoder settings: %1\nCheck the input format, sample rate and tape profile.").arg(job.error),
+                                   tr("Show the source options"));
             }
             return;
         }
@@ -2185,6 +2183,18 @@ void MainWindow::onNoSignal(quint64 from, quint64 to, bool searching)
     }
 }
 
+void MainWindow::onSearchGaveUp(quint64 from, quint64 to)
+{
+    const quint64 want = m_engine->wantedSample();
+    if (want < from || (m_frame && m_frame->begin <= want && want < m_frame->end))
+        return; // not about the shown position
+    m_playback->stop();
+    m_view->setMessage(tr("No valid fields found from %1 until %2 in %3\nCheck the input format, sample rate and tape profile.")
+                           .arg(Timeline::formatTime(from, m_open.rfHz), Timeline::formatTime(to, m_open.rfHz),
+                                QFileInfo(m_open.path).fileName()),
+                       tr("Show the source options"));
+}
+
 void MainWindow::clearPicture()
 {
     m_frame.reset();
@@ -2296,8 +2306,12 @@ void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
     // "Applied: Sharpness = 10, Chroma AFC = Off" (what changed), or the tape profile.
     const QJsonObject before = QJsonDocument::fromJson(m_open.optionsJson).object();
     const bool profileChanged = m_engine->spec() && m_engine->spec()->profile() != spec->profile();
+    // Decoding stopped (no decoder for the last profile): start again at the playhead.
+    const bool restart = !m_engine->spec() && m_engine->source();
     m_engine->setSpec(spec);
     updateRenderer();
+    if (restart)
+        seekTo(m_timeline->playhead());
     if (profileChanged) {
         // Another tape profile (e.g. NTSC instead of PAL) decodes other
         // fields: drop the picture of the old one, so that the frame decoded

@@ -547,6 +547,11 @@ While searching, the message also suggests checking the input format, sample rat
 *Show the source options* link that shows the Source panel (changing the format or rate there reopens the
 capture).
 
+A search that finds no field within *Buffer before playing* seconds (Preferences, at least 1 s) of the wanted
+position gives up and shows *No valid fields found from X until Y* with the same hint; nothing further is
+decoded until you seek or change a setting. This is what a wrong tape profile looks like, whether the capture was
+opened with it or switched to it.
+
 ![No signal](images/no-signal.jpg)
 
 ## Export

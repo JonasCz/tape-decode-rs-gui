@@ -190,6 +190,9 @@ signals:
     void converged(int replaced);
     // A stretch without valid fields: [from, to). searching = still looking.
     void noSignal(quint64 from, quint64 to, bool searching);
+    // A seek found no field in [from, to) (the playback buffer's length) and
+    // stopped looking; nothing is shown until the next seek or settings change.
+    void searchGaveUp(quint64 from, quint64 to);
     void signalFound();
     void busyChanged(bool busy);
     void errorOccurred(QString message);

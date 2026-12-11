@@ -1467,6 +1467,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
     td::TapPtr tap;
     double spf = 1000;
     quint64 start = 0;
+    quint64 giveUpSamples = 0; // no field this far after `start`: stop searching
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (jobGen != m_jobGen || m_stop)
@@ -1483,6 +1484,11 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
         spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
         const quint64 warmup = quint64((kFastWarmupFields + extraFields) * spf);
         start = target > warmup ? target - warmup : 0;
+        // A run that finds no field within the playback buffer (at least one
+        // second) gives up, as with the wrong input format or tape profile:
+        // searching on to the end of a large capture shows nothing anyway.
+        const double fieldRate = spec->videoParams().fieldRate > 0 ? spec->videoParams().fieldRate : 50.0;
+        giveUpSamples = quint64(std::max(1.0, m_bufferSeconds) * fieldRate * spf) + warmup;
         tap = acquireTapLocked(start);
     }
     m_busy = true;
@@ -1646,6 +1652,12 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
                 QMetaObject::invokeMethod(
                     this, [this, from, to] { emit noSignal(from, to, true); }, Qt::QueuedConnection);
                 // If the wanted sample lies in this stretch, nothing can be shown yet.
+                if (!firstFrameSeen && !openFrame && !pendingFirst && !chunk.eof && chunk.position >= start + giveUpSamples) {
+                    if (!superseded())
+                        QMetaObject::invokeMethod(
+                            this, [this, from, to] { emit searchGaveUp(from, to); }, Qt::QueuedConnection);
+                    break;
+                }
             }
         }
         for (const FieldPtr &field : chunk.fields) {
