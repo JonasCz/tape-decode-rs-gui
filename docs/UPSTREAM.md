@@ -101,8 +101,8 @@ Ours (`upstream/flac.rs`, `flacmeta.rs`, `source.rs`):
   FLAC (header rate = RF rate, header total = that count or 0) or in
   MISRC-GUI's shape (header rate = RF rate / 1000; with its tags:
   `RF_SAMPLE_RATE` = RF rate, `RF_TOTAL_SAMPLES` = the count, header total =
-  round(count / 1000); without them: header total = the count or round(count /
-  1000)). Everything else is refused with the mismatch named (was: header
+  round(count / 1000) or the count itself (FLAC-Chop cuts, tbc-tools clips);
+  without them: header total = the count or round(count / 1000)). Everything else is refused with the mismatch named (was: header
   total × RF rate / header rate, files assumed correct).
 - The FLAC is read through `StreamInfoTotalHidden`, which presents the 36-bit
   STREAMINFO total as 0 (= unknown) to symphonia. Seeks past the header total
@@ -110,7 +110,8 @@ Ours (`upstream/flac.rs`, `flacmeta.rs`, `source.rs`):
   Nothing else changes (MD5 is not verified on decode).
 - Tests: `flacmeta::unit::*` (the rules), `tests::readers::flac_misrc_gui_synthetic`
   (FLACs built in the test: finalized MISRC-GUI file read and seeked; wrong
-  rate, tbc-tools-style mixed header, wrong `RF_TOTAL_SAMPLES`, truncated file
+  rate, FLAC-Chop/tbc-tools-style real header total accepted, a header total that is
+  neither refused, wrong `RF_TOTAL_SAMPLES`, truncated file
   refused), `tests::readers::flac_misrc_untagged_ffmpeg` (ffmpeg FLAC at
   40000 Hz with the real and the /1000 total; full read, seeks near the end;
   other totals refused), `tests::ffi_smoke::flac_probe`,

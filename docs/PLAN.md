@@ -111,7 +111,8 @@ turned a 0.4 s tbc-tools clip into 6.5 min):**
 - Accept exactly two shapes: an ordinary FLAC (header rate = RF rate, real
   total) or what MISRC-GUI writes (header rate = RF rate / 1000; finalized
   files carry `RF_TOTAL_SAMPLES`/`RF_SAMPLE_RATE` tags and a header total of
-  round(N / 1000); untagged files keep the real count). Details:
+  round(N / 1000), or N itself as FLAC-Chop writes it; untagged files keep
+  the real count). Details:
   docs/usage.md "FLAC captures".
 - The RF length is the real sample count read from the last frame header;
   every stated count and rate is checked against it and the chosen RF rate.

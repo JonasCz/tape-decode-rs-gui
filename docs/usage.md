@@ -100,14 +100,14 @@ panel's summary and when opening (no length is guessed):
   finalized capture also has its header total rewritten to the real count / 1000 (rounded, at least 1) and the
   Vorbis tags `RF_TOTAL_SAMPLES` (real count), `RF_SAMPLE_RATE` (Hz), `RF_SAMPLE_RATE_KHZ`, `DURATION_SECONDS` and
   `LENGTH`. Then `RF_SAMPLE_RATE` must be the chosen RF rate, `RF_TOTAL_SAMPLES` the stream's real count and the
-  header total that count / 1000. Without the tags (CLI builds before finalization was added, or a capture whose
+  header total that count / 1000, or the count itself (what [FLAC-Chop](https://github.com/harrypm/FLAC-Chop)
+  writes for its cuts, and what it repairs a MISRC-GUI source to). Without the tags (CLI builds before finalization was added, or a capture whose
   finalization did not run) the header total must be the real count, or the count / 1000.
 
 The real count is read from the stream itself (the last frame header, CRC-checked), so the timeline and seeking
 cover the whole capture and every stated count is checked against it. Refused, for example: a header rate that
 is neither the RF rate nor the RF rate / 1000 (the message names the rate the file states, e.g. *set the RF rate
-to 17.898 MHz*); MISRC-GUI tags together with an undivided header total (the tbc-tools test clips
-`*-rf.flac` have this mix); an `RF_TOTAL_SAMPLES` that is not the stream's count; a header total that is
+to 17.898 MHz*); an `RF_TOTAL_SAMPLES` that is not the stream's count; a header total that is
 neither the count nor the count / 1000; a file that does not end with a complete frame (truncated, or still
 being recorded); more than one channel.
 

@@ -221,10 +221,17 @@ fn flac_misrc_gui_synthetic() {
     let err = SourceDesc::open(&ok, InputFormat::Flac, 40e6).unwrap_err();
     assert!(format!("{err:#}").contains("RF_SAMPLE_RATE tag states 20 MHz"), "{err:#}");
 
-    // The tbc-tools clip shape: MISRC-GUI tags, header total not divided.
-    let mixed = write("mixed.flac", 20_000, n as u64, &tags);
-    let err = SourceDesc::open(&mixed, InputFormat::Flac, 20e6).unwrap_err();
-    assert!(format!("{err:#}").contains("mixes conventions"), "{err:#}");
+    // FLAC-Chop cut / tbc-tools clip shape: MISRC-GUI tags, header total not divided.
+    let real = write("flac-chop-cut.flac", 20_000, n as u64, &tags);
+    let source = SourceDesc::open(&real, InputFormat::Flac, 20e6).unwrap();
+    assert_eq!(source.len_samples, n as u64);
+    let got = read_all(&mut source.open_reader().unwrap());
+    assert!(got == expected, "FLAC-Chop-shaped FLAC: full read differs");
+    check_seeks(&source, &expected);
+    // A header total that is neither the count nor the count / 1000.
+    let wrong = write("wrong-total.flac", 20_000, 5_000, &tags);
+    let err = SourceDesc::open(&wrong, InputFormat::Flac, 20e6).unwrap_err();
+    assert!(format!("{err:#}").contains("states 5000 samples"), "{err:#}");
 
     // RF_TOTAL_SAMPLES that is not the stream's count.
     let lying = write("lying.flac", 20_000, 71, &["RF_TOTAL_SAMPLES=71000", "RF_SAMPLE_RATE=20000000"]);

@@ -15,7 +15,10 @@
 //!   tags `RF_TOTAL_SAMPLES` = N, `RF_SAMPLE_RATE` (Hz), `RF_SAMPLE_RATE_KHZ`,
 //!   `DURATION_SECONDS` and `LENGTH` (ms). Files without those tags (CLI
 //!   builds before finalization was added, or a finalize that did not run)
-//!   keep libFLAC's own total: the real count N.
+//!   keep libFLAC's own total: the real count N. Tagged files whose header
+//!   total is the real count N are accepted too: harrypm/FLAC-Chop writes its
+//!   cuts that way (and repairs MISRC-GUI sources under 2^36 samples to it in
+//!   place), as do the tbc-tools test clips.
 //!
 //! N itself is read from the stream: the last frame header (CRC-8 and the
 //! frame's CRC-16 to the end of the file both checked) gives the number of its
@@ -195,10 +198,12 @@ impl FlacFileInfo {
         if tag_total != n {
             bail!("the RF_TOTAL_SAMPLES tag states {tag_total} samples but the stream holds {n}");
         }
-        if t != misrc_header_total(n) {
+        // MISRC-GUI's finalize writes count / 1000; FLAC-Chop cuts (and the
+        // sources it repairs in place) and tbc-tools clips keep the real count.
+        if t != misrc_header_total(n) && !is_real_total(t, n) {
             bail!(
-                "the FLAC header states {t} samples; a MISRC-GUI capture of {n} samples (RF_TOTAL_SAMPLES) \
-                 has {} there (the count / 1000). This file mixes conventions and is not opened",
+                "the FLAC header states {t} samples, which is neither the {n} samples in the stream \
+                 (RF_TOTAL_SAMPLES) nor {} (their count / 1000 as MISRC-GUI writes it)",
                 misrc_header_total(n)
             );
         }
@@ -574,14 +579,22 @@ mod unit {
     }
 
     #[test]
-    fn tbc_tools_clip_is_rejected() {
-        // third_party/tbc-tools/test-data/secam/mesecam-tape275-testcard-10f-rf.flac:
-        // MISRC-GUI tags, but STREAMINFO total not divided by 1000.
+    fn tagged_with_real_header_total() {
+        // FLAC-Chop cuts (header total = the real count, RF_* tags rewritten
+        // for the cut) and third_party/tbc-tools/test-data/secam/
+        // mesecam-tape275-testcard-10f-rf.flac: MISRC-GUI tags, STREAMINFO
+        // total not divided by 1000.
         let n = 7_169_418;
         let i = info(17_898, n, n, misrc_tags(n, 17_898_000));
         assert_eq!(i.stated_rf_hz(), 17.898e6);
-        let e = i.resolve(17.898e6).unwrap_err().to_string();
-        assert!(e.contains("mixes conventions") && e.contains("7169 there"), "{e}");
+        assert_eq!(i.resolve(17.898e6).unwrap(), (n, FlacKind::Misrc { tagged: true }));
+        let n = 400_000_000;
+        let i = info(40_000, n, n, misrc_tags(n, 40_000_000));
+        assert_eq!(i.resolve(40e6).unwrap(), (n, FlacKind::Misrc { tagged: true }));
+        // A header total that is neither.
+        let e = info(40_000, 12_345, n, misrc_tags(n, 40_000_000)).resolve(40e6).unwrap_err().to_string();
+        assert!(e.contains("states 12345 samples") && e.contains("nor 400000"), "{e}");
+        let i = info(17_898, 7_169_418, 7_169_418, misrc_tags(7_169_418, 17_898_000));
         // With the 40 MHz FLAC default the rate is wrong first.
         let e = i.resolve(40e6).unwrap_err().to_string();
         assert!(e.contains("RF_SAMPLE_RATE tag states 17.898 MHz"), "{e}");

@@ -248,10 +248,16 @@ fn flac_probe() {
         flac_bytes(40_000, 8, &samples, 4096, 10, &["RF_TOTAL_SAMPLES=10000", "RF_SAMPLE_RATE=40000000"]),
     )
     .unwrap();
-    let mixed = dir.join("mixed.flac");
+    let real = dir.join("real.flac");
     std::fs::write(
-        &mixed,
+        &real,
         flac_bytes(40_000, 8, &samples, 4096, 10_000, &["RF_TOTAL_SAMPLES=10000", "RF_SAMPLE_RATE=40000000"]),
+    )
+    .unwrap();
+    let wrong = dir.join("wrong.flac");
+    std::fs::write(
+        &wrong,
+        flac_bytes(40_000, 8, &samples, 4096, 77, &["RF_TOTAL_SAMPLES=10000", "RF_SAMPLE_RATE=40000000"]),
     )
     .unwrap();
     let not_flac = dir.join("x.flac");
@@ -271,14 +277,24 @@ fn flac_probe() {
         assert_eq!(td_source_len_samples(source), 10_000);
         td_source_free(source);
 
-        let p = CString::new(mixed.to_str().unwrap()).unwrap();
+        // FLAC-Chop shape: tags plus the real count in the header.
+        let p = CString::new(real.to_str().unwrap()).unwrap();
+        let mut err = ptr::null_mut();
+        assert_eq!(td_flac_probe(p.as_ptr(), 40e6, &mut info, &mut err), 1);
+        assert!(err.is_null());
+        assert_eq!((info.header_total, info.stream_total, info.len_samples), (10_000, 10_000, 10_000));
+        let source = td_source_open(p.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, ptr::null_mut());
+        assert_eq!(td_source_len_samples(source), 10_000);
+        td_source_free(source);
+
+        let p = CString::new(wrong.to_str().unwrap()).unwrap();
         let mut err = ptr::null_mut();
         assert_eq!(td_flac_probe(p.as_ptr(), 40e6, &mut info, &mut err), 0);
         assert_eq!(info.stream_total, 10_000);
-        assert!(take_string(err).contains("mixes conventions"));
+        assert!(take_string(err).contains("states 77 samples"));
         let mut err = ptr::null_mut();
         assert!(td_source_open(p.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, &mut err).is_null());
-        assert!(take_string(err).contains("mixes conventions"));
+        assert!(take_string(err).contains("states 77 samples"));
 
         let p = CString::new(not_flac.to_str().unwrap()).unwrap();
         let mut err = ptr::null_mut();
