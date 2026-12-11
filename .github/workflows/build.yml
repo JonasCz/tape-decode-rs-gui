@@ -181,10 +181,24 @@ jobs:
           key: brew-${{ matrix.platform }}-${{ hashFiles('scripts/install-deps.sh') }}
           restore-keys: brew-${{ matrix.platform }}-
 
+      # --- Linux ------------------------------------------------------------------------
+      # apt's downloaded .debs (install-deps.sh puts them in TDGUI_APT_ARCHIVES)
+      - name: Cache apt downloads
+        if: matrix.os == 'linux'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/apt-archives
+          key: apt-${{ matrix.platform }}-tests-${{ inputs.run_tests }}-${{ hashFiles('scripts/install-deps.sh') }}
+          restore-keys: |
+            apt-${{ matrix.platform }}-tests-${{ inputs.run_tests }}-
+            apt-${{ matrix.platform }}-
+
       # --- macOS / Linux ----------------------------------------------------------------
       # --tests: also xvfb (Linux), the virtual display the GUI tests run on
       - name: Install dependencies
         if: matrix.os == 'macos' || matrix.os == 'linux'
+        env:
+          TDGUI_APT_ARCHIVES: ${{ matrix.os == 'linux' && format('{0}/apt-archives', runner.temp) || '' }}
         run: |
           args=()
           [[ "$SKIP_TESTS" == true ]] || args+=(--tests)

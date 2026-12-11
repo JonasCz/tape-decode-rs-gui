@@ -65,6 +65,7 @@ native runners finish at about the same time as the slowest one.
 | MSYS2 packages (pacman's download cache), Windows | platform + hash of `scripts/install-deps.ps1`; falls back to an older entry | the pacman downloads (Qt is large) |
 | ONNX Runtime release archive, `build/onnxruntime` | platform + hash of `cmake/OnnxRuntime.cmake` | the download (8-80 MB); the build job sets `TDGUI_WITH_ONNXRUNTIME=ON`, so a failed download fails the build instead of shipping an installer without the NN chroma decoder |
 | Homebrew downloads, macOS | platform + hash of `scripts/install-deps.sh` | the bottles |
+| apt downloads, Linux (`TDGUI_APT_ARCHIVES`, in the runner's temp folder) | platform + Run the ctest suite + hash of `scripts/install-deps.sh`; falls back to an older entry | the `.deb` downloads (Qt is large); apt still unpacks them every run |
 
 The package scripts check the cached ffmpeg themselves (`build-script.sha256` in its folder), so a stale cache is
 rebuilt rather than used. Changing `scripts/build-ffmpeg.sh` rebuilds ffmpeg on every platform once. Caches unused

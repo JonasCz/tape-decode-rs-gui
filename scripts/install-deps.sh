@@ -11,6 +11,9 @@
 #   scripts/install-deps.sh [--tests]
 #
 #   --tests   also what the tests need: xvfb (Linux), a virtual X11 display for the GUI tests
+#
+#   TDGUI_APT_ARCHIVES=<dir>   (Linux) keep apt's downloaded .debs in <dir> instead of
+#                              /var/cache/apt/archives, owned by the calling user (CI caches it)
 
 set -euo pipefail
 
@@ -74,8 +77,16 @@ case "$(uname -s)" in
         else
             SUDO=""
             [[ "$(id -u)" -eq 0 ]] || SUDO="sudo"
+            apt_opts=()
+            if [[ -n "${TDGUI_APT_ARCHIVES:-}" ]]; then
+                mkdir -p "${TDGUI_APT_ARCHIVES}/partial"
+                apt_opts=(-o "Dir::Cache::Archives=${TDGUI_APT_ARCHIVES}")
+            fi
             ${SUDO} apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y --no-install-recommends "${missing[@]}"
+            DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y --no-install-recommends ${apt_opts[@]+"${apt_opts[@]}"} "${missing[@]}"
+            # apt ran as root: hand the downloads (and its lock file) back so they can be cached
+            [[ -z "${TDGUI_APT_ARCHIVES:-}" || -z "${SUDO}" ]] ||
+                ${SUDO} chown -R "$(id -u):$(id -g)" "${TDGUI_APT_ARCHIVES}"
         fi
         ;;
     Darwin)
