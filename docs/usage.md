@@ -188,8 +188,7 @@ and why it is unavailable, when it is.
 | Dropout Correction | Corrector (None or `tbc`), inter-field correction, overcorrect, correct in preview |
 | Colour Decoding | Decoder (`auto`, `pal2d`, `transform2d`, `transform3d`, `ntsc1d`, `ntsc2d`, `ntsc3d`, `ntsc3dnoadapt`, `nntsc3d`, `mono`, `secam`, `secam-predemod`), luma decoder (for separate Y/C), chroma gain and phase, luma and chroma NR, transform threshold, simple PAL, NTSC phase compensation, adaptive threshold, SECAM first line red (preview and export) |
 | Framing & Cropping | Pad, full frame, shift active area left/right (output size unchanged), first/last active frame line, reverse field order |
-| Decode Output | Luma-only decode |
-| Preview | Luma-only preview, 2D chroma in preview, 16:9 preview, Black level in preview. 2D chroma is never applied to the export; changing luma-only, 16:9 or black level here also sets the export's *Luma only*, *Anamorphic (16:9)* and *Black level* (still changeable in the Export window). |
+| Preview | Luma-only preview & decode (no chroma demodulation or decoding in the preview: faster), 2D chroma in preview, 16:9 preview, Black level in preview. 2D chroma is never applied to the export; changing luma-only, 16:9 or black level here also sets the export's *Luma only*, *Anamorphic (16:9)* and *Black level* (still changeable in the Export window). |
 
 The export settings are not in this panel: they are edited in the Export window (*File ▸ Export…*, see
 [Export](#export)) and stored with the other settings (projects, presets, job specs) as before.
@@ -223,7 +222,7 @@ Some settings disable or hide others, with the reason shown in the help box:
 
 | When | Effect |
 |---|---|
-| *Luma-only decode*, or the profile has no colour | The *Chroma Demodulation* and *Colour Decoding* groups are disabled. Export is luma-only (mono decoder, gray pixel format). *Luma-only decode* itself is disabled for monochrome profiles. |
+| The profile has no colour | The *Chroma Demodulation* and *Colour Decoding* groups are disabled. Preview and export are luma-only (mono decoder, gray pixel format). |
 | Profile system is not NTSC / PAL-M | *NTSC-J* and *NTSC phase compensation* are hidden. |
 | Profile system is not SECAM | The SECAM options are hidden. |
 | *Dropout detection* is off | Detection thresholds and the whole *Dropout Correction* group are disabled (nothing to correct). |
@@ -233,7 +232,7 @@ Some settings disable or hide others, with the reason shown in the help box:
 
 | Setting kind | Effect |
 |---|---|
-| RF & Demodulation, Sync & Time Base, Chroma Demodulation, Dropout Detection, Decode Output (decoder options) | The decoder is rebuilt in the background (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the transport bar names what was applied (*Applied: Sharpness = 10, Chroma AFC = Off*; the tooltip has the options JSON); an invalid combination is reported there and the old decoder stays. |
+| RF & Demodulation, Sync & Time Base, Chroma Demodulation, Dropout Detection (decoder options) | The decoder is rebuilt in the background (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the transport bar names what was applied (*Applied: Sharpness = 10, Chroma AFC = Off*; the tooltip has the options JSON); an invalid combination is reported there and the old decoder stays. |
 | Colour Decoding, Framing & Cropping, Dropout Correction, Preview | Only the chroma stage re-runs on the cached fields: near-instant. |
 | Preferences: buffer before playing, preview threads | Applied immediately to the frames decoded ahead and the worker count. |
 | Preferences: decoded frame cache | Applied immediately (see [Decoded frame cache](#decoded-frame-cache)). |

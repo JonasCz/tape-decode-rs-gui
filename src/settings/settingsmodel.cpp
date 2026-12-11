@@ -96,6 +96,13 @@ QJsonObject SettingsModel::migratedValues(QJsonObject values)
         values.insert(QStringLiteral("audio_bits"), bits.toInt() == 16 ? QStringLiteral("16") : QStringLiteral("24"));
     else if (bits.isString() && bits.toString() != QLatin1String("16") && bits.toString() != QLatin1String("24"))
         values.insert(QStringLiteral("audio_bits"), QStringLiteral("24"));
+    // "Luma-only decode" (skip_chroma, Decode Output) merged into Luma-only
+    // preview & decode plus the export's Luma only.
+    if (values.value(QStringLiteral("skip_chroma")).toBool()) {
+        values.insert(QStringLiteral("preview_luma_only"), true);
+        values.insert(QStringLiteral("export_luma_only"), true);
+    }
+    values.remove(QStringLiteral("skip_chroma"));
     const QString ap = values.value(QStringLiteral("audio_profile")).toString();
     if (ap == QLatin1String("pcm_16") || ap == QLatin1String("pcm_24")) {
         values.insert(QStringLiteral("audio_profile"), QStringLiteral("pcm"));
@@ -203,7 +210,7 @@ void SettingsModel::setValue(const QString &key, const QJsonValue &v)
     const SettingDef *d = def(key);
     if (!d)
         return;
-    if (key == QLatin1String("audio_profile") || key == QLatin1String("audio_bits")) {
+    if (key == QLatin1String("audio_profile") || key == QLatin1String("audio_bits") || key == QLatin1String("skip_chroma")) {
         const QJsonObject in{{key, v}};
         const QJsonObject m = migratedValues(in);
         if (m != in) { // an old value: set what it stands for now
@@ -340,15 +347,11 @@ void SettingsModel::applyLinks()
     const QString sys = m_system.toUpper();
     const bool isNtsc = sys.startsWith(QLatin1String("NTSC")) || sys == QLatin1String("PAL-M");
     const bool isSecam = sys.contains(QLatin1String("SECAM"));
-    const bool lumaOnly = flag(QStringLiteral("skip_chroma")) || !m_colour;
-
-    if (lumaOnly) {
-        const QString why = m_colour ? tr("Luma-only decode is on (Decode Output)") : tr("Profile has no colour");
+    if (!m_colour) {
+        const QString why = tr("Profile has no colour");
         disableGroup(QStringLiteral("chroma_decode"), why);
         disableGroup(QStringLiteral("chroma_decoder"), why);
-        if (!m_colour)
-            disable(QStringLiteral("skip_chroma"), why, true);
-        // Luma-only decode leaves no chroma: the preview and export are luma only too.
+        // No chroma: the preview and export are luma only.
         disable(QStringLiteral("export_luma_only"), why + tr(" — the export is luma only"), true);
         disable(QStringLiteral("preview_luma_only"), why + tr(" — the preview is luma only"), true);
     }

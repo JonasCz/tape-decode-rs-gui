@@ -1,12 +1,12 @@
 [
  {
   "key": "preview_luma_only",
-  "label": "Luma-only preview",
+  "label": "Luma-only preview & decode",
   "group": "preview",
   "type": "bool",
   "default": false,
   "consumer": "preview",
-  "help": "Preview without chroma decoding: faster, for finding a spot or checking sync. Turning it on or off also sets Luma only in the Export window (which can still be changed there)."
+  "help": "Decode and preview luma only, without chroma: faster, for finding a spot or checking sync. Turning it on or off also sets Luma only in the Export window (which can still be changed there)."
  },
  {
   "key": "preview_chroma_2d",

@@ -191,8 +191,8 @@ private slots:
         m.setValue(QStringLiteral("no_comb"), true);
         QVERIFY(p.commandLineText().contains(QStringLiteral("--no-comb"))); // the CLI is unchanged
     }
-    // Luma-only decode forces the preview and export luma-only: shown ticked and
-    // greyed, the user's own choice untouched and restored afterwards.
+    // A profile without colour forces the preview and export luma-only: shown
+    // ticked and greyed, the user's own choice untouched and restored afterwards.
     void forcedValuesShownAndRestored()
     {
         SettingsModel m;
@@ -206,33 +206,42 @@ private slots:
         };
         QCheckBox *prev = boxFor("preview_luma_only");
         QVERIFY(prev);
+        QVERIFY(!boxFor("skip_chroma")); // merged into preview_luma_only
         VideoParams vp;
         vp.system = vp.colorSystem = QStringLiteral("NTSC");
         QVERIFY(!prev->isChecked());
         QVERIFY(prev->isEnabled());
-        m.setValue(QStringLiteral("skip_chroma"), true);
+        m.setContext(QStringLiteral("PAL"), false);
         QVERIFY(!prev->isEnabled());
         QVERIFY(prev->isChecked());
         QVERIFY(!m.flag(QStringLiteral("preview_luma_only"))); // not persisted as the user's choice
         QVERIFY(m.isDefault(QStringLiteral("preview_luma_only")));
-        QVERIFY(stageoptions::chroma(m, vp, true).blackAndWhite);
-        m.setValue(QStringLiteral("skip_chroma"), false);
+        m.setContext(QStringLiteral("PAL"), true);
         QVERIFY(prev->isEnabled());
         QVERIFY(!prev->isChecked());
         QVERIFY(!stageoptions::chroma(m, vp, true).blackAndWhite);
-        // The user's own choice returns.
         m.setValue(QStringLiteral("preview_luma_only"), true);
-        m.setValue(QStringLiteral("skip_chroma"), true);
-        m.setValue(QStringLiteral("skip_chroma"), false);
-        QVERIFY(prev->isChecked() && prev->isEnabled());
-        // A profile without colour forces "Luma-only decode" itself.
+        QVERIFY(stageoptions::chroma(m, vp, true).blackAndWhite);
+        QVERIFY(!stageoptions::chroma(m, vp, false).blackAndWhite); // not the export's
+        // The user's own choice returns.
         m.setContext(QStringLiteral("PAL"), false);
-        QCheckBox *skip = boxFor("skip_chroma");
-        QVERIFY(skip);
-        QVERIFY(!skip->isEnabled() && skip->isChecked());
-        QVERIFY(!m.flag(QStringLiteral("skip_chroma")));
         m.setContext(QStringLiteral("PAL"), true);
-        QVERIFY(skip->isEnabled() && !skip->isChecked());
+        QVERIFY(prev->isChecked() && prev->isEnabled());
+    }
+    // The old "Luma-only decode" (skip_chroma) becomes luma-only preview and export.
+    void skipChromaMigrated()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        m.setValues(QJsonObject{{"skip_chroma", true}});
+        QVERIFY(m.flag(QStringLiteral("preview_luma_only")));
+        QVERIFY(m.flag(QStringLiteral("export_luma_only")));
+        QVERIFY(!m.flag(QStringLiteral("skip_chroma")));
+        SettingsModel n;
+        n.loadBuiltinSchemas();
+        n.setValue(QStringLiteral("skip_chroma"), true); // script --set
+        QVERIFY(n.flag(QStringLiteral("preview_luma_only")) && n.flag(QStringLiteral("export_luma_only")));
+        QVERIFY(!n.flag(QStringLiteral("skip_chroma")));
     }
     // Machine-level settings: not in the panel, presets or Reset All.
     void machineSettings()

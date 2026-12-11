@@ -113,14 +113,20 @@ void TestExportDialog::optionsBoundToSettings()
     luma->setChecked(false);
     QCOMPARE(model.flag(QStringLiteral("export_luma_only")), false);
 
-    // Luma-only decode forces the export luma only: ticked and greyed, the
-    // user's own choice (unticked) untouched and back afterwards.
+    // A profile without colour forces the export luma only: ticked and
+    // greyed, the user's own choice (unticked) untouched and back afterwards.
     QVERIFY(!luma->isChecked() && luma->isEnabled());
-    model.setValue(QStringLiteral("skip_chroma"), true);
+    model.setContext(QStringLiteral("PAL"), false);
     QVERIFY(luma->isChecked() && !luma->isEnabled());
     QCOMPARE(model.flag(QStringLiteral("export_luma_only")), false);
-    model.setValue(QStringLiteral("skip_chroma"), false);
+    model.setContext(QStringLiteral("PAL"), true);
     QVERIFY(!luma->isChecked() && luma->isEnabled());
+    // The old Luma-only decode (skip_chroma) now means luma-only preview and export.
+    model.setValue(QStringLiteral("skip_chroma"), true);
+    QVERIFY(luma->isChecked() && luma->isEnabled());
+    QVERIFY(model.flag(QStringLiteral("preview_luma_only")));
+    luma->setChecked(false);
+    model.reset(QStringLiteral("preview_luma_only"));
 
     // Allowed choices and external disabling.
     model.setAllowedChoices(QStringLiteral("export_hwaccel"), {QStringLiteral("none"), QStringLiteral("vaapi")});

@@ -1427,8 +1427,9 @@
     "type": "bool",
     "default": false,
     "nullable": false,
-    "help": "Decode luma only, no chroma output (the CLI does this when --chroma-out is absent). Ignored for profiles without colour-under chroma.",
+    "help": "Decode luma only, no chroma output (the CLI does this when --chroma-out is absent). Ignored for profiles without colour-under chroma. Not shown: Luma-only preview & decode (Preview) and Luma only (Export window) take its place; old values are migrated to them.",
     "group": "output",
-    "consumer": "decoder"
+    "consumer": "decoder",
+    "hidden": true
   }
 ]
