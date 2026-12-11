@@ -113,6 +113,15 @@ jobs:
       SKIP_TESTS: ${{ !inputs.run_tests }}
       # the installers must have the NN Transform 3D chroma decoder: fail instead of building without
       TDGUI_WITH_ONNXRUNTIME: "ON"
+      # C/C++ objects through ccache (installed by install-deps; CMake reads the launchers from
+      # the environment), its cache kept in an Actions cache below
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
     steps:
       # tbc-tools is large: the submodules are fetched shallow (checkout passes --depth=1 for them)
       - uses: actions/checkout@v5
@@ -153,8 +162,8 @@ jobs:
           path: build/onnxruntime
           key: onnxruntime-${{ matrix.platform }}-${{ hashFiles('cmake/OnnxRuntime.cmake') }}
 
-      # Rust: the registry downloads, and the Corrosion target directory (the dependencies are
-      # reused; the app's own crate is rebuilt).
+      # Rust: the registry downloads (the compiled dependencies are cached after the toolchain is
+      # installed, below).
       - name: Cache Cargo registry
         uses: actions/cache@v5
         with:
@@ -164,13 +173,6 @@ jobs:
             ~/.cargo/git/db
           key: cargo-registry-${{ matrix.platform }}-${{ hashFiles('rust/**/Cargo.lock') }}
           restore-keys: cargo-registry-${{ matrix.platform }}-
-
-      - name: Cache Cargo target
-        uses: actions/cache@v5
-        with:
-          path: build/${{ matrix.platform }}/cmake/cargo
-          key: cargo-target-${{ matrix.platform }}-${{ hashFiles('rust/**/Cargo.lock', 'rust/**/Cargo.toml') }}
-          restore-keys: cargo-target-${{ matrix.platform }}-
 
       # --- macOS ------------------------------------------------------------------------
       - name: Cache Homebrew downloads
@@ -204,13 +206,6 @@ jobs:
           [[ "$SKIP_TESTS" == true ]] || args+=(--tests)
           scripts/install-deps.sh ${args[@]+"${args[@]}"}
 
-      - name: Build and package
-        if: matrix.os == 'macos' || matrix.os == 'linux'
-        run: |
-          args=(--build-ffmpeg)
-          [[ "$SKIP_TESTS" != true ]] || args+=(--skip-tests)
-          scripts/package-${{ matrix.os }}.sh "${args[@]}"
-
       # --- Windows ----------------------------------------------------------------------
       # setup-msys2 only installs MSYS2 itself; the packages come from install-deps.ps1, with
       # pacman's download cache kept in an Actions cache.
@@ -236,10 +231,59 @@ jobs:
         shell: pwsh
         run: scripts/install-deps.ps1 -Arch ${{ matrix.arch }} -Msys2 '${{ steps.msys2.outputs.msys2-location }}' -Refresh
 
+      # --- Compiler caches --------------------------------------------------------------------
+      # The Corrosion target directory (the dependencies are reused; the app's own crate is
+      # rebuilt). Keyed on the rustc version too: a cache from an older compiler is useless (Cargo
+      # rebuilds everything), and a hit is never saved again, so it would stay stale.
+      - name: Rust version
+        id: rust
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          case "${{ matrix.platform }}" in
+            windows-x86_64) tc=stable-x86_64-pc-windows-gnu ;;
+            windows-arm64)  tc=stable-aarch64-pc-windows-gnullvm ;;
+            *)              tc=stable ;;
+          esac
+          v="$(rustup run "$tc" rustc -V)"
+          echo "$v"
+          echo "version=$(tr -c 'A-Za-z0-9.\n' '_' <<<"$v")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo target
+        uses: actions/cache@v5
+        with:
+          path: build/${{ matrix.platform }}/cmake/cargo
+          key: cargo-target-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('rust/**/Cargo.lock', 'rust/**/Cargo.toml') }}
+          restore-keys: cargo-target-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
+
+      # ccache: saved after every run (the key is unique), the newest one restored
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.platform }}-
+
+      # --- Build ------------------------------------------------------------------------------
+      - name: Build and package
+        if: matrix.os == 'macos' || matrix.os == 'linux'
+        run: |
+          args=(--build-ffmpeg)
+          [[ "$SKIP_TESTS" != true ]] || args+=(--skip-tests)
+          scripts/package-${{ matrix.os }}.sh "${args[@]}"
+
       - name: Build and package
         if: matrix.os == 'windows'
         shell: pwsh
         run: scripts/package-windows.ps1 -Arch ${{ matrix.arch }} -Msys2 '${{ steps.msys2.outputs.msys2-location }}' -BuildFfmpeg -SkipTests:$($env:SKIP_TESTS -eq 'true')
+
+      - name: ccache statistics
+        if: always()
+        shell: bash
+        run: |
+          [[ "${{ matrix.os }}" != windows ]] ||
+            PATH="$(cygpath -u '${{ steps.msys2.outputs.msys2-location }}')/${{ matrix.arch == 'arm64' && 'clangarm64' || 'ucrt64' }}/bin:$PATH"
+          ccache -s || true
 
       # --- Result -----------------------------------------------------------------------
       # The installer itself is the artifact, not a zip of it (upload-artifact with

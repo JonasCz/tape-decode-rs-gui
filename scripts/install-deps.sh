@@ -51,14 +51,14 @@ case "$(uname -s)" in
         # Build: compiler, cmake, ninja, pkg-config, git, Qt 6 (Core Gui Widgets Multimedia Svg
         # Concurrent Sql), FFTW, libsndfile, libsamplerate. ffmpeg (build-ffmpeg.sh): nasm,
         # curl, xz, make and the static x264/x265 for the GPL build. Package: dpkg-dev
-        # (dpkg-shlibdeps), binutils.
+        # (dpkg-shlibdeps), binutils. ccache: the compiler cache CI uses (CMAKE_CXX_COMPILER_LAUNCHER).
         pkgs=(build-essential:cc build-essential:make cmake:cmake ninja-build:ninja pkg-config:pkg-config
               git:git curl:curl xz-utils:xz nasm:nasm dpkg-dev:dpkg-shlibdeps binutils:objdump
               qt6-base-dev:pc:Qt6Widgets qt6-multimedia-dev:pc:Qt6Multimedia libqt6svg6-dev:pc:Qt6Svg qt6-base-dev-tools:qmake6
               libgl1-mesa-dev:pc:gl libvulkan-dev:pc:vulkan
               libqt6sql6-sqlite:dpkg:libqt6sql6-sqlite
               libfftw3-dev:pc:fftw3 libfftw3-dev:pc:fftw3f libsndfile1-dev:pc:sndfile libsamplerate0-dev:pc:samplerate
-              libx264-dev:pc:x264 libx265-dev:pc:x265 libnuma-dev:dpkg:libnuma-dev)
+              libx264-dev:pc:x264 libx265-dev:pc:x265 libnuma-dev:dpkg:libnuma-dev ccache:ccache)
         [[ ${tests} -eq 0 ]] || pkgs+=(xvfb:xvfb-run xauth:xauth)
         missing=()
         for entry in "${pkgs[@]}"; do
@@ -98,7 +98,7 @@ case "$(uname -s)" in
         # nasm: x86_64 ffmpeg only; x264/x265: the GPL ffmpeg build. Qt: only the modules used
         # (qtbase: Core Gui Widgets Concurrent Network Sql Test; qttools: macdeployqt), not the
         # "qt" formula, which pulls in all of Qt (WebEngine, Qt 3D, ...)
-        formulae=(cmake ninja nasm pkgconf qtbase qtmultimedia qtsvg qttools fftw libsndfile libsamplerate x264 x265 xz)
+        formulae=(ccache cmake ninja nasm pkgconf qtbase qtmultimedia qtsvg qttools fftw libsndfile libsamplerate x264 x265 xz)
         for f in "${formulae[@]}"; do
             brew list --formula "${f}" >/dev/null 2>&1 || brew install --formula "${f}"
         done

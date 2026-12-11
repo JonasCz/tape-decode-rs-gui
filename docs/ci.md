@@ -61,7 +61,8 @@ native runners finish at about the same time as the slowest one.
 | ffmpeg static build, `build/ffmpeg-<platform>` | platform + hash of `scripts/build-ffmpeg.sh` and `scripts/lib.sh` | the ffmpeg build (several minutes; the slowest step on Windows) |
 | ffmpeg source tarball, `build/ffmpeg-src` | hash of `scripts/build-ffmpeg.sh`, shared by all platforms | the download, only needed when a platform's build cache misses |
 | Cargo registry (`~/.cargo/registry/{index,cache}`, `~/.cargo/git/db`) | platform + hash of `rust/**/Cargo.lock`; falls back to an older entry | the crate downloads |
-| Cargo target, `build/<platform>/cmake/cargo` | platform + hash of `rust/**/Cargo.{lock,toml}`; falls back to an older entry | the compiled dependencies of the Rust core (the core crate itself is rebuilt) |
+| Cargo target, `build/<platform>/cmake/cargo` | platform + rustc version + hash of `rust/**/Cargo.{lock,toml}`; falls back to an older entry of the same rustc | the compiled dependencies of the Rust core (the core crate itself is rebuilt). Without the rustc version a hit is never saved again, so after a toolchain update Cargo rebuilt everything on every run |
+| ccache, `.ccache` | platform + run id (saved after every run); the newest entry is restored | the C/C++ objects (`CMAKE_{C,CXX}_COMPILER_LAUNCHER=ccache`, 400 MB max); `ccache -s` at the end of the job shows the hit rate |
 | MSYS2 packages (pacman's download cache), Windows | platform + hash of `scripts/install-deps.ps1`; falls back to an older entry | the pacman downloads (Qt is large) |
 | ONNX Runtime release archive, `build/onnxruntime` | platform + hash of `cmake/OnnxRuntime.cmake` | the download (8-80 MB); the build job sets `TDGUI_WITH_ONNXRUNTIME=ON`, so a failed download fails the build instead of shipping an installer without the NN chroma decoder |
 | Homebrew downloads, macOS | platform + hash of `scripts/install-deps.sh` | the bottles |
@@ -69,7 +70,7 @@ native runners finish at about the same time as the slowest one.
 
 The package scripts check the cached ffmpeg themselves (`build-script.sha256` in its folder), so a stale cache is
 rebuilt rather than used. Changing `scripts/build-ffmpeg.sh` rebuilds ffmpeg on every platform once. Caches unused
-for 7 days are dropped by GitHub, so the first run after a pause takes longer. The C++ code is rebuilt every time.
+for 7 days are dropped by GitHub, so the first run after a pause takes longer. Unchanged C++ files come from ccache.
 
 ## Which ffmpeg is bundled
 

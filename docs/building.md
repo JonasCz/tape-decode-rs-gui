@@ -70,7 +70,7 @@ the `.desktop` file, icons and a MIME type for `.tdproj` project files.
 Needs the Xcode Command Line Tools (`xcode-select --install`) and [Homebrew](https://brew.sh).
 
 ```sh
-scripts/install-deps.sh            # brew: cmake, ninja, nasm, pkgconf, qtbase, qtmultimedia, qtsvg, qttools,
+scripts/install-deps.sh            # brew: ccache, cmake, ninja, nasm, pkgconf, qtbase, qtmultimedia, qtsvg, qttools,
                                    # fftw, libsndfile, libsamplerate, x264, x265; also rustup
 scripts/build.sh                   # -> build/macos-<arch>/cmake/src/tape-decode-gui.app
 scripts/package-macos.sh --build-ffmpeg   # .app + macdeployqt + ffmpeg + ad-hoc codesign -> .pkg

@@ -6,9 +6,9 @@
   Runs pacman -S --needed in an existing MSYS2 installation (https://www.msys2.org) for the
   toolchain of -Arch:
 
-    x64     UCRT64 gcc, cmake, ninja, pkgconf, nasm, Qt 6 (base, multimedia, tools), FFTW,
+    x64     UCRT64 gcc, cmake, ninja, pkgconf, nasm, ccache, Qt 6 (base, multimedia, tools), FFTW,
             libsndfile, libsamplerate, x264, x265
-    arm64   CLANGARM64 clang, cmake, ninja, pkgconf and the same libraries (no gcc, no nasm)
+    arm64   CLANGARM64 clang, cmake, ninja, pkgconf, ccache and the same libraries (no gcc, no nasm)
 
   plus make, diffutils (ffmpeg's build) and NSIS (the x86_64 package on both: NSIS makes x86
   installers anyway). Packages already installed are left alone.
@@ -41,10 +41,10 @@ if (-not (Test-Path $bash)) { throw "MSYS2 not found in $Msys2 (install it from 
 $libs = @('qt6-base', 'qt6-multimedia', 'qt6-svg', 'qt6-tools', 'fftw', 'libsndfile', 'libsamplerate', 'x264', 'x265')
 if ($Arch -eq 'arm64') {
     $prefix = 'mingw-w64-clang-aarch64'
-    $envPkgs = @('clang', 'cmake', 'ninja', 'pkgconf')
+    $envPkgs = @('clang', 'cmake', 'ninja', 'pkgconf', 'ccache')
 } else {
     $prefix = 'mingw-w64-ucrt-x86_64'
-    $envPkgs = @('gcc', 'cmake', 'ninja', 'pkgconf', 'nasm')
+    $envPkgs = @('gcc', 'cmake', 'ninja', 'pkgconf', 'nasm', 'ccache')
 }
 $pkgs = @('make', 'diffutils', 'mingw-w64-ucrt-x86_64-nsis') + (($envPkgs + $libs) | ForEach-Object { "$prefix-$_" })
 
