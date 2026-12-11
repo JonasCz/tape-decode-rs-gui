@@ -360,8 +360,8 @@ pub struct td_flac_info {
     pub stated_rf_hz: f64,
     /// MISRC-GUI's `RF_*` Vorbis tags are present.
     pub has_misrc_tags: bool,
-    /// After a successful check: the file is MISRC-GUI's kHz-rate FLAC
-    /// (false: ordinary FLAC).
+    /// After a successful check: the header rate is the RF rate / 1000
+    /// (MISRC-GUI's kHz convention; false: the RF rate itself, or neither).
     pub misrc: bool,
     /// After a successful check: the RF length in samples.
     pub len_samples: u64,
@@ -369,9 +369,11 @@ pub struct td_flac_info {
 
 /// Read a FLAC capture's STREAMINFO, MISRC-GUI tags and real sample count
 /// into `*info` and check it for an RF rate of `rf_hz` (0 = the rate the file
-/// states) the way `td_source_open` does. Returns 1 when the file is accepted,
-/// 0 when it was read but does not fit (`*info` filled, the reason in
-/// `*err_out`), -1 when it could not be read as FLAC (`*err_out`).
+/// states) the way `td_source_open` does. Returns 1 when the file opens
+/// (`*err_out`: what its header or tags state that does not match, one
+/// warning per line, or null), 0 when it was read but cannot be decoded
+/// (`*info` filled, the reason in `*err_out`), -1 when it could not be read as
+/// FLAC (`*err_out`).
 #[no_mangle]
 pub unsafe extern "C" fn td_flac_probe(
     path: *const c_char,
@@ -396,9 +398,12 @@ pub unsafe extern "C" fn td_flac_probe(
     };
     let rate = if rf_hz > 0.0 { rf_hz } else { out.stated_rf_hz };
     let result = guard(err_out, 0, || {
-        let (len, kind) = meta.resolve(rate)?;
-        out.len_samples = len;
-        out.misrc = matches!(kind, crate::flacmeta::FlacKind::Misrc { .. });
+        let r = meta.resolve(rate)?;
+        out.len_samples = r.len;
+        out.misrc = matches!(r.kind, crate::flacmeta::FlacKind::Misrc { .. });
+        if !r.warnings.is_empty() && !err_out.is_null() {
+            *err_out = string_out(r.warnings.join("\n"));
+        }
         Ok(1)
     });
     if let Some(info) = info.as_mut() {
@@ -408,8 +413,8 @@ pub unsafe extern "C" fn td_flac_probe(
 }
 
 /// Open an RF capture descriptor. `rf_hz` is the RF sample rate in Hz (2 MHz to
-/// 1 GHz). The file is checked (a FLAC must be an ordinary FLAC at `rf_hz` or
-/// a MISRC-GUI FLAC, see `td_flac_probe`; anything else is an error) but no reader is
+/// 1 GHz). The file is checked (a FLAC must decode; what its header or tags
+/// state that does not match is in `td_source_warnings`) but no reader is
 /// kept open: every session/export opens its own. Free with `td_source_free`.
 #[no_mangle]
 pub unsafe extern "C" fn td_source_open(
@@ -426,12 +431,21 @@ pub unsafe extern "C" fn td_source_open(
 }
 
 /// Length of the capture in RF samples. Raw formats: file size / sample width.
-/// FLAC: the real sample count of the stream, which `td_source_open` checked
-/// against the header (ordinary FLAC, or MISRC-GUI's kHz convention; see
+/// FLAC: the real sample count of the stream (whatever the header states; see
 /// `td_flac_probe`).
 #[no_mangle]
 pub unsafe extern "C" fn td_source_len_samples(source: *const td_source) -> u64 {
     guard_quiet(0, || source.as_ref().map_or(0, |s| s.0.len_samples))
+}
+
+/// What the file states that does not match it (a FLAC's header or tags),
+/// one warning per line; null when nothing. Free with `td_string_free`.
+#[no_mangle]
+pub unsafe extern "C" fn td_source_warnings(source: *const td_source) -> *mut c_char {
+    guard_quiet(std::ptr::null_mut(), || match source.as_ref() {
+        Some(s) if !s.0.warnings.is_empty() => string_out(s.0.warnings.join("\n")),
+        _ => std::ptr::null_mut(),
+    })
 }
 
 /// RF sample rate of the source in Hz.

@@ -160,14 +160,18 @@ fn flac_misrc_untagged_ffmpeg() {
     assert!(got == expected, "MISRC FLAC: reading stopped at the header total");
     check_seeks(&source, &expected);
 
-    // Any other total is refused, as is a rate the header does not fit.
+    // Any other total, or a rate the header does not fit, opens at the
+    // stream's length with a warning.
     let odd = dir.join("odd.flac");
     std::fs::copy(&flac, &odd).unwrap();
     patch_total(&odd, n as u64 / 100);
-    let err = SourceDesc::open(&odd, InputFormat::Flac, 40e6).unwrap_err();
-    assert!(format!("{err:#}").contains("neither the 1200000 samples"), "{err:#}");
-    let err = SourceDesc::open(&flac, InputFormat::Flac, 28.636e6).unwrap_err();
-    assert!(format!("{err:#}").contains("set the RF rate to that"), "{err:#}");
+    let source = SourceDesc::open(&odd, InputFormat::Flac, 40e6).unwrap();
+    assert_eq!(source.len_samples, n as u64);
+    assert!(source.warnings.join("\n").contains("neither the 1200000 samples"), "{:?}", source.warnings);
+    check_seeks(&source, &expected);
+    let source = SourceDesc::open(&flac, InputFormat::Flac, 28.636e6).unwrap();
+    assert_eq!(source.len_samples, n as u64);
+    assert!(source.warnings.join("\n").contains("looks like a 40 MHz capture"), "{:?}", source.warnings);
 
     // Without the D1 wrapper, symphonia refuses seeks past the header total.
     {
@@ -217,9 +221,12 @@ fn flac_misrc_gui_synthetic() {
     assert_eq!(info.stream_total, n as u64);
     assert_eq!(info.stated_rf_hz(), 20e6);
 
-    // Wrong RF rate for it.
-    let err = SourceDesc::open(&ok, InputFormat::Flac, 40e6).unwrap_err();
-    assert!(format!("{err:#}").contains("RF_SAMPLE_RATE tag states 20 MHz"), "{err:#}");
+    assert!(source.warnings.is_empty(), "{:?}", source.warnings);
+
+    // Another RF rate: opens, with a warning naming the file's own.
+    let other = SourceDesc::open(&ok, InputFormat::Flac, 40e6).unwrap();
+    assert_eq!(other.len_samples, n as u64);
+    assert!(other.warnings.join("\n").contains("RF_SAMPLE_RATE tag states 20 MHz"), "{:?}", other.warnings);
 
     // FLAC-Chop cut / tbc-tools clip shape: MISRC-GUI tags, header total not divided.
     let real = write("flac-chop-cut.flac", 20_000, n as u64, &tags);
@@ -228,15 +235,20 @@ fn flac_misrc_gui_synthetic() {
     let got = read_all(&mut source.open_reader().unwrap());
     assert!(got == expected, "FLAC-Chop-shaped FLAC: full read differs");
     check_seeks(&source, &expected);
-    // A header total that is neither the count nor the count / 1000.
+    assert!(source.warnings.is_empty(), "{:?}", source.warnings);
+    // A header total that is neither the count nor the count / 1000: the
+    // stream's count, read and seeked in full, with a warning.
     let wrong = write("wrong-total.flac", 20_000, 5_000, &tags);
-    let err = SourceDesc::open(&wrong, InputFormat::Flac, 20e6).unwrap_err();
-    assert!(format!("{err:#}").contains("states 5000 samples"), "{err:#}");
+    let source = SourceDesc::open(&wrong, InputFormat::Flac, 20e6).unwrap();
+    assert_eq!(source.len_samples, n as u64);
+    assert!(source.warnings.join("\n").contains("states 5000 samples"), "{:?}", source.warnings);
+    check_seeks(&source, &expected);
 
-    // RF_TOTAL_SAMPLES that is not the stream's count.
+    // RF_TOTAL_SAMPLES that is not the stream's count: the same.
     let lying = write("lying.flac", 20_000, 71, &["RF_TOTAL_SAMPLES=71000", "RF_SAMPLE_RATE=20000000"]);
-    let err = SourceDesc::open(&lying, InputFormat::Flac, 20e6).unwrap_err();
-    assert!(format!("{err:#}").contains("stream holds 70123"), "{err:#}");
+    let source = SourceDesc::open(&lying, InputFormat::Flac, 20e6).unwrap();
+    assert_eq!(source.len_samples, n as u64);
+    assert!(source.warnings.join("\n").contains("stream holds 70123"), "{:?}", source.warnings);
 
     // A truncated file (capture still being written / cut short).
     let bytes = std::fs::read(&ok).unwrap();

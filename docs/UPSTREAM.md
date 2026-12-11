@@ -97,24 +97,26 @@ symphonia's seek returns `OutOfRange` for any target past the stated total.
 
 Ours (`upstream/flac.rs`, `flacmeta.rs`, `source.rs`):
 - RF length = the real sample count of the stream, read from the last frame
-  header (CRC-8 and CRC-16 checked). A FLAC is accepted only as an ordinary
-  FLAC (header rate = RF rate, header total = that count or 0) or in
-  MISRC-GUI's shape (header rate = RF rate / 1000; with its tags:
-  `RF_SAMPLE_RATE` = RF rate, `RF_TOTAL_SAMPLES` = the count, header total =
-  round(count / 1000) or the count itself (FLAC-Chop cuts, tbc-tools clips);
-  without them: header total = the count or round(count / 1000)). Everything else is refused with the mismatch named (was: header
-  total × RF rate / header rate, files assumed correct).
+  header (CRC-8 and CRC-16 checked), whatever the header states. The header
+  and tags are checked against it and the RF rate (consistent: header total
+  = the count, 0, its low 36 bits or round(count / 1000); `RF_TOTAL_SAMPLES`
+  = the count; `RF_SAMPLE_RATE` = the RF rate; header rate = the RF rate or
+  RF / 1000); a mismatch is a warning (`SourceDesc::warnings`,
+  `td_source_warnings`, `td_flac_probe`'s message), not an error. Refused only
+  when not mono, a header rate of 0 or no complete last frame (was: header
+  total × RF rate / header rate, files assumed correct; then: exactly two
+  shapes accepted, which refused FLAC-Chop cuts).
 - The FLAC is read through `StreamInfoTotalHidden`, which presents the 36-bit
   STREAMINFO total as 0 (= unknown) to symphonia. Seeks past the header total
   then work (SEEKTABLE + binary search), and reading never stops at it.
   Nothing else changes (MD5 is not verified on decode).
 - Tests: `flacmeta::unit::*` (the rules), `tests::readers::flac_misrc_gui_synthetic`
-  (FLACs built in the test: finalized MISRC-GUI file read and seeked; wrong
-  rate, FLAC-Chop/tbc-tools-style real header total accepted, a header total that is
-  neither refused, wrong `RF_TOTAL_SAMPLES`, truncated file
-  refused), `tests::readers::flac_misrc_untagged_ffmpeg` (ffmpeg FLAC at
-  40000 Hz with the real and the /1000 total; full read, seeks near the end;
-  other totals refused), `tests::ffi_smoke::flac_probe`,
+  (FLACs built in the test: finalized MISRC-GUI file read and seeked; FLAC-Chop
+  shape read and seeked without a warning; other rate, other header total and
+  wrong `RF_TOTAL_SAMPLES` opened at the stream's length with a warning;
+  truncated file refused), `tests::readers::flac_misrc_untagged_ffmpeg` (ffmpeg
+  FLAC at 40000 Hz with the real and the /1000 total; full read, seeks near the
+  end; other totals warned about), `tests::ffi_smoke::flac_probe`,
   `tests::golden::golden_session_seek_misrc_flac` (seeks at 10 s, 70 s and
   74 s of the real capture).
 

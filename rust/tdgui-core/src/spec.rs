@@ -182,6 +182,7 @@ mod tests {
             rf_hz,
             len_samples: 0,
             flac_header: None,
+            warnings: Vec::new(),
         }
     }
 

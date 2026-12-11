@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 #include <QPointer>
+#include <QSet>
 #include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QTimer>
@@ -120,6 +121,9 @@ private:
     void setSidecarTrack(const QString &path);
     void setHiFiTrack(const QString &path);
     void updateAudioFields();
+    // Reports (once per file) audio tracks whose length differs from the RF
+    // capture's, and HiFi FLACs whose header or tags disagree with the stream.
+    void checkTracks();
     void onFrame(const FramePtr &frame, const QImage &image);
     void onNoSignal(quint64 from, quint64 to, bool searching);
     void updateTimeLabel();
@@ -238,6 +242,7 @@ private:
     QLabel *m_inOutLabel = nullptr;
     QToolButton *m_errorButton = nullptr;
     QStringList m_errors;               // "hh:mm:ss  message", newest first
+    QSet<QString> m_trackWarned;        // track paths checkTracks() reported for this capture
     QAction *m_preferencesAction = nullptr;
     QAction *m_loopAction = nullptr;
     QAction *m_fullScreenAction = nullptr;

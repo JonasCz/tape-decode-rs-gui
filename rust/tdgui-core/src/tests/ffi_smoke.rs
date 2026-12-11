@@ -271,10 +271,12 @@ fn flac_probe() {
         assert!(err.is_null());
         assert_eq!((info.header_rate, info.header_total, info.stream_total), (40_000, 10, 10_000));
         assert_eq!((info.stated_rf_hz, info.has_misrc_tags, info.misrc, info.len_samples), (40e6, true, true, 10_000));
-        assert_eq!(td_flac_probe(p.as_ptr(), 20e6, &mut info, &mut err), 0);
+        // Another rate: opens, with a warning.
+        assert_eq!(td_flac_probe(p.as_ptr(), 20e6, &mut info, &mut err), 1);
         assert!(take_string(err).contains("RF_SAMPLE_RATE tag states 40 MHz"));
         let source = td_source_open(p.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, ptr::null_mut());
         assert_eq!(td_source_len_samples(source), 10_000);
+        assert!(td_source_warnings(source).is_null());
         td_source_free(source);
 
         // FLAC-Chop shape: tags plus the real count in the header.
@@ -287,14 +289,18 @@ fn flac_probe() {
         assert_eq!(td_source_len_samples(source), 10_000);
         td_source_free(source);
 
+        // A wrong header total: opens with the stream's count, and a warning.
         let p = CString::new(wrong.to_str().unwrap()).unwrap();
         let mut err = ptr::null_mut();
-        assert_eq!(td_flac_probe(p.as_ptr(), 40e6, &mut info, &mut err), 0);
-        assert_eq!(info.stream_total, 10_000);
+        assert_eq!(td_flac_probe(p.as_ptr(), 40e6, &mut info, &mut err), 1);
+        assert_eq!((info.stream_total, info.len_samples), (10_000, 10_000));
         assert!(take_string(err).contains("states 77 samples"));
         let mut err = ptr::null_mut();
-        assert!(td_source_open(p.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, &mut err).is_null());
-        assert!(take_string(err).contains("states 77 samples"));
+        let source = td_source_open(p.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, &mut err);
+        assert!(!source.is_null() && err.is_null());
+        assert_eq!(td_source_len_samples(source), 10_000);
+        assert!(take_string(td_source_warnings(source)).contains("states 77 samples"));
+        td_source_free(source);
 
         let p = CString::new(not_flac.to_str().unwrap()).unwrap();
         let mut err = ptr::null_mut();

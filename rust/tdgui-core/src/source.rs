@@ -149,6 +149,9 @@ pub struct SourceDesc {
     pub len_samples: u64,
     /// FLAC STREAMINFO rate/total, for information.
     pub flac_header: Option<(u32, u64)>,
+    /// What the file states that does not match it (FLAC header or tags; the
+    /// file opens anyway, see `flacmeta`).
+    pub warnings: Vec<String>,
 }
 
 impl SourceDesc {
@@ -161,13 +164,13 @@ impl SourceDesc {
         if !meta.is_file() {
             bail!("{} is not a regular file", path.display());
         }
-        let (len_samples, flac_header) = match format.raw_width() {
-            Some(width) => (meta.len() / width, None),
+        let (len_samples, flac_header, warnings) = match format.raw_width() {
+            Some(width) => (meta.len() / width, None, Vec::new()),
             None => {
-                // Ordinary FLAC or MISRC-GUI FLAC, checked exactly (flacmeta.rs).
+                // The real count from the stream; header and tags only warn (flacmeta.rs).
                 let info = read_flac_info(path)?;
-                let (len, _kind) = info.resolve(rf_hz)?;
-                (len, Some((info.sample_rate, info.header_total)))
+                let r = info.resolve(rf_hz)?;
+                (r.len, Some((info.sample_rate, info.header_total)), r.warnings)
             }
         };
         // Fail early on files the reader cannot open (e.g. a FLAC symphonia rejects).
@@ -177,6 +180,7 @@ impl SourceDesc {
             rf_hz,
             len_samples,
             flac_header,
+            warnings,
         };
         source.open_reader()?;
         Ok(source)

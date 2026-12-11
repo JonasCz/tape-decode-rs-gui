@@ -2,7 +2,16 @@
 //! tags, the real sample count from the last frame header) and the rules that
 //! decide its RF length (docs/usage.md "FLAC captures", docs/UPSTREAM.md D1).
 //!
-//! A FLAC capture is accepted in exactly two shapes:
+//! The RF length is always the real sample count N, read from the stream:
+//! the last frame header (CRC-8 and the frame's CRC-16 to the end of the file
+//! both checked) gives the number of its first sample and its block size. The
+//! header and the tags are not needed to open a file: what they state is only
+//! checked against N and the RF rate set for the file, and a mismatch is a
+//! warning ([`FlacResolved::warnings`]), not an error. Errors are only what
+//! cannot be read: more than one channel, a header rate of 0, or a stream
+//! that does not end with a complete frame.
+//!
+//! What the files state when they are consistent:
 //!
 //! - **Ordinary FLAC**: STREAMINFO states the RF rate itself and the real
 //!   sample count (or 0, unknown). FLAC's 20-bit rate field tops out at
@@ -15,15 +24,12 @@
 //!   tags `RF_TOTAL_SAMPLES` = N, `RF_SAMPLE_RATE` (Hz), `RF_SAMPLE_RATE_KHZ`,
 //!   `DURATION_SECONDS` and `LENGTH` (ms). Files without those tags (CLI
 //!   builds before finalization was added, or a finalize that did not run)
-//!   keep libFLAC's own total: the real count N. Tagged files whose header
-//!   total is the real count N are accepted too: harrypm/FLAC-Chop writes its
-//!   cuts that way (and repairs MISRC-GUI sources under 2^36 samples to it in
-//!   place), as do the tbc-tools test clips.
+//!   keep libFLAC's own total: the real count N. harrypm/FLAC-Chop writes its
+//!   cuts with the tags and a header total of N (and repairs MISRC-GUI sources
+//!   under 2^36 samples to that in place), as do the tbc-tools test clips.
 //!
-//! N itself is read from the stream: the last frame header (CRC-8 and the
-//! frame's CRC-16 to the end of the file both checked) gives the number of its
-//! first sample and its block size. Every stated count is checked against it.
-//! Anything that fits neither shape is an error naming what does not match.
+//! A header total is consistent when it is N, 0 (unknown), N's low 36 bits
+//! (libFLAC on a stream of 2^36 samples or more) or round(N / 1000).
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -69,14 +75,27 @@ pub struct FlacFileInfo {
     pub stream_total: u64,
 }
 
-/// Which accepted shape a FLAC capture has.
+/// How a FLAC capture states its rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlacKind {
     /// Header rate = RF rate.
     Ordinary,
     /// Header rate = RF rate / 1000; `tagged` when MISRC-GUI's `RF_*` tags
-    /// are present (a finalized capture, header total = round(N / 1000)).
+    /// are present.
     Misrc { tagged: bool },
+    /// Header rate is neither (a warning says so).
+    Other,
+}
+
+/// The outcome of [`FlacFileInfo::resolve`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlacResolved {
+    /// RF length in samples: the real count in the stream.
+    pub len: u64,
+    pub kind: FlacKind,
+    /// What the header or tags state that does not match the stream or the
+    /// RF rate (the file opens anyway).
+    pub warnings: Vec<String>,
 }
 
 /// STREAMINFO total MISRC-GUI writes when it finalizes a capture of `n`
@@ -115,9 +134,10 @@ impl FlacFileInfo {
         }
     }
 
-    /// Check the file against the two accepted shapes for an RF rate of
-    /// `rf_hz` and return the RF length in samples and the shape.
-    pub fn resolve(&self, rf_hz: f64) -> Result<(u64, FlacKind)> {
+    /// The RF length (the real count in the stream) for an RF rate of
+    /// `rf_hz`, with a warning for everything the header and tags state that
+    /// does not match it. Errors only for what cannot be decoded.
+    pub fn resolve(&self, rf_hz: f64) -> Result<FlacResolved> {
         if self.channels != 1 {
             bail!("only mono FLAC input is supported, found {} channels", self.channels);
         }
@@ -129,85 +149,63 @@ impl FlacFileInfo {
         let n = self.stream_total;
         let t = self.header_total;
         let tags = &self.tags;
-        if let Some(rate) = tags.rf_sample_rate {
-            if rate as f64 != rf {
-                bail!(
-                    "the file's RF_SAMPLE_RATE tag states {} but the RF rate is set to {}",
-                    hz_text(rate as f64),
-                    hz_text(rf_hz)
-                );
-            }
-        }
-        if header == rf {
-            if tags.any() {
-                bail!(
-                    "the FLAC header states the RF rate ({}) but the file carries MISRC-GUI RF_* tags, \
-                     which go with a header rate of RF / 1000",
-                    hz_text(rf_hz)
-                );
-            }
-            if !is_real_total(t, n) {
-                bail!("the FLAC header states {t} samples but the stream holds {n}");
-            }
-            return Ok((n, FlacKind::Ordinary));
-        }
-        if header * 1000.0 != rf {
-            let stated = self.stated_rf_hz();
-            let hint = if stated > 0.0 {
-                format!("; it looks like a {} capture (MISRC-GUI convention): set the RF rate to that", hz_text(stated))
-            } else {
-                String::new()
-            };
-            bail!(
-                "the FLAC header rate is {} Hz, which is neither the RF rate ({}) nor RF / 1000 \
-                 as MISRC-GUI writes it ({} Hz){hint}",
-                self.sample_rate,
-                hz_text(rf_hz),
-                rf / 1000.0
-            );
-        }
-        // MISRC-GUI kHz convention.
-        if !tags.any() {
-            if is_real_total(t, n) {
-                return Ok((n, FlacKind::Misrc { tagged: false }));
-            }
-            if t == misrc_header_total(n) {
-                // Finalized STREAMINFO whose tag update did not land.
-                return Ok((n, FlacKind::Misrc { tagged: false }));
-            }
-            bail!(
-                "the FLAC header states {t} samples, which is neither the {n} samples in the stream \
-                 nor {} (their count / 1000 as MISRC-GUI writes it)",
-                misrc_header_total(n)
-            );
-        }
-        let (Some(tag_total), Some(_)) = (tags.rf_total_samples, tags.rf_sample_rate) else {
-            bail!(
-                "the file has only some of MISRC-GUI's RF_* tags (RF_TOTAL_SAMPLES and RF_SAMPLE_RATE \
-                 are both required)"
-            );
+        let mut warnings = Vec::new();
+
+        let kind = if header == rf {
+            FlacKind::Ordinary
+        } else if header * 1000.0 == rf {
+            FlacKind::Misrc { tagged: tags.any() }
+        } else {
+            FlacKind::Other
         };
+        match tags.rf_sample_rate {
+            Some(rate) if rate as f64 != rf => warnings.push(format!(
+                "the RF_SAMPLE_RATE tag states {} but the RF rate is set to {}",
+                hz_text(rate as f64),
+                hz_text(rf_hz)
+            )),
+            Some(_) => {}
+            None if kind == FlacKind::Other => {
+                let stated = self.stated_rf_hz();
+                let hint = if stated > 0.0 {
+                    format!("; it looks like a {} capture (MISRC-GUI convention)", hz_text(stated))
+                } else {
+                    String::new()
+                };
+                warnings.push(format!(
+                    "the FLAC header rate is {} Hz, which is neither the RF rate ({}) nor RF / 1000 \
+                     as MISRC-GUI writes it ({} Hz){hint}",
+                    self.sample_rate,
+                    hz_text(rf_hz),
+                    rf / 1000.0
+                ));
+            }
+            None => {}
+        }
         if let Some(khz) = tags.rf_sample_rate_khz {
             if khz != u64::from(self.sample_rate) {
-                bail!(
+                warnings.push(format!(
                     "the RF_SAMPLE_RATE_KHZ tag ({khz}) does not match the FLAC header rate ({} Hz)",
                     self.sample_rate
-                );
+                ));
             }
         }
-        if tag_total != n {
-            bail!("the RF_TOTAL_SAMPLES tag states {tag_total} samples but the stream holds {n}");
-        }
-        // MISRC-GUI's finalize writes count / 1000; FLAC-Chop cuts (and the
-        // sources it repairs in place) and tbc-tools clips keep the real count.
-        if t != misrc_header_total(n) && !is_real_total(t, n) {
-            bail!(
+        if !is_real_total(t, n) && t != misrc_header_total(n) {
+            warnings.push(format!(
                 "the FLAC header states {t} samples, which is neither the {n} samples in the stream \
-                 (RF_TOTAL_SAMPLES) nor {} (their count / 1000 as MISRC-GUI writes it)",
+                 nor {} (their count / 1000 as MISRC-GUI writes it); the stream's count is used",
                 misrc_header_total(n)
-            );
+            ));
         }
-        Ok((n, FlacKind::Misrc { tagged: true }))
+        if let Some(tag_total) = tags.rf_total_samples {
+            if tag_total != n {
+                warnings.push(format!(
+                    "the RF_TOTAL_SAMPLES tag states {tag_total} samples but the stream holds {n}; \
+                     the stream's count is used"
+                ));
+            }
+        }
+        Ok(FlacResolved { len: n, kind, warnings })
     }
 }
 
@@ -536,13 +534,28 @@ mod unit {
         assert_eq!(misrc_header_total(u64::MAX / 2), TOTAL_MASK);
     }
 
+    /// Resolve and return (length, kind) after checking there is no warning.
+    fn clean(i: &FlacFileInfo, rf: f64) -> (u64, FlacKind) {
+        let r = i.resolve(rf).unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        (r.len, r.kind)
+    }
+
+    /// Resolve and return the length and the warnings joined.
+    fn warned(i: &FlacFileInfo, rf: f64) -> (u64, String) {
+        let r = i.resolve(rf).unwrap();
+        assert!(!r.warnings.is_empty());
+        (r.len, r.warnings.join("\n"))
+    }
+
     #[test]
     fn ordinary() {
-        // Ordinary shape (not reachable for real RF rates; the rule is still exact).
-        assert_eq!(info(500_000, 1234, 1234, MisrcTags::default()).resolve(500e3).unwrap(), (1234, FlacKind::Ordinary));
-        assert_eq!(info(500_000, 0, 1234, MisrcTags::default()).resolve(500e3).unwrap().0, 1234);
-        let e = info(500_000, 1000, 1234, MisrcTags::default()).resolve(500e3).unwrap_err();
-        assert!(e.to_string().contains("stream holds 1234"), "{e}");
+        // Ordinary shape (not reachable for real RF rates).
+        assert_eq!(clean(&info(500_000, 1234, 1234, MisrcTags::default()), 500e3), (1234, FlacKind::Ordinary));
+        assert_eq!(clean(&info(500_000, 0, 1234, MisrcTags::default()), 500e3).0, 1234);
+        let (len, w) = warned(&info(500_000, 1000, 1234, MisrcTags::default()), 500e3);
+        assert_eq!(len, 1234);
+        assert!(w.contains("states 1000 samples") && w.contains("1234 samples in the stream"), "{w}");
     }
 
     #[test]
@@ -550,32 +563,35 @@ mod unit {
         let n = 3_009_412_600;
         let i = info(40_000, 3_009_413, n, misrc_tags(n, 40_000_000));
         assert_eq!(i.stated_rf_hz(), 40e6);
-        assert_eq!(i.resolve(40e6).unwrap(), (n, FlacKind::Misrc { tagged: true }));
-        // Wrong RF rate: named in the error, with the file's own rate.
-        let e = i.resolve(28.636e6).unwrap_err().to_string();
-        assert!(e.contains("RF_SAMPLE_RATE tag states 40 MHz"), "{e}");
-        // Tag count that does not match the stream.
+        assert_eq!(clean(&i, 40e6), (n, FlacKind::Misrc { tagged: true }));
+        // Another RF rate: opens, with the file's own rate named.
+        let (len, w) = warned(&i, 28.636e6);
+        assert_eq!(len, n);
+        assert!(w.contains("RF_SAMPLE_RATE tag states 40 MHz"), "{w}");
+        // Tag count that does not match the stream: the stream wins.
         let bad = info(40_000, 3_009_413, n, misrc_tags(n + 5000, 40_000_000));
-        assert!(bad.resolve(40e6).unwrap_err().to_string().contains("RF_TOTAL_SAMPLES tag states"));
-        // Only one of the required tags.
+        let (len, w) = warned(&bad, 40e6);
+        assert_eq!(len, n);
+        assert!(w.contains("RF_TOTAL_SAMPLES tag states"), "{w}");
+        // Only one of the tags: fine.
         let partial = MisrcTags { rf_total_samples: Some(n), ..Default::default() };
-        assert!(info(40_000, 3_009_413, n, partial).resolve(40e6).unwrap_err().to_string().contains("only some"));
+        assert_eq!(clean(&info(40_000, 3_009_413, n, partial), 40e6).0, n);
     }
 
     #[test]
     fn misrc_untagged() {
         // Not finalized (older CLI): header total is the real count.
         let i = info(40_000, 16_025_600, 16_025_600, MisrcTags::default());
-        assert_eq!(i.resolve(40e6).unwrap(), (16_025_600, FlacKind::Misrc { tagged: false }));
+        assert_eq!(clean(&i, 40e6), (16_025_600, FlacKind::Misrc { tagged: false }));
         // Finalized STREAMINFO without tags.
-        let i = info(40_000, 16_026, 16_025_600, MisrcTags::default());
-        assert_eq!(i.resolve(40e6).unwrap().0, 16_025_600);
-        // Neither.
-        let e = info(40_000, 99_999, 16_025_600, MisrcTags::default()).resolve(40e6).unwrap_err().to_string();
-        assert!(e.contains("neither the 16025600 samples"), "{e}");
+        assert_eq!(clean(&info(40_000, 16_026, 16_025_600, MisrcTags::default()), 40e6).0, 16_025_600);
+        // Neither: opens with the stream's count, and a warning.
+        let (len, w) = warned(&info(40_000, 99_999, 16_025_600, MisrcTags::default()), 40e6);
+        assert_eq!(len, 16_025_600);
+        assert!(w.contains("neither the 16025600 samples"), "{w}");
         // Long capture: libFLAC keeps the low 36 bits of the count.
         let n = TOTAL_MASK + 1_000_000;
-        assert_eq!(info(40_000, n & TOTAL_MASK, n, MisrcTags::default()).resolve(40e6).unwrap().0, n);
+        assert_eq!(clean(&info(40_000, n & TOTAL_MASK, n, MisrcTags::default()), 40e6).0, n);
     }
 
     #[test]
@@ -587,25 +603,24 @@ mod unit {
         let n = 7_169_418;
         let i = info(17_898, n, n, misrc_tags(n, 17_898_000));
         assert_eq!(i.stated_rf_hz(), 17.898e6);
-        assert_eq!(i.resolve(17.898e6).unwrap(), (n, FlacKind::Misrc { tagged: true }));
+        assert_eq!(clean(&i, 17.898e6), (n, FlacKind::Misrc { tagged: true }));
         let n = 400_000_000;
-        let i = info(40_000, n, n, misrc_tags(n, 40_000_000));
-        assert_eq!(i.resolve(40e6).unwrap(), (n, FlacKind::Misrc { tagged: true }));
+        assert_eq!(clean(&info(40_000, n, n, misrc_tags(n, 40_000_000)), 40e6), (n, FlacKind::Misrc { tagged: true }));
         // A header total that is neither.
-        let e = info(40_000, 12_345, n, misrc_tags(n, 40_000_000)).resolve(40e6).unwrap_err().to_string();
-        assert!(e.contains("states 12345 samples") && e.contains("nor 400000"), "{e}");
-        let i = info(17_898, 7_169_418, 7_169_418, misrc_tags(7_169_418, 17_898_000));
-        // With the 40 MHz FLAC default the rate is wrong first.
-        let e = i.resolve(40e6).unwrap_err().to_string();
-        assert!(e.contains("RF_SAMPLE_RATE tag states 17.898 MHz"), "{e}");
+        let (len, w) = warned(&info(40_000, 12_345, n, misrc_tags(n, 40_000_000)), 40e6);
+        assert_eq!(len, n);
+        assert!(w.contains("states 12345 samples") && w.contains("nor 400000"), "{w}");
     }
 
     #[test]
     fn rate_mismatch_without_tags() {
-        let e = info(17_898, 7_169_418, 7_169_418, MisrcTags::default()).resolve(40e6).unwrap_err().to_string();
-        assert!(e.contains("17898 Hz") && e.contains("set the RF rate to that") && e.contains("17.898 MHz"), "{e}");
-        let e = info(48_000, 100, 100, MisrcTags::default()).resolve(4.8e6).unwrap_err().to_string();
-        assert!(e.contains("neither the RF rate"), "{e}");
+        let i = info(17_898, 7_169_418, 7_169_418, MisrcTags::default());
+        let r = i.resolve(40e6).unwrap();
+        assert_eq!((r.len, r.kind), (7_169_418, FlacKind::Other));
+        let w = r.warnings.join("\n");
+        assert!(w.contains("17898 Hz") && w.contains("looks like a 17.898 MHz capture"), "{w}");
+        let (_, w) = warned(&info(48_000, 100, 100, MisrcTags::default()), 4.8e6);
+        assert!(w.contains("neither the RF rate"), "{w}");
     }
 
     #[test]

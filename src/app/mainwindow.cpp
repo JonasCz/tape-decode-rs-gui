@@ -1073,8 +1073,45 @@ void MainWindow::setHiFiTrack(const QString &path)
     updateAudioFields();
 }
 
+void MainWindow::checkTracks()
+{
+    const td::SourcePtr &source = m_engine->source();
+    if (!source || !(m_open.rfHz > 0))
+        return;
+    // Audio from the same capture covers the same time; more than this
+    // apart is more than rounding at the ends.
+    constexpr double kToleranceSeconds = 0.1;
+    const double rfSeconds = double(source->lengthSamples()) / m_open.rfHz;
+    for (const AudioTrack &t : m_audio->tracks()) {
+        if (!t.source || m_trackWarned.contains(t.path))
+            continue;
+        const QString name = QFileInfo(t.path).fileName();
+        QStringList problems;
+        if (t.isHiFi() && t.hifi.format == td::InputFormat::Flac) {
+            td::FlacInfo info;
+            QString warnings;
+            if (td::probeFlac(t.path, t.hifi.rfHz, &info, &warnings) == td::FlacCheck::Ok && !warnings.isEmpty())
+                problems << warnings.split(QLatin1Char('\n'));
+        }
+        if (t.source->sampleRate() > 0) {
+            const double seconds = double(t.source->frames()) / t.source->sampleRate();
+            if (std::abs(seconds - rfSeconds) > kToleranceSeconds)
+                problems << tr("it is %1 s long but the RF capture is %2 s (%3 s %4): it may not be from the same capture")
+                                .arg(seconds, 0, 'f', 3)
+                                .arg(rfSeconds, 0, 'f', 3)
+                                .arg(std::abs(seconds - rfSeconds), 0, 'f', 3)
+                                .arg(seconds > rfSeconds ? tr("longer") : tr("shorter"));
+        }
+        if (problems.isEmpty())
+            continue;
+        m_trackWarned.insert(t.path);
+        reportError(tr("%1: %2").arg(name, problems.join(QStringLiteral("; "))));
+    }
+}
+
 void MainWindow::updateAudioFields()
 {
+    checkTracks();
     // The Source panel's audio fields show the first track of each kind.
     QString sidecar, hifi;
     for (const AudioTrack &t : m_audio->tracks()) {
@@ -1875,6 +1912,11 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
             *error = tr("Cannot build decoder for profile %1: %2").arg(request.profile, err);
         return false;
     }
+    const QString sourceWarnings = source->warnings();
+    if (!sourceWarnings.isEmpty())
+        reportError(tr("%1: %2").arg(QFileInfo(request.path).fileName(),
+                                     sourceWarnings.split(QLatin1Char('\n')).join(QStringLiteral("; "))));
+    m_trackWarned.clear();
     m_open = request;
     m_open.optionsJson = options; // what the spec was built with ("Applied: …" compares against it)
     m_sourcePanel->setTapeProfile(request.profile);
@@ -1906,6 +1948,7 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
         if (!addHiFiTrack(h.path, h.params, &aerr))
             reportError(tr("Cannot open HiFi RF %1: %2").arg(h.path, aerr));
     }
+    checkTracks();
     updateSourceState();
     // Resume an existing (auto-saved) project for this capture.
     m_projectPath = Project::autoSavePath(request.path);
@@ -2010,6 +2053,7 @@ void MainWindow::applyProjectState(const Project &p)
             reportError(tr("Cannot open audio track %1: %2").arg(t.path, err));
         }
     }
+    checkTracks();
     if (m_audio->monitorTrack() >= 0)
         m_offsetMs->setValue(m_audio->tracks()[m_audio->monitorTrack()].offsetSeconds * 1000);
     m_timeline->clearInOut();

@@ -108,15 +108,16 @@ files (measured).
 **Handling (exact, by decision; revised 2026-12 after the ratio rule silently
 turned a 0.4 s tbc-tools clip into 6.5 min):**
 
-- Accept exactly two shapes: an ordinary FLAC (header rate = RF rate, real
-  total) or what MISRC-GUI writes (header rate = RF rate / 1000; finalized
-  files carry `RF_TOTAL_SAMPLES`/`RF_SAMPLE_RATE` tags and a header total of
-  round(N / 1000), or N itself as FLAC-Chop writes it; untagged files keep
-  the real count). Details:
-  docs/usage.md "FLAC captures".
 - The RF length is the real sample count read from the last frame header;
-  every stated count and rate is checked against it and the chosen RF rate.
-- Anything else is an error naming the mismatch. No guessing.
+  the header is not needed for it. (Revised 2026-12 again: FLAC-Chop cuts
+  carry MISRC-GUI's tags with an undivided header total, a third shape.)
+- What the header and tags state (an ordinary FLAC: header rate = RF rate,
+  real total; MISRC-GUI: header rate = RF rate / 1000, total round(N / 1000)
+  or N, `RF_TOTAL_SAMPLES`/`RF_SAMPLE_RATE` tags) is checked against it and
+  the chosen RF rate; a mismatch is a warning, never a guess at the length.
+  Details: docs/usage.md "FLAC captures".
+- Refused only when the stream cannot be decoded (not mono, rate 0, no
+  complete last frame).
 - It does not stop at the header frame count when reading.
 
 This lives in our copy of the reader (§9, D1).

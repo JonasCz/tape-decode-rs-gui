@@ -122,8 +122,8 @@ typedef struct td_flac_info {
    */
   bool has_misrc_tags;
   /**
-   * After a successful check: the file is MISRC-GUI's kHz-rate FLAC
-   * (false: ordinary FLAC).
+   * After a successful check: the header rate is the RF rate / 1000
+   * (MISRC-GUI's kHz convention; false: the RF rate itself, or neither).
    */
   bool misrc;
   /**
@@ -271,16 +271,18 @@ bool td_format_guess(const char *path, enum td_input_format *fmt, double *rf_hz)
 /**
  * Read a FLAC capture's STREAMINFO, MISRC-GUI tags and real sample count
  * into `*info` and check it for an RF rate of `rf_hz` (0 = the rate the file
- * states) the way `td_source_open` does. Returns 1 when the file is accepted,
- * 0 when it was read but does not fit (`*info` filled, the reason in
- * `*err_out`), -1 when it could not be read as FLAC (`*err_out`).
+ * states) the way `td_source_open` does. Returns 1 when the file opens
+ * (`*err_out`: what its header or tags state that does not match, one
+ * warning per line, or null), 0 when it was read but cannot be decoded
+ * (`*info` filled, the reason in `*err_out`), -1 when it could not be read as
+ * FLAC (`*err_out`).
  */
 int td_flac_probe(const char *path, double rf_hz, struct td_flac_info *info, char **err_out);
 
 /**
  * Open an RF capture descriptor. `rf_hz` is the RF sample rate in Hz (2 MHz to
- * 1 GHz). The file is checked (a FLAC must be an ordinary FLAC at `rf_hz` or
- * a MISRC-GUI FLAC, see `td_flac_probe`; anything else is an error) but no reader is
+ * 1 GHz). The file is checked (a FLAC must decode; what its header or tags
+ * state that does not match is in `td_source_warnings`) but no reader is
  * kept open: every session/export opens its own. Free with `td_source_free`.
  */
 struct td_source *td_source_open(const char *path,
@@ -290,11 +292,16 @@ struct td_source *td_source_open(const char *path,
 
 /**
  * Length of the capture in RF samples. Raw formats: file size / sample width.
- * FLAC: the real sample count of the stream, which `td_source_open` checked
- * against the header (ordinary FLAC, or MISRC-GUI's kHz convention; see
+ * FLAC: the real sample count of the stream (whatever the header states; see
  * `td_flac_probe`).
  */
 uint64_t td_source_len_samples(const struct td_source *source);
+
+/**
+ * What the file states that does not match it (a FLAC's header or tags),
+ * one warning per line; null when nothing. Free with `td_string_free`.
+ */
+char *td_source_warnings(const struct td_source *source);
 
 /**
  * RF sample rate of the source in Hz.

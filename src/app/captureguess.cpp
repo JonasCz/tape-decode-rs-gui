@@ -109,15 +109,18 @@ QString fileSummary(const QString &path, td::InputFormat fmt, double rfHz, bool 
         case td::FlacCheck::Ok:
             break;
         }
+        // Header or tags that disagree with the stream: it opens, but say so.
+        const QString warn = error.isEmpty() ? QString() : tr(" · warning: %1").arg(error.split(QLatin1Char('\n')).join(QStringLiteral("; ")));
         const double hz = rfHz > 0 ? rfHz : info.statedRfHz;
         // Untagged kHz-rate FLAC: an unfinalized MISRC-GUI capture or an ld-decode .ldf.
         const QString kind = info.misrc ? (info.misrcTags ? tr("MISRC-GUI FLAC") : tr("FLAC, rate stored / 1000")) : tr("FLAC");
         if (withFormat)
             return tr("%1 · %2 · %3, %4-bit, %5 MHz")
-                .arg(size, durationText(double(info.lenSamples) / hz), kind)
-                .arg(info.bitsPerSample)
-                .arg(hz / 1e6, 0, 'g', 6);
-        return tr("%1 · %2 · %3, %4-bit").arg(size, durationText(double(info.lenSamples) / hz), kind).arg(info.bitsPerSample);
+                       .arg(size, durationText(double(info.lenSamples) / hz), kind)
+                       .arg(info.bitsPerSample)
+                       .arg(hz / 1e6, 0, 'g', 6)
+                + warn;
+        return tr("%1 · %2 · %3, %4-bit").arg(size, durationText(double(info.lenSamples) / hz), kind).arg(info.bitsPerSample) + warn;
     }
     const int bps = bytesPerSample(fmt);
     if (bps <= 0 || rfHz <= 0)

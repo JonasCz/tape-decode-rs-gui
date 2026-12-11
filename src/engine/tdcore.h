@@ -33,8 +33,8 @@ bool guessFormat(const QString &path, InputFormat *fmt, double *rfHz);
 bool guessStatedFormat(const QString &path, InputFormat *fmt, double *rfHz);
 
 // What a FLAC capture states and whether it opens at a given RF rate
-// (td_flac_probe: an ordinary FLAC at that rate, or a MISRC-GUI FLAC whose
-// header rate is the RF rate / 1000; anything else is refused).
+// (td_flac_probe). Its length is the real sample count in the stream; a
+// header or tags that disagree with it or with the rate only warn.
 struct FlacInfo {
     quint32 headerRate = 0;   // STREAMINFO rate, Hz
     quint64 headerTotal = 0;  // STREAMINFO total (0 = unknown)
@@ -43,11 +43,12 @@ struct FlacInfo {
     quint64 streamTotal = 0;  // samples in the stream (last frame)
     double statedRfHz = 0;    // RF_SAMPLE_RATE tag, else header rate x 1000 if an RF rate; 0 = none
     bool misrcTags = false;   // MISRC-GUI RF_* tags present
-    bool misrc = false;       // accepted as a MISRC-GUI FLAC
+    bool misrc = false;       // header rate = RF rate / 1000 (MISRC-GUI convention)
     quint64 lenSamples = 0;   // accepted: RF length
 };
 enum class FlacCheck { Unreadable = -1, Rejected = 0, Ok = 1 };
-// rfHz 0 = check at the rate the file states. *error gets the reason unless Ok.
+// rfHz 0 = check at the rate the file states. *error gets the reason unless
+// Ok; when Ok, the warnings (one per line), empty if none.
 FlacCheck probeFlac(const QString &path, double rfHz, FlacInfo *info, QString *error);
 
 QString coreVersion();
@@ -80,6 +81,9 @@ public:
     static std::shared_ptr<Source> open(const QString &path, InputFormat fmt, double rfHz, QString *error);
     ~Source();
     quint64 lengthSamples() const; // 0 = unknown
+    // What the file states that does not match it (a FLAC's header or tags),
+    // one warning per line; empty when nothing.
+    QString warnings() const;
     const QString &path() const { return m_path; }
     InputFormat format() const { return m_format; }
     double rfHz() const { return m_rfHz; }

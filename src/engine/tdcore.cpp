@@ -226,6 +226,11 @@ quint64 Source::lengthSamples() const
     return td_source_len_samples(m_handle);
 }
 
+QString Source::warnings() const
+{
+    return takeString(td_source_warnings(m_handle));
+}
+
 // --- Spec ---
 
 std::shared_ptr<Spec> Spec::create(const SourcePtr &source, const QString &profile, const QByteArray &optionsJson,

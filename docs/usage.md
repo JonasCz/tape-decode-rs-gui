@@ -88,28 +88,36 @@ outputs (`*_stereo_ch3_ch4.wav`, `*_quad_4ch.wav`) are not used. A `*hifi*.flac`
 
 ### FLAC captures
 
-A FLAC RF capture is opened only in one of two shapes; anything else is refused with the reason, in the Source
-panel's summary and when opening (no length is guessed):
+A FLAC RF capture's length is the real number of samples in it, read from the stream itself (the last frame
+header, CRC-checked), so the timeline and seeking cover the whole capture whatever the header says. The header
+(STREAMINFO) and MISRC-GUI's tags are only checked against that count and the RF rate set in the Source panel: a
+mismatch opens the file anyway and is reported as a warning (the status bar and *Recent errors*, and the Source
+panel's summary). A file is refused only when it cannot be decoded: more than one channel, a header rate of 0, or
+a file that does not end with a complete frame (truncated, or still being recorded).
 
-- **Ordinary FLAC**: the header (STREAMINFO) sample rate is the RF rate and its total sample count is the real
-  count (or 0, unknown). FLAC can store rates only up to 1,048,575 Hz, so RF captures (2 MHz and up) never
-  have this shape in practice.
+What a consistent file states:
+
+- **Ordinary FLAC**: the header sample rate is the RF rate and its total sample count is the real count (or 0,
+  unknown). FLAC can store rates only up to 1,048,575 Hz, so RF captures (2 MHz and up) never have this shape in
+  practice.
 - **MISRC-GUI FLAC** (what [MISRC-GUI](https://github.com/harrypm/MISRC-GUI)'s `misrc_capture` and `misrc_gui`
   write): mono, one FLAC sample per RF sample (8, 12 or 16 bit), one file per ADC channel, the header sample
   rate is the RF rate / 1000 (40 MSPS is stored as 40000 Hz; a resampled channel as its rate / 1000). A
   finalized capture also has its header total rewritten to the real count / 1000 (rounded, at least 1) and the
   Vorbis tags `RF_TOTAL_SAMPLES` (real count), `RF_SAMPLE_RATE` (Hz), `RF_SAMPLE_RATE_KHZ`, `DURATION_SECONDS` and
-  `LENGTH`. Then `RF_SAMPLE_RATE` must be the chosen RF rate, `RF_TOTAL_SAMPLES` the stream's real count and the
-  header total that count / 1000, or the count itself (what [FLAC-Chop](https://github.com/harrypm/FLAC-Chop)
-  writes for its cuts, and what it repairs a MISRC-GUI source to). Without the tags (CLI builds before finalization was added, or a capture whose
-  finalization did not run) the header total must be the real count, or the count / 1000.
+  `LENGTH`. Captures whose finalization did not run keep the real count in the header.
+- **[FLAC-Chop](https://github.com/harrypm/FLAC-Chop) cuts**: MISRC-GUI's rate and tags, with the real count in
+  the header (FLAC-Chop also rewrites a MISRC-GUI source's header to that before cutting it).
 
-The real count is read from the stream itself (the last frame header, CRC-checked), so the timeline and seeking
-cover the whole capture and every stated count is checked against it. Refused, for example: a header rate that
-is neither the RF rate nor the RF rate / 1000 (the message names the rate the file states, e.g. *set the RF rate
-to 17.898 MHz*); an `RF_TOTAL_SAMPLES` that is not the stream's count; a header total that is
-neither the count nor the count / 1000; a file that does not end with a complete frame (truncated, or still
-being recorded); more than one channel.
+A header total is consistent when it is the real count, 0, the count / 1000, or (captures of 2^36 samples and
+more, about 29 minutes at 40 MSPS) the count's low 36 bits. Warned about, for example: any other header total;
+an `RF_TOTAL_SAMPLES` that is not the stream's count; an `RF_SAMPLE_RATE` that is not the RF rate set; a header
+rate that is neither the RF rate nor the RF rate / 1000 (the warning names the rate the file states, e.g. *it
+looks like a 17.898 MHz capture*).
+
+Audio tracks are checked against the RF capture too: a sidecar or HiFi RF track whose length differs from the
+capture's by more than 0.1 s is reported once (it may not be from the same capture, or samples were lost on one
+side; see below), as is a HiFi RF FLAC whose header or tags disagree with it.
 
 **Dropped samples.** MISRC-GUI does not pad lost data with zeros: a missed HDMI frame (frame-counter gap) or a
 frame dropped for ring-buffer backpressure is simply not written, so the file closes up at the gap. It counts
