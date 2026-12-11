@@ -1096,7 +1096,8 @@ void MainWindow::checkTracks()
         if (t.source->sampleRate() > 0) {
             const double seconds = double(t.source->frames()) / t.source->sampleRate();
             if (std::abs(seconds - rfSeconds) > kToleranceSeconds)
-                problems << tr("it is %1 s long but the RF capture is %2 s (%3 s %4): it may not be from the same capture")
+                problems << tr("it is %1 s long but the RF capture is %2 s (%3 s %4): it may not be from the same capture. "
+                                   "This may lead to A/V sync issues, make sure your capture is sample-aligned and same length")
                                 .arg(seconds, 0, 'f', 3)
                                 .arg(rfSeconds, 0, 'f', 3)
                                 .arg(std::abs(seconds - rfSeconds), 0, 'f', 3)

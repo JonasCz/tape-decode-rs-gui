@@ -273,7 +273,7 @@ fn flac_probe() {
         assert_eq!((info.stated_rf_hz, info.has_misrc_tags, info.misrc, info.len_samples), (40e6, true, true, 10_000));
         // Another rate: opens, with a warning.
         assert_eq!(td_flac_probe(p.as_ptr(), 20e6, &mut info, &mut err), 1);
-        assert!(take_string(err).contains("RF_SAMPLE_RATE tag states 40 MHz"));
+        assert!(take_string(err).contains("RF_SAMPLE_RATE tag in the file states 40 MHz"));
         let source = td_source_open(p.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, ptr::null_mut());
         assert_eq!(td_source_len_samples(source), 10_000);
         assert!(td_source_warnings(source).is_null());

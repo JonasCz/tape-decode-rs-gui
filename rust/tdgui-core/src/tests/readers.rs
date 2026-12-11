@@ -226,7 +226,7 @@ fn flac_misrc_gui_synthetic() {
     // Another RF rate: opens, with a warning naming the file's own.
     let other = SourceDesc::open(&ok, InputFormat::Flac, 40e6).unwrap();
     assert_eq!(other.len_samples, n as u64);
-    assert!(other.warnings.join("\n").contains("RF_SAMPLE_RATE tag states 20 MHz"), "{:?}", other.warnings);
+    assert!(other.warnings.join("\n").contains("RF_SAMPLE_RATE tag in the file states 20 MHz"), "{:?}", other.warnings);
 
     // FLAC-Chop cut / tbc-tools clip shape: MISRC-GUI tags, header total not divided.
     let real = write("flac-chop-cut.flac", 20_000, n as u64, &tags);

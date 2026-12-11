@@ -160,7 +160,7 @@ impl FlacFileInfo {
         };
         match tags.rf_sample_rate {
             Some(rate) if rate as f64 != rf => warnings.push(format!(
-                "the RF_SAMPLE_RATE tag states {} but the RF rate is set to {}",
+                "the RF_SAMPLE_RATE tag in the file states {} but the RF rate here (left panel) is set to {}",
                 hz_text(rate as f64),
                 hz_text(rf_hz)
             )),
@@ -567,7 +567,7 @@ mod unit {
         // Another RF rate: opens, with the file's own rate named.
         let (len, w) = warned(&i, 28.636e6);
         assert_eq!(len, n);
-        assert!(w.contains("RF_SAMPLE_RATE tag states 40 MHz"), "{w}");
+        assert!(w.contains("RF_SAMPLE_RATE tag in the file states 40 MHz"), "{w}");
         // Tag count that does not match the stream: the stream wins.
         let bad = info(40_000, 3_009_413, n, misrc_tags(n + 5000, 40_000_000));
         let (len, w) = warned(&bad, 40e6);
