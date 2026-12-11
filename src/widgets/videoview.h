@@ -28,6 +28,9 @@ public:
     void setZoom(double zoom); // 0 = fit
     // The marker for the line picked for the line scope (hidden while the scopes are).
     void setLineMarkerVisible(bool visible);
+    // Move the marker to `frameLine` (0-based in the full frame; -1: none),
+    // e.g. when the line is chosen in the line scope. Emits nothing.
+    void setMarkedLine(int frameLine);
     // Message overlay, e.g. "No valid fields found at …"; `action`: a link
     // under it (messageActionClicked when clicked).
     void setMessage(const QString &message, const QString &action = QString());
@@ -66,6 +69,12 @@ private:
     QImage layout() const;             // woven/split/single etc. of the shown range
     QRectF targetRect(const QSize &imageSize) const;
     int frameLineAt(const QPointF &pos) const;
+    // Mapping between rows of layout() and frame lines for the picture mode:
+    // the frame line shown on layout row `row` (-1: none, e.g. the gap
+    // between split fields), and the layout rows [*row, *row + *rows) that
+    // show `frameLine` (false when it is not shown).
+    int frameLineOfRow(int row) const;
+    bool rowsOfFrameLine(int frameLine, int *row, int *rows) const;
     void requestScaled(const QImage &img, const QSize &size, qreal dpr);
     void onScaled();
     void updateEmptyPanel();

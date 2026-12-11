@@ -21,6 +21,7 @@
 #include <QTreeWidget>
 
 #include "export/exportdialog.h"
+#include "export/exportplan.h"
 #include "export/quickexport.h"
 #include "export/ffmpegsink.h"
 #include "settings/settingsmodel.h"
@@ -70,11 +71,45 @@ void TestExportDialog::optionsBoundToSettings()
     QVERIFY(luma->isChecked());
 
     // Widgets -> model.
-    const int idx = audio->findData(QStringLiteral("pcm_16"));
+    const int idx = audio->findData(QStringLiteral("pcm"));
     QVERIFY(idx >= 0);
     audio->setCurrentIndex(idx);
     emit audio->activated(idx);
-    QCOMPARE(model.value(QStringLiteral("audio_profile")).toString(), QStringLiteral("pcm_16"));
+    QCOMPARE(model.value(QStringLiteral("audio_profile")).toString(), QStringLiteral("pcm"));
+
+    // Bit depth: one control, for FLAC and PCM only; PCM at 16 bit is pcm_16.
+    auto *bits = d.findChild<QComboBox *>(QStringLiteral("audio_bits"));
+    QVERIFY(bits);
+    QVERIFY(!bits->isHidden());
+    const int b16 = bits->findData(QStringLiteral("16"));
+    QVERIFY(b16 >= 0);
+    bits->setCurrentIndex(b16);
+    emit bits->activated(b16);
+    QCOMPARE(exportAudioProfile(model), QStringLiteral("pcm_16"));
+    QCOMPARE(exportAudioBits(model), 16);
+    model.setValue(QStringLiteral("audio_profile"), QStringLiteral("aac"));
+    QVERIFY(bits->isHidden());
+    QCOMPARE(exportAudioProfile(model), QStringLiteral("aac"));
+    model.setValue(QStringLiteral("audio_profile"), QStringLiteral("auto")); // prores_hq: PCM
+    QVERIFY(!bits->isHidden());
+    QCOMPARE(exportAudioProfile(model), QStringLiteral("pcm_16"));
+    // Old values: PCM 24-bit and the 32-bit depth.
+    model.setValues(QJsonObject{{"audio_profile", "pcm_24"}, {"audio_bits", "32"}});
+    QCOMPARE(model.value(QStringLiteral("audio_profile")).toString(), QStringLiteral("pcm"));
+    QCOMPARE(model.value(QStringLiteral("audio_bits")).toString(), QStringLiteral("24"));
+    model.setValue(QStringLiteral("audio_profile"), QStringLiteral("pcm_16"));
+    QCOMPARE(exportAudioProfile(model), QStringLiteral("pcm_16"));
+    model.setValues(QJsonObject{{"audio_bits", "32"}, {"audio_profile", "flac"}});
+    QCOMPARE(exportAudioBits(model), 24);
+    QCOMPARE(bits->currentData().toString(), QStringLiteral("24"));
+
+    // The other export settings are in this window too.
+    for (const char *key : {"export_field_order", "export_black_level", "export_no_signal", "audio_rate"})
+        QVERIFY2(d.findChild<QWidget *>(QLatin1String(key)), key);
+    auto *side = d.findChild<QCheckBox *>(QStringLiteral("export_side_tbc"));
+    QVERIFY(side);
+    side->setChecked(true);
+    QVERIFY(model.flag(QStringLiteral("export_side_tbc")));
     luma->setChecked(false);
     QCOMPARE(model.flag(QStringLiteral("export_luma_only")), false);
 
@@ -97,16 +132,6 @@ void TestExportDialog::optionsBoundToSettings()
     QCOMPARE(chapters->toolTip(), QStringLiteral("No markers"));
     model.setExternalDisabled(QStringLiteral("export_chapters"), QString());
     QVERIFY(chapters->isEnabled() && chapters->isChecked());
-
-    // "More Export Settings…"
-    QSignalSpy more(&d, &ExportDialog::moreSettingsRequested);
-    QPushButton *moreButton = nullptr;
-    for (QPushButton *b : d.findChildren<QPushButton *>())
-        if (b->text().startsWith(QStringLiteral("More Export Settings")))
-            moreButton = b;
-    QVERIFY(moreButton);
-    moreButton->click();
-    QCOMPARE(more.count(), 1);
 }
 
 void TestExportDialog::emptyStates()

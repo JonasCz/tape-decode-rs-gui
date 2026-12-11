@@ -62,6 +62,26 @@ private slots:
         QVERIFY(captureguess::guessHiFi(dir.filePath(QStringLiteral("cap_hifi_rf_16-bit_8.000msps.flac"))).isEmpty());
         QVERIFY(captureguess::guessSidecar(QString()).isEmpty());
     }
+    void anotherCapturesAudioIsNeverTaken()
+    {
+        // Two captures in one folder, only the first with audio: the second
+        // gets none (not the first one's), the first keeps its own.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString first = dir.filePath(QStringLiteral("tape1_vhs_8-bit_40msps.u8"));
+        const QString second = dir.filePath(QStringLiteral("tape2_vhs_8-bit_40msps.u8"));
+        touch(first);
+        touch(second);
+        touch(dir.filePath(QStringLiteral("tape1_stereo_ch1_ch2.wav")));
+        touch(dir.filePath(QStringLiteral("tape1_hifi_rf_16-bit_8.000msps.flac")));
+        QCOMPARE(QFileInfo(captureguess::guessSidecar(first)).fileName(), QStringLiteral("tape1_stereo_ch1_ch2.wav"));
+        QCOMPARE(QFileInfo(captureguess::guessHiFi(first)).fileName(), QStringLiteral("tape1_hifi_rf_16-bit_8.000msps.flac"));
+        QVERIFY(captureguess::guessSidecar(second).isEmpty());
+        QVERIFY(captureguess::guessHiFi(second).isEmpty());
+        // Audio named after no capture still goes with either.
+        touch(dir.filePath(QStringLiteral("baseband.wav")));
+        QCOMPARE(QFileInfo(captureguess::guessSidecar(second)).fileName(), QStringLiteral("baseband.wav"));
+    }
     void headSwitchIsNeverASidecar()
     {
         QTemporaryDir dir;

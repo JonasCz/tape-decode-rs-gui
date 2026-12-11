@@ -37,6 +37,40 @@ QString misrcBaseName(const QString &rfPath)
         return QString();
     return m.captured(1).isEmpty() ? m.captured(2) : m.captured(1);
 }
+
+// The name a capture's audio files start with ("<base>_..."): its MISRC-GUI
+// base name, else its file name without the extension.
+QString captureBaseName(const QString &rfPath)
+{
+    const QString base = misrcBaseName(rfPath);
+    return base.isEmpty() ? QFileInfo(rfPath).completeBaseName() : base;
+}
+
+// The base names of the RF captures in `dir` (HiFi RF captures belong to one
+// of them and are left out).
+QStringList captureBases(const QDir &dir)
+{
+    const QStringList rfPatterns{QStringLiteral("*.flac"), QStringLiteral("*.u8"),  QStringLiteral("*.s8"),
+                                 QStringLiteral("*.s16"),  QStringLiteral("*.u16"), QStringLiteral("*.f32"),
+                                 QStringLiteral("*.raw"),  QStringLiteral("*.bin"), QStringLiteral("*.lds"),
+                                 QStringLiteral("*.ldf")};
+    QStringList bases;
+    for (const QString &f : dir.entryList(rfPatterns, QDir::Files))
+        if (!f.contains(QStringLiteral("hifi"), Qt::CaseInsensitive))
+            bases << captureBaseName(dir.filePath(f));
+    return bases;
+}
+
+// The capture a file next to the captures belongs to: the longest base name
+// it starts with ("<base>_..."); empty when it starts with none.
+QString ownerBase(const QString &fileName, const QStringList &bases)
+{
+    QString owner;
+    for (const QString &b : bases)
+        if (!b.isEmpty() && b.size() > owner.size() && fileName.startsWith(b + QLatin1Char('_'), Qt::CaseInsensitive))
+            owner = b;
+    return owner;
+}
 } // namespace
 
 int bytesPerSample(td::InputFormat f)
@@ -150,13 +184,17 @@ QString hifiSummary(const QString &path)
 // "<base>[_label]_audio_ch<n>.wav"; its clockgen profile labels channel 3
 // "headswitch". Preference: the ch1/ch2 pair, a "*baseband*.wav" (a common user
 // tag), then a single "*audio*.wav" channel; head-switch files never; files of
-// the same capture (base name) first.
+// the same capture (base name) first, then files of no capture in the folder.
+// Files named after another capture next to it are never taken: they are that
+// capture's audio, not this one's.
 QString guessSidecar(const QString &rfPath)
 {
     if (rfPath.isEmpty())
         return QString();
     const QDir dir = QFileInfo(rfPath).absoluteDir();
-    const QString base = misrcBaseName(rfPath);
+    const QString base = captureBaseName(rfPath);
+    QStringList bases = captureBases(dir);
+    bases << base;
     const QStringList wavs = dir.entryList({QStringLiteral("*.wav")}, QDir::Files, QDir::Name);
     const QStringList patterns{QStringLiteral("*_stereo_ch1_ch2.wav"), QStringLiteral("*baseband*.wav"), QStringLiteral("*audio*.wav")};
     for (const bool sameCapture : {true, false}) {
@@ -168,7 +206,8 @@ QString guessSidecar(const QString &rfPath)
             for (const QString &w : wavs) {
                 if (w.contains(QStringLiteral("headswitch"), Qt::CaseInsensitive) || !re.match(w).hasMatch())
                     continue;
-                if (sameCapture && !w.startsWith(base + QLatin1Char('_'), Qt::CaseInsensitive))
+                const QString owner = ownerBase(w, bases);
+                if (sameCapture ? owner.compare(base, Qt::CaseInsensitive) != 0 : !owner.isEmpty())
                     continue;
                 return dir.filePath(w);
             }
@@ -178,18 +217,31 @@ QString guessSidecar(const QString &rfPath)
 }
 
 // MISRC-GUI: "<base>[_tag]_hifi_rf_16-bit_8.000msps.flac" from the SDR HiFi
-// path, or an RF channel tagged "hifi".
+// path, or an RF channel tagged "hifi". The same capture's first, then one of
+// no capture in the folder (never another capture's).
 QString guessHiFi(const QString &rfPath)
 {
     if (rfPath.isEmpty())
         return QString();
     const QDir dir = QFileInfo(rfPath).absoluteDir();
+    const QString base = captureBaseName(rfPath);
+    QStringList bases = captureBases(dir);
+    bases << base;
     const QStringList rfs = dir.entryList({QStringLiteral("*hifi*.flac"), QStringLiteral("*hifi*.u8"), QStringLiteral("*hifi*.s8"),
                                            QStringLiteral("*hifi*.s16"), QStringLiteral("*hifi*.u16")},
                                           QDir::Files, QDir::Name);
-    for (const QString &r : rfs)
-        if (QFileInfo(dir.filePath(r)) != QFileInfo(rfPath))
+    for (const bool sameCapture : {true, false}) {
+        if (sameCapture && base.isEmpty())
+            continue;
+        for (const QString &r : rfs) {
+            if (QFileInfo(dir.filePath(r)) == QFileInfo(rfPath))
+                continue;
+            const QString owner = ownerBase(r, bases);
+            if (sameCapture ? owner.compare(base, Qt::CaseInsensitive) != 0 : !owner.isEmpty())
+                continue;
             return dir.filePath(r);
+        }
+    }
     return QString();
 }
 

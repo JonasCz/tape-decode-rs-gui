@@ -560,11 +560,20 @@ LineScopePanel::LineScopePanel(QWidget *parent) : QWidget(parent)
     v->setSpacing(0);
     QHBoxLayout *bar;
     v->addWidget(makeBar(&bar));
+    // The line is chosen as field + line in the field (frame line
+    // (line - 1) * 2 + field - 1), as the picture's split-fields view shows it.
+    m_fieldSpin = new QSpinBox;
+    m_fieldSpin->setRange(1, 2);
+    m_fieldSpin->setWrapping(true);
+    m_fieldSpin->setValue(1);
+    m_fieldSpin->setToolTip(tr("Field of the line shown (1 = the first field)"));
+    auto *fieldLabel = new QLabel(tr("Field"));
+    fieldLabel->setBuddy(m_fieldSpin);
     m_lineSpin = new QSpinBox;
-    m_lineSpin->setRange(0, 700);
+    m_lineSpin->setRange(0, 350);
     m_lineSpin->setSpecialValueText(tr("None"));
     m_lineSpin->setValue(0);
-    m_lineSpin->setToolTip(tr("Frame line shown (1 = the first line of the first field); click a line in the picture to pick it"));
+    m_lineSpin->setToolTip(tr("Line in the field shown (1 = the field's first line); click a line in the picture to pick it"));
     auto *label = new QLabel(tr("Line"));
     label->setBuddy(m_lineSpin);
     auto *y = new QCheckBox(tr("Luma"));
@@ -575,6 +584,9 @@ LineScopePanel::LineScopePanel(QWidget *parent) : QWidget(parent)
     c->setChecked(true);
     auto *comp = new QCheckBox(tr("Composite"));
     comp->setToolTip(tr("Y+C: luma plus chroma, the composite video signal (yellow trace)"));
+    bar->addWidget(fieldLabel);
+    bar->addWidget(m_fieldSpin);
+    bar->addSpacing(4);
     bar->addWidget(label);
     bar->addWidget(m_lineSpin);
     bar->addSpacing(4);
@@ -584,11 +596,15 @@ LineScopePanel::LineScopePanel(QWidget *parent) : QWidget(parent)
     bar->addStretch();
     m_scope = new LineScope;
     v->addWidget(m_scope, 1);
-    connect(m_lineSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int v) { m_scope->setLine(v - 1); });
-    connect(m_scope, &LineScope::lineChanged, this, [this](int l) {
-        QSignalBlocker b(m_lineSpin);
-        m_lineSpin->setValue(l + 1);
-    });
+    // Spin boxes -> scope -> lineChanged (also to the picture's marker); the
+    // spin boxes follow the scope with their signals blocked (no loop).
+    auto pick = [this] {
+        const int l = m_lineSpin->value();
+        m_scope->setLine(l <= 0 ? -1 : (l - 1) * 2 + (m_fieldSpin->value() - 1));
+    };
+    connect(m_fieldSpin, qOverload<int>(&QSpinBox::valueChanged), this, pick);
+    connect(m_lineSpin, qOverload<int>(&QSpinBox::valueChanged), this, pick);
+    connect(m_scope, &LineScope::lineChanged, this, [this](int l) { syncSpins(l); });
     connect(y, &QCheckBox::toggled, this, [this](bool on) { m_scope->setShown(&m_scope->m_showY, on); });
     connect(c, &QCheckBox::toggled, this, [this](bool on) { m_scope->setShown(&m_scope->m_showC, on); });
     connect(comp, &QCheckBox::toggled, this, [this](bool on) { m_scope->setShown(&m_scope->m_showComposite, on); });
@@ -597,13 +613,24 @@ LineScopePanel::LineScopePanel(QWidget *parent) : QWidget(parent)
 void LineScopePanel::setInput(const ScopeInput &in)
 {
     if (in.params.isValid())
-        m_lineSpin->setMaximum(in.params.fieldHeight * 2);
+        m_lineSpin->setMaximum(in.params.fieldHeight);
     m_scope->setInput(in);
 }
 
 void LineScopePanel::setLine(int frameLine)
 {
     m_scope->setLine(frameLine);
+}
+
+void LineScopePanel::syncSpins(int frameLine)
+{
+    const QSignalBlocker bf(m_fieldSpin), bl(m_lineSpin);
+    if (frameLine < 0) {
+        m_lineSpin->setValue(0);
+        return;
+    }
+    m_fieldSpin->setValue(frameLine % 2 + 1);
+    m_lineSpin->setValue(frameLine / 2 + 1);
 }
 
 // --- Vectorscope --------------------------------------------------------------

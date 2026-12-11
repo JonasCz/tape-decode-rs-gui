@@ -84,6 +84,25 @@ const QStringList kGroupOrder{
 };
 } // namespace
 
+// Values saved by older versions (projects, presets, job specs, remembered
+// settings, scripts): the audio codecs "pcm_16" / "pcm_24" became "pcm" plus
+// the Bit depth (audio_bits); the 32-bit depth is gone (only FLAC could use
+// it, and ffmpeg writes FLAC at 24 bits at most without -strict experimental).
+QJsonObject SettingsModel::migratedValues(QJsonObject values)
+{
+    const QJsonValue bits = values.value(QStringLiteral("audio_bits"));
+    if (bits.isDouble())
+        values.insert(QStringLiteral("audio_bits"), bits.toInt() == 16 ? QStringLiteral("16") : QStringLiteral("24"));
+    else if (bits.isString() && bits.toString() != QLatin1String("16") && bits.toString() != QLatin1String("24"))
+        values.insert(QStringLiteral("audio_bits"), QStringLiteral("24"));
+    const QString ap = values.value(QStringLiteral("audio_profile")).toString();
+    if (ap == QLatin1String("pcm_16") || ap == QLatin1String("pcm_24")) {
+        values.insert(QStringLiteral("audio_profile"), QStringLiteral("pcm"));
+        values.insert(QStringLiteral("audio_bits"), ap.mid(4));
+    }
+    return values;
+}
+
 QStringList SettingsModel::groups() const
 {
     QStringList out;
@@ -183,6 +202,15 @@ void SettingsModel::setValue(const QString &key, const QJsonValue &v)
     const SettingDef *d = def(key);
     if (!d)
         return;
+    if (key == QLatin1String("audio_profile") || key == QLatin1String("audio_bits")) {
+        const QJsonObject in{{key, v}};
+        const QJsonObject m = migratedValues(in);
+        if (m != in) { // an old value: set what it stands for now
+            for (auto it = m.begin(); it != m.end(); ++it)
+                setValue(it.key(), it.value());
+            return;
+        }
+    }
     const QJsonValue old = value(key);
     if (v == d->def)
         m_values.remove(key);
@@ -264,8 +292,9 @@ QJsonObject SettingsModel::machineValues() const
     return out;
 }
 
-void SettingsModel::setValues(const QJsonObject &values)
+void SettingsModel::setValues(const QJsonObject &stored)
 {
+    const QJsonObject values = migratedValues(stored);
     auto accepted = [this](const QString &key) {
         const SettingDef *d = def(key);
         return d && !(m_machineLocked && d->machine);

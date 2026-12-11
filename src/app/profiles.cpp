@@ -473,7 +473,8 @@ void PresetController::restore(const QString &legacyProfileKey)
 QJsonObject PresetController::normalized(const QJsonObject &settings) const
 {
     QJsonObject out;
-    for (auto it = settings.begin(); it != settings.end(); ++it) {
+    const QJsonObject current = SettingsModel::migratedValues(settings); // as setValues() applies them
+    for (auto it = current.begin(); it != current.end(); ++it) {
         const SettingDef *d = m_model->def(it.key());
         if (d && !d->machine && it.value() != d->def)
             out.insert(it.key(), it.value());

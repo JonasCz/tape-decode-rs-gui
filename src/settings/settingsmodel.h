@@ -121,6 +121,10 @@ public:
     QJsonObject presetValues() const;  // allValues() without the machine-level ones
     QJsonObject machineValues() const; // only the machine-level ones (Preferences)
     void setValues(const QJsonObject &values); // unknown keys ignored
+    // Values saved by older versions mapped to the current ones (setValue()
+    // and setValues() apply it): audio_profile "pcm_16"/"pcm_24" -> "pcm" +
+    // audio_bits, audio_bits other than 16/24 -> "24".
+    static QJsonObject migratedValues(QJsonObject values);
 
     // Effective boolean for convenience.
     bool flag(const QString &key) const { return value(key).toBool(); }

@@ -34,6 +34,14 @@ struct ExportContext
 };
 
 QJsonObject exportProfilesJson();
+// The audio codec an export uses: "flac", "pcm" or "aac" (audio_profile; for
+// "auto" the export profile's own), "" when the profile has no audio.
+QString exportAudioCodec(const SettingsModel &settings);
+// Bit depth of the exported FLAC/PCM audio and of the PCM piped to ffmpeg: 16 or 24.
+int exportAudioBits(const SettingsModel &settings);
+// The export-profiles.json audio profile used: "flac", "pcm_16", "pcm_24",
+// "aac", or "" (the export profile has no audio).
+QString exportAudioProfile(const SettingsModel &settings);
 // trackEnabled: per track (empty = each track's own enabled flag).
 bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QString &outputPath,
                    const QVector<bool> &trackEnabled, ExportSettings *out, QStringList *ffmpegCommand, QString *error);

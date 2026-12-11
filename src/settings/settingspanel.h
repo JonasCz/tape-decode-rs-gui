@@ -2,7 +2,8 @@
 // pinned filter row (filter text, Changed Only, copy, Reset All), one scroll
 // area with the header widgets (Preset row, Source, Audio Tracks) and the
 // settings groups, and a help box that follows the pointer and the keyboard
-// focus. Machine-level settings are not shown (Preferences).
+// focus. Machine-level settings are not shown (Preferences), nor the export
+// settings (Export Video / Export Audio: edited in the Export window).
 #pragma once
 
 #include <QHash>
@@ -33,7 +34,7 @@ public:
     // An icon button at the end of the filter row (e.g. Reset All to Defaults).
     void addFilterAction(QAction *action);
     void rebuild();
-    // Expand a settings group and scroll to it (e.g. "export"); clears the filter.
+    // Expand a settings group and scroll to it (e.g. "framing"); clears the filter.
     void revealGroup(const QString &group);
     // Whether a capture is open (the Source section says what applies when not).
     void setHasCapture(bool open);

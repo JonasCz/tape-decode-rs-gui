@@ -341,6 +341,18 @@ void MainWindow::buildUi()
             return; // another capture or profile meanwhile
         if (!job.spec) {
             reportError(tr("Invalid decoder settings: %1").arg(job.error));
+            if (m_engine->spec() && m_engine->spec()->profile() != job.profile) {
+                // No decoder for the new tape profile: the capture still
+                // decodes (and shows) with the old one, so show that one.
+                const QString old = m_engine->spec()->profile();
+                m_open.profile = old;
+                QSettings().setValue(QStringLiteral("profile/tape"), old);
+                m_sourcePanel->setTapeProfile(old);
+                m_presets->setTapeProfile(old);
+                updateProfileDefaults();
+                updateWindowTitle();
+                updateSourceState();
+            }
             return;
         }
         applySpec(job.spec, job.options);
@@ -352,6 +364,9 @@ void MainWindow::buildUi()
     m_scopes = new ScopesPanel; // feeds the scopes of its view as they are shown
     m_scopesDock->setWidget(m_scopes);
     connect(m_view, &VideoView::frameLineClicked, m_scopes, &ScopesPanel::showLine);
+    // The picture's marker follows the line scope's field/line spin boxes
+    // (setMarkedLine emits nothing, so a click does not loop back).
+    connect(m_scopes->lineScope()->scope(), &LineScope::lineChanged, m_view, &VideoView::setMarkedLine);
     m_scopeTimer.setSingleShot(true);
     connect(&m_scopeTimer, &QTimer::timeout, this, &MainWindow::updateScopes);
     // No line marker on the picture while the scopes are hidden.
@@ -1723,7 +1738,7 @@ void MainWindow::showShortcuts()
     row(tl, QIcon(), tr("Seek in the audio strip"), tr("Click the audio strip"));
     QTreeWidgetItem *pic = section(tr("Mouse: picture"));
     row(pic, QIcon(), tr("Zoom the picture"), tr("%1wheel").arg(ctrl));
-    row(pic, QIcon(), tr("Show a line in the Line scope"), tr("Click or drag on the picture (Woven Frame)"));
+    row(pic, QIcon(), tr("Show a line in the Line scope"), tr("Click or drag on the picture"));
     row(pic, QIcon(), tr("Open a capture (none open)"), tr("Click the picture"));
     row(pic, QIcon(), tr("Open a capture or project, add audio tracks"), tr("Drop files on the window"));
     row(pic, QIcon(), tr("Go to a time or frame"), tr("Click the timecode"));
@@ -2170,6 +2185,17 @@ void MainWindow::onNoSignal(quint64 from, quint64 to, bool searching)
     }
 }
 
+void MainWindow::clearPicture()
+{
+    m_frame.reset();
+    m_image = QImage();
+    m_view->clearFrame();
+    m_view->setMessage(QString());
+    for (QAction *a : std::as_const(m_frameActions))
+        a->setEnabled(false);
+    updateScopes();
+}
+
 void MainWindow::updateTimeLabel()
 {
     const QString goTo = tr("Click to go to a time or frame (%1)").arg(QKeySequence(Qt::CTRL | Qt::Key_G).toString(QKeySequence::NativeText));
@@ -2272,6 +2298,13 @@ void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
     const bool profileChanged = m_engine->spec() && m_engine->spec()->profile() != spec->profile();
     m_engine->setSpec(spec);
     updateRenderer();
+    if (profileChanged) {
+        // Another tape profile (e.g. NTSC instead of PAL) decodes other
+        // fields: drop the picture of the old one, so that the frame decoded
+        // with the new profile, or the "No valid fields" message when nothing
+        // decodes with it, shows instead of a stale picture.
+        clearPicture();
+    }
     QStringList applied;
     if (profileChanged)
         applied << tr("Tape profile = %1").arg(profiles::tapeDisplayName(m_open.profile));
@@ -2337,11 +2370,6 @@ ExportDialog *MainWindow::exportDialog()
             w->refresh();
         });
         connect(m_exportDialog, &ExportDialog::runningChanged, this, &MainWindow::setExporting);
-        connect(m_exportDialog, &ExportDialog::moreSettingsRequested, this, [this] {
-            m_settingsDock->show();
-            m_settingsDock->raise();
-            m_settingsPanel->revealGroup(QStringLiteral("export"));
-        });
     }
     return m_exportDialog;
 }

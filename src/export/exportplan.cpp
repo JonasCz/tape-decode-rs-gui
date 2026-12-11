@@ -27,6 +27,40 @@ QJsonObject exportProfilesJson()
     return cached;
 }
 
+QString exportAudioCodec(const SettingsModel &st)
+{
+    QString ap = st.value(QStringLiteral("audio_profile")).toString();
+    if (ap.isEmpty() || ap == QLatin1String("auto")) {
+        ap.clear();
+        const QString profile = st.value(QStringLiteral("export_profile")).toString();
+        for (const QJsonValue &v : exportProfilesJson().value(QLatin1String("profiles")).toArray()) {
+            const QJsonObject o = v.toObject();
+            if (o.value(QLatin1String("name")).toString() == profile) {
+                ap = o.value(QLatin1String("audio_profile")).toString();
+                break;
+            }
+        }
+    }
+    if (ap.startsWith(QLatin1String("pcm")))
+        return QStringLiteral("pcm");
+    return ap;
+}
+
+int exportAudioBits(const SettingsModel &st)
+{
+    const QJsonValue v = st.value(QStringLiteral("audio_bits"));
+    const int bits = v.isDouble() ? v.toInt() : v.toString().toInt();
+    return bits == 16 ? 16 : 24;
+}
+
+QString exportAudioProfile(const SettingsModel &st)
+{
+    const QString codec = exportAudioCodec(st);
+    if (codec == QLatin1String("pcm"))
+        return QStringLiteral("pcm_%1").arg(exportAudioBits(st));
+    return codec;
+}
+
 bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QString &outputPath,
                    const QVector<bool> &enabled, ExportSettings *s, QStringList *command, QString *error)
 {
@@ -46,7 +80,7 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
     s->dropout = stageoptions::dropout(st);
     s->luma4fsc = st.flag("export_luma_4fsc");
     s->audioRate = st.value("audio_rate").toInt();
-    s->audioBits = st.value("audio_bits").toString().toInt();
+    s->audioBits = exportAudioBits(st);
     s->writeTbcSideOutputs = st.flag("export_side_tbc");
     s->fillNoSignal = st.value("export_no_signal").toString() != QLatin1String("skip");
     s->ffmpeg = findFfmpeg(st.value("export_ffmpeg_path").toString());
@@ -107,8 +141,8 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
                                .filePath(QStringLiteral("tdgui-%1.ffmetadata").arg(QFileInfo(outputPath).completeBaseName()));
     }
     r.threads = st.value("export_ffmpeg_threads").toInt();
-    const QString ap = st.value("audio_profile").toString();
-    r.audioProfileOverride = ap == QLatin1String("auto") ? QString() : ap;
+    // FLAC/PCM at the Bit depth (PCM: pcm_16 / pcm_24); "" = the profile has no audio.
+    r.audioProfileOverride = exportAudioProfile(st);
     r.applicationVersion = QStringLiteral(TDGUI_VERSION);
     {
         const QJsonObject vpj = QJsonDocument::fromJson(ctx.spec->tbcJson({})).object().value("videoParameters").toObject();

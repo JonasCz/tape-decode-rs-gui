@@ -126,6 +126,9 @@ private:
     void checkTracks();
     void onFrame(const FramePtr &frame, const QImage &image);
     void onNoSignal(quint64 from, quint64 to, bool searching);
+    // Drops the shown frame (the capture stays open): the next decoded frame,
+    // or the "No valid fields" message, takes its place.
+    void clearPicture();
     void updateTimeLabel();
     void requestSeek(quint64 sample);
     void updateScopes();

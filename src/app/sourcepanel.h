@@ -64,6 +64,9 @@ signals:
     void sidecarChosen(const QString &path);   // empty: remove the sidecar track
     void hifiChosen(const QString &path);      // empty: remove the HiFi track
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     void updateSummary();
     void updateRowsVisible();
@@ -95,6 +98,7 @@ private:
     QLabel *m_hifiSummary = nullptr;
     QDoubleSpinBox *m_offset = nullptr;
     QLabel *m_offsetLabel = nullptr;
+    QToolButton *m_offsetReset = nullptr; // sets the offset back to 0 ms
     QString m_sidecarShown, m_hifiShown; // what the tracks are (setSidecarPath/setHiFiPath)
     bool m_captureOpen = false;
     bool m_hadTracks = false;

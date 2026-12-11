@@ -51,6 +51,14 @@ QCheckBox *autoOf(QWidget *editor)
 {
     return qobject_cast<QCheckBox *>(editor->property("tdgui_auto").value<QObject *>());
 }
+
+// Not shown in the panel: hidden and machine-level settings (Preferences), and
+// the export settings (groups Export Video / Export Audio), which are edited
+// in the Export window.
+bool shownInPanel(const SettingDef &d)
+{
+    return !d.hidden && !d.machine && d.group != QLatin1String("export") && d.group != QLatin1String("audio");
+}
 } // namespace
 
 SettingsPanel::SettingsPanel(SettingsModel *model, QWidget *parent) : QWidget(parent), m_model(model)
@@ -188,15 +196,14 @@ void SettingsPanel::rebuild()
     for (const QString &group : m_model->groups()) {
         bool any = false;
         for (const auto &d : m_model->defs())
-            any |= d.group == group && !d.hidden && !d.machine;
+            any |= d.group == group && shownInPanel(d);
         if (!any)
             continue;
-        const bool expanded = group != QLatin1String("export") && group != QLatin1String("audio")
-                              && !group.startsWith(QLatin1String("profile_"));
+        const bool expanded = !group.startsWith(QLatin1String("profile_"));
         rowlayout::Section sec = rowlayout::makeSection(SettingsModel::groupLabel(group),
                                                         QStringLiteral("settingsPanel/expanded/") + group, expanded);
         for (const auto &d : m_model->defs()) {
-            if (d.group != group || d.hidden || d.machine)
+            if (d.group != group || !shownInPanel(d))
                 continue;
             QWidget *editor = makeEditor(d);
             // The description goes to the help box (no tooltip repeating it over the rows below).
@@ -571,7 +578,7 @@ QList<const SettingDef *> SettingsPanel::changedDefs() const
 {
     QList<const SettingDef *> out;
     for (const SettingDef &d : m_model->defs())
-        if (!d.hidden && !d.machine && !m_model->isDefault(d.key))
+        if (shownInPanel(d) && !m_model->isDefault(d.key))
             out << &d;
     return out;
 }

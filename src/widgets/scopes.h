@@ -119,8 +119,10 @@ public:
     void setLine(int frameLine);
 
 private:
+    void syncSpins(int frameLine); // show the scope's line in the spin boxes (no signals)
     LineScope *m_scope;
-    QSpinBox *m_lineSpin;
+    QSpinBox *m_fieldSpin; // 1 or 2
+    QSpinBox *m_lineSpin;  // line in the field, 1-based; 0 = none
 };
 
 class Vectorscope : public QWidget

@@ -44,7 +44,7 @@ The **Audio Tracks** section below it (shown with a capture open; folded up whil
 |---|---|
 | Sidecar audio | The same-clock audio file (WAV, FLAC, W64, AIFF, RF64) of the open capture: the first sidecar track. Choose another with the folder button (or type a path and press `Enter`) to replace it; clear the field to remove the track. |
 | HiFi RF | The same-clock HiFi RF capture, decoded to audio on the fly ([HiFi RF tracks](#hifi-rf-tracks)): the first HiFi track, replaced and removed the same way. Its size and duration are shown under it. |
-| A/V offset | Nudges the monitored audio track (-2000 to +2000 ms; positive = the audio starts later in the file). Disabled without an audio track. |
+| A/V offset | Nudges the monitored audio track (-2000 to +2000 ms; positive = the audio starts later in the file). The reset button next to it sets it back to 0 ms. Disabled without an audio track. |
 
 The file fields show the file name; the tooltip has the full path. More tracks and their details are in
 *Audio tracks…* ([Sidecar audio](#sidecar-audio)). The sections fold up with their headers (Source: remembered).
@@ -81,10 +81,14 @@ itself*); the same applies to a HiFi RF FLAC. Always check the values.
 capture is opened as its sidecar, in this order:
 MISRC-GUI's audio pair `*_stereo_ch1_ch2.wav`, then `*baseband*.wav`, then a single-channel `*audio*.wav`
 (MISRC-GUI's `<base>[_label]_audio_ch<n>.wav`); files named `headswitch` (MISRC-GUI's channel-3 label) are never
-used, and files of the same capture (the same MISRC-GUI base name) come first. MISRC-GUI's other audio
+used, and files of the same capture (the same MISRC-GUI base name, else the file name without its extension) come
+first, then files named after no capture; files named after another capture in the folder are never used, so a
+capture without audio of its own opens without any. MISRC-GUI's other audio
 outputs (`*_stereo_ch3_ch4.wav`, `*_quad_4ch.wav`) are not used. A `*hifi*.flac` (or `.u8`, `.s8`, `.s16`,
 `.u16`) next to the capture is opened as HiFi RF (asking for its rate if neither its name nor the file states one); this covers MISRC-GUI's SDR HiFi output
-`<base>[_tag]_hifi_rf_16-bit_8.000msps.flac` (or `.s16`) and an RF channel tagged `hifi`.
+`<base>[_tag]_hifi_rf_16-bit_8.000msps.flac` (or `.s16`) and an RF channel tagged `hifi` (the same capture's
+first, never another capture's). Opening another capture replaces the audio tracks with the ones guessed for it:
+the previous capture's audio is not kept.
 
 ### FLAC captures
 
@@ -137,8 +141,10 @@ The **System** and **Tape format** combos in the Source section select the tape-
 television system (PAL, NTSC, SECAM, MESECAM, PAL-M, PAL-N, 405-line, 819-line), Tape format the format and speed
 that exist for it (`VHS`, `VHS (LP)`, `S-VHS ET`, `Hi8 (EP)`, `Betamax HiFi`, `U-matic (High Band)`, `1" Type B`,
 ...). The profile's ID (for example `PAL_VHS_LP`) is in their tooltips. Choosing one rebuilds the decoder and
-re-seeks. Changing the system keeps the tape format when the new system has it, else the same format at another
-speed, else VHS; the summary line says when the format changed. *Custom Profile File…* at the end of the System
+re-decodes the shown position with the new profile; until a frame decodes the picture is empty, and when none
+does (for example an NTSC profile on a PAL capture) the [no-signal](#no-signal-handling) message shows. A profile
+that cannot be built for the capture is reported and the previous one stays selected. Changing the system keeps
+the tape format when the new system has it, else the same format at another speed, else VHS; the summary line says when the format changed. *Custom Profile File…* at the end of the System
 list uses a tape-decode profile file (JSON) instead; it is then listed as *File: <name>*. The profile decides
 which chroma decoders and system-specific options apply.
 
@@ -165,7 +171,7 @@ Tab to it and press Space, to restore the default); a group header counts its ch
 *Chroma phase fix*, *Dropout detection*). Units are in the fields (`1.4 MHz`, `100%`).
 Settings whose value is *Auto* use the tape profile's value, shown greyed next to the *Auto* box or in the
 *Auto (…)* entry (for example *RF high boost*, *Fallback vsync*, *Field order repair*, *First/last active frame
-line*, *Black level*, *Audio codec*); *RF notch* and the absolute dropout threshold have an *On* box instead.
+line*); *RF notch* and the absolute dropout threshold have an *On* box instead.
 The help box under the list describes the setting under the pointer or with the keyboard focus, its default
 and why it is unavailable, when it is.
 
@@ -184,8 +190,9 @@ and why it is unavailable, when it is.
 | Framing & Cropping | Pad, full frame, shift active area left/right (output size unchanged), first/last active frame line, reverse field order |
 | Decode Output | Luma-only decode |
 | Preview | Luma-only preview, 2D chroma in preview. Never applied to export. |
-| Export Video | Export profile, hardware encoder, luma-only export, raw 4fsc luma, field order, anamorphic, black level, extra filters, metadata, chapters, no-signal stretches, side outputs |
-| Export Audio | Sample rate, PCM bit depth, audio codec |
+
+The export settings are not in this panel: they are edited in the Export window (*File ▸ Export…*, see
+[Export](#export)) and stored with the other settings (projects, presets, job specs) as before.
 
 The **Profile** groups override the tape profile's parameters (`decoder_params`, the `decode_options` without a
 flag, and the level entries of `sys_params`; the video standard's timing is not offered). tape-decode has no
@@ -220,7 +227,7 @@ Some settings disable or hide others, with the reason shown in the help box:
 | Profile system is not NTSC / PAL-M | *NTSC-J* and *NTSC phase compensation* are hidden. |
 | Profile system is not SECAM | The SECAM options are hidden. |
 | *Dropout detection* is off | Detection thresholds and the whole *Dropout Correction* group are disabled (nothing to correct). |
-| *Raw 4fsc luma export* | *Dropout Correction* and *Colour Decoding* are disabled; both stages are bypassed. |
+| *Raw 4fsc luma* (Export window) | *Dropout Correction* and *Colour Decoding* are disabled; both stages are bypassed. |
 
 ### What re-runs when a setting changes
 
@@ -230,7 +237,7 @@ Some settings disable or hide others, with the reason shown in the help box:
 | Colour Decoding, Framing & Cropping, Dropout Correction, Preview | Only the chroma stage re-runs on the cached fields: near-instant. |
 | Preferences: buffer before playing, preview threads | Applied immediately to the frames decoded ahead and the worker count. |
 | Preferences: decoded frame cache | Applied immediately (see [Decoded frame cache](#decoded-frame-cache)). |
-| Export Video and Export Audio | Used when the export is started. |
+| Export window options | Used when the export is started. |
 
 Settings never block the window: decoders are built and frames rendered on worker threads. When a value
 changes again before its picture is ready (a spin box held down), the render of the older value is abandoned
@@ -279,8 +286,9 @@ capture). Switching back to a colour view decodes the cached frames again with c
 
 **Zoom.** `Ctrl+0` or *Zoom to fit*; *Zoom 1:1*; `Ctrl` + mouse wheel zooms the picture (10% to 800%).
 
-**Line selection.** In the *Woven Frame* picture, click (or click and drag) on the picture to pick a frame
-line. The Scopes dock switches to *Line Scope* and shows that line.
+**Line selection.** Click (or click and drag) on the picture to pick a line, in any picture layout (in
+*Split Fields* each half picks a line of its field). The Scopes dock switches to *Line Scope* and shows that
+line; a yellow marker on the picture follows the line chosen there.
 
 **Full screen.** *View ▸ Full Screen* (`F11`) shows only the picture; `Esc` or `F11` returns to the previous
 layout (panels as they were). The keyboard shortcuts keep working in full screen.
@@ -298,7 +306,7 @@ The menu at the top of the Scopes dock chooses the view (remembered):
 |---|---|
 | Waveform + Vectorscope (default) | Both at once: the waveform on top, a square vectorscope below it (side by side when the dock is wide). |
 | Waveform | Waveform monitor of the active lines of the frame. *Signal*: Luma (Y), Composite (Luma + Chroma, Y+C) or RGB Parade; *Full line* includes sync and burst. IRE scale (lines every 10 IRE, labelled every 20). |
-| Line Scope | One line: the Luma (Y), Chroma (C) and Composite (Y+C) traces (checkboxes, legend at the top right), with the IRE value under the cursor. Pick the line by clicking the picture, or type it in *Line*. |
+| Line Scope | One line: the Luma (Y), Chroma (C) and Composite (Y+C) traces (checkboxes, legend at the top right), with the IRE value under the cursor. Pick the line by clicking the picture, or set *Field* and *Line* (the line in that field). |
 | Vectorscope | UV vectorscope of the decoded picture, *Gain* 1×, 2×, 5×, with 75 % colour-bar targets. Says "No colour in this picture" for a black-and-white picture. |
 
 ![Vectorscope](images/vectorscope.jpg)
@@ -555,7 +563,7 @@ decoding pauses while an export runs.
 | Output file | Target path. The container extension follows the profile and is corrected automatically. |
 | Range | The in/out range (or the whole capture), with duration and approximate frame count. Follows the timeline's in/out points live. |
 | Estimated size | Rough output size and the free space on the output disk; red when it does not fit. |
-| Profile | The export profile in use. |
+| Video, Audio, Output | The export settings (below). |
 | Audio track | The tracks to include (check boxes), with title, language and offset. |
 | ffmpeg command | The exact ffmpeg command line that will run. An error here (for example ffmpeg not found) disables Export. |
 | Progress and log | Progress bar with frames, fps and time left; ffmpeg output. |
@@ -565,28 +573,34 @@ decoding pauses while an export runs.
 Each defines codec, pixel format, container and audio profile. *Hardware encoder* (`vaapi`, `nvenc`,
 `quicksync`, `amf`, `videotoolbox`) picks the hardware variant where the profile has one.
 
-**Export settings** (Decode Settings dock, groups *Export Video* and *Export Audio*; threads, the ffmpeg executable and the low-space pause are in Preferences):
+**Export settings** are edited in the Export window only (groups *Video*, *Audio* and *Output*; the Decode
+Settings dock does not show them). They are saved with the project, presets and job specs like the other
+settings, and *Quick Export* uses the values last set there. Threads, the ffmpeg executable and the low-space
+pause are in Preferences:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Export profile | `ffv1` | Export profile |
+| Profile | `ffv1` | Export profile |
 | Hardware encoder | None | Hardware variant of the profile |
-| Luma-only export | Off | Gray output with the mono decoder |
-| Raw 4fsc luma export | Off | Full 4fsc frame, 16-bit gray; bypasses chroma decoding and dropout correction |
 | Field order | `tff` | `tff`, `bff` or `progressive` flag in the stream |
-| Anamorphic | off | Mark as 16:9 instead of 4:3 |
 | Black level | `auto` | `auto`, `16`, `0` |
-| Extra filters | empty | Appended to the ffmpeg `-vf` chain |
+| Luma only | Off | Gray output with the mono decoder |
+| Raw 4fsc luma | Off | Full 4fsc frame, 16-bit gray; bypasses chroma decoding and dropout correction |
+| Anamorphic | off | Mark as 16:9 instead of 4:3 |
+| No-signal stretches | Black frames | Black frames (keep length and audio) or skip |
+| Extra video filters | empty | Appended to the ffmpeg `-vf` chain |
 | Metadata | empty | Container metadata, `key=value;key=value` |
-| Chapters | on | Timeline markers inside the range become chapters |
-| Side outputs | off | Also keeps the TBC(s) and metadata of the exported range for other tools |
+| Also write .tbc + .tbc.json | off | Also keeps the TBC(s) and metadata of the exported range for other tools |
 | Pause export below (Preferences) | 10 GB | Pauses the export while the output disk has this much free space or less (0 = never) |
 | Export decode threads / Decode worker spacing (Preferences) | 4 / 30 | tape-decode multithreaded workers (0 = serial) and the field spacing between worker starts |
 | Export chroma threads (Preferences) | 4 | Parallel chroma decoder instances |
 | ffmpeg threads (Preferences) | 0 | ffmpeg `-threads` (0 = default) |
 
-Group *Export Audio*: sample rate (48000), bit depth of the PCM piped to ffmpeg (16, 24, 32) and audio codec
-(Auto = the export profile's, or FLAC, PCM 16-bit, PCM 24-bit, AAC).
+Group *Audio*: *Codec* (*Auto* = the export profile's: FLAC for `ffv1`, PCM for ProRes, `v210`, `v410`, `j2k`
+and `d10`, AAC for H.264, H.265 and AV1; or FLAC, PCM, AAC), *Bit depth* (16 or 24 bit; shown for FLAC and PCM
+only, AAC has none; PCM is written as `pcm_s16le` / `pcm_s24le`) and *Sample rate* (48000). Projects and presets
+from older versions load as before: *PCM 16-bit* / *PCM 24-bit* become *PCM* with that bit depth, and the old
+32-bit depth becomes 24 bit (ffmpeg wrote FLAC at 24 bits anyway).
 
 The colour decoding, framing and dropout correction settings apply to the export as well. The *Preview* group's
 shortcuts never do.

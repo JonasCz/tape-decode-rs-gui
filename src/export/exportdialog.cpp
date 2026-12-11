@@ -19,6 +19,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QThread>
 #include <QToolButton>
@@ -36,10 +37,6 @@
 
 
 namespace {
-
-const QStringList kOptionKeys{QStringLiteral("export_profile"), QStringLiteral("export_hwaccel"),
-                              QStringLiteral("audio_profile"), QStringLiteral("export_luma_only"),
-                              QStringLiteral("export_chapters")};
 
 QString absPath(const QString &p)
 {
@@ -89,34 +86,40 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     form->addRow(tr("Estimated size:"), m_estimate);
     v->addLayout(form);
 
-    // Key export options, bound to the settings model (see bindSettings()).
-    auto *options = new QGroupBox(tr("Options"));
-    auto *optForm = new QFormLayout(options);
-    m_profile = new QComboBox;
-    m_profile->setObjectName(QStringLiteral("export_profile"));
-    optForm->addRow(tr("Profile:"), m_profile);
-    m_hwaccel = new QComboBox;
-    m_hwaccel->setObjectName(QStringLiteral("export_hwaccel"));
-    optForm->addRow(tr("Hardware encoder:"), m_hwaccel);
-    m_audioProfile = new QComboBox;
-    m_audioProfile->setObjectName(QStringLiteral("audio_profile"));
-    optForm->addRow(tr("Audio codec:"), m_audioProfile);
-    auto *checks = new QHBoxLayout;
-    m_lumaOnly = new QCheckBox(tr("Luma only"));
-    m_lumaOnly->setObjectName(QStringLiteral("export_luma_only"));
-    m_chapters = new QCheckBox(tr("Chapters from markers"));
-    m_chapters->setObjectName(QStringLiteral("export_chapters"));
-    checks->addWidget(m_lumaOnly);
-    // Markers are hidden for now: keep the widget (other code syncs it) but don't show it.
-    // checks->addWidget(m_chapters);
-    m_chapters->setParent(this);
-    m_chapters->hide();
-    checks->addStretch();
-    auto *more = new QPushButton(tr("More Export Settings…"));
-    more->setToolTip(tr("Show all export and audio options in the settings panel"));
-    checks->addWidget(more);
-    optForm->addRow(checks);
-    v->addWidget(options);
+    // The export settings (groups Export Video / Export Audio), bound to the
+    // settings model (see bindSettings()); the settings panel does not show them.
+    auto *groups = new QHBoxLayout;
+    auto *video = new QGroupBox(tr("Video"));
+    auto *videoForm = new QFormLayout(video);
+    addOption(videoForm, QStringLiteral("export_profile"), tr("Profile:"), OptionKind::Combo);
+    addOption(videoForm, QStringLiteral("export_hwaccel"), tr("Hardware encoder:"), OptionKind::Combo);
+    addOption(videoForm, QStringLiteral("export_field_order"), tr("Field order:"), OptionKind::Combo);
+    addOption(videoForm, QStringLiteral("export_black_level"), tr("Black level:"), OptionKind::Combo);
+    addOption(videoForm, QStringLiteral("export_luma_only"), tr("Luma only"), OptionKind::Check);
+    addOption(videoForm, QStringLiteral("export_luma_4fsc"), tr("Raw 4fsc luma"), OptionKind::Check);
+    addOption(videoForm, QStringLiteral("export_anamorphic"), tr("Anamorphic (16:9)"), OptionKind::Check);
+    // Markers are hidden for now: keep the option (other code syncs it) but don't show it.
+    addOption(nullptr, QStringLiteral("export_chapters"), tr("Chapters from markers"), OptionKind::Check);
+    groups->addWidget(video, 1);
+    auto *audio = new QGroupBox(tr("Audio"));
+    auto *audioForm = new QFormLayout(audio);
+    addOption(audioForm, QStringLiteral("audio_profile"), tr("Codec:"), OptionKind::Combo);
+    // Shown for FLAC and PCM only (AAC has no bit depth).
+    addOption(audioForm, QStringLiteral("audio_bits"), tr("Bit depth:"), OptionKind::Combo);
+    addOption(audioForm, QStringLiteral("audio_rate"), tr("Sample rate:"), OptionKind::Spin);
+    groups->addWidget(audio, 1);
+    v->addLayout(groups);
+    auto *output = new QGroupBox(tr("Output"));
+    auto *outputForm = new QFormLayout(output);
+    addOption(outputForm, QStringLiteral("export_no_signal"), tr("No-signal stretches:"), OptionKind::Combo);
+    addOption(outputForm, QStringLiteral("export_extra_filters"), tr("Extra video filters:"), OptionKind::Line);
+    addOption(outputForm, QStringLiteral("export_metadata"), tr("Metadata:"), OptionKind::Line);
+    addOption(outputForm, QStringLiteral("export_side_tbc"), tr("Also write .tbc + .tbc.json"), OptionKind::Check);
+    auto *prefsNote = new QLabel(tr("Threads, the ffmpeg executable and the low-space pause are in Preferences ▸ Export."));
+    prefsNote->setWordWrap(true);
+    prefsNote->setEnabled(false); // greyed note
+    outputForm->addRow(prefsNote);
+    v->addWidget(output);
 
     v->addWidget(new QLabel(tr("Audio tracks:")));
     m_tracks = new QTreeWidget;
@@ -192,7 +195,6 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     resize(640, 0); // height: what the (folded) layout needs
 
     connect(browse, &QPushButton::clicked, this, &ExportDialog::browse);
-    connect(more, &QPushButton::clicked, this, &ExportDialog::moreSettingsRequested);
     connect(m_detailsToggle, &QToolButton::toggled, this, [this](bool on) {
         m_detailsToggle->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
         m_details->setVisible(on);
@@ -219,21 +221,70 @@ ExportDialog::ExportDialog(QWidget *parent) : QDialog(parent)
     connect(close, &QPushButton::clicked, this, &QDialog::close);
     connect(m_output, &QLineEdit::editingFinished, this, &ExportDialog::refresh);
     connect(m_tracks, &QTreeWidget::itemChanged, this, &ExportDialog::refresh);
+}
 
-    auto bindCombo = [this](QComboBox *c) {
+void ExportDialog::addOption(QFormLayout *form, const QString &key, const QString &label, OptionKind kind)
+{
+    QWidget *w = nullptr;
+    switch (kind) {
+    case OptionKind::Combo: {
+        auto *c = new QComboBox;
         connect(c, qOverload<int>(&QComboBox::activated), this, [this, c](int i) {
             if (m_boundSettings && i >= 0)
                 m_boundSettings->setValue(c->objectName(), c->itemData(i).toString());
         });
-    };
-    bindCombo(m_profile);
-    bindCombo(m_hwaccel);
-    bindCombo(m_audioProfile);
-    for (QCheckBox *c : {m_lumaOnly, m_chapters})
+        w = c;
+        break;
+    }
+    case OptionKind::Check: {
+        auto *c = new QCheckBox(label);
         connect(c, &QCheckBox::toggled, this, [this, c](bool on) {
             if (m_boundSettings)
                 m_boundSettings->setValue(c->objectName(), on);
         });
+        w = c;
+        break;
+    }
+    case OptionKind::Line: {
+        auto *e = new QLineEdit;
+        e->setClearButtonEnabled(true);
+        connect(e, &QLineEdit::editingFinished, this, [this, e] {
+            if (m_boundSettings && m_boundSettings->value(e->objectName()).toString() != e->text())
+                m_boundSettings->setValue(e->objectName(), e->text());
+        });
+        w = e;
+        break;
+    }
+    case OptionKind::Spin: {
+        auto *sp = new QSpinBox;
+        sp->setKeyboardTracking(false);
+        sp->setRange(0, 1000000);
+        connect(sp, qOverload<int>(&QSpinBox::valueChanged), this, [this, sp](int value) {
+            if (m_boundSettings)
+                m_boundSettings->setValue(sp->objectName(), value);
+        });
+        w = sp;
+        break;
+    }
+    }
+    w->setObjectName(key);
+    if (!form) { // kept, never shown
+        w->setParent(this);
+        w->hide();
+    } else if (kind == OptionKind::Check) {
+        form->addRow(w);
+    } else {
+        form->addRow(label, w);
+    }
+    m_options.push_back({key, kind, w, form});
+}
+
+bool ExportDialog::hasOption(const QString &key) const
+{
+    for (const Option &o : m_options)
+        if (o.key == key)
+            return true;
+    return false;
 }
 
 ExportDialog::~ExportDialog()
@@ -262,9 +313,10 @@ void ExportDialog::bindSettings(SettingsModel *settings)
     m_boundSettings = settings;
     if (settings) {
         m_settingsConnections << connect(settings, &SettingsModel::valueChanged, this, [this](const QString &key, const QString &consumer) {
-            if (kOptionKeys.contains(key))
+            const bool option = hasOption(key);
+            if (option)
                 syncOptions();
-            if (consumer == QLatin1String("export") || consumer == QLatin1String("audio") || kOptionKeys.contains(key))
+            if (consumer == QLatin1String("export") || consumer == QLatin1String("audio") || option)
                 refresh(); // command preview, container extension
         });
         m_settingsConnections << connect(settings, &SettingsModel::stateChanged, this, &ExportDialog::syncOptions);
@@ -279,50 +331,65 @@ void ExportDialog::bindSettings(SettingsModel *settings)
 void ExportDialog::syncOptions()
 {
     SettingsModel *sm = m_boundSettings;
-    auto *optForm = qobject_cast<QFormLayout *>(m_profile->parentWidget()->layout());
-    auto fillCombo = [sm, optForm](QComboBox *c) {
-        const QString key = c->objectName();
-        const SettingDef *d = sm ? sm->def(key) : nullptr;
-        QSignalBlocker b(c);
-        c->clear();
+    // The bit depth applies to FLAC and PCM, not to AAC.
+    const QString codec = sm ? exportAudioCodec(*sm) : QString();
+    for (const Option &o : std::as_const(m_options)) {
+        const SettingDef *d = sm ? sm->def(o.key) : nullptr;
+        QSignalBlocker b(o.widget);
         if (!d) {
-            c->setEnabled(false);
-            return;
+            if (auto *c = qobject_cast<QComboBox *>(o.widget))
+                c->clear();
+            o.widget->setEnabled(false);
+            continue;
         }
-        const QStringList allowed = sm->allowedChoices(key);
-        const QString cur = sm->value(key).toString();
-        for (int i = 0; i < d->choices.size(); ++i) {
-            const QString &choice = d->choices[i];
-            if (!allowed.isEmpty() && !allowed.contains(choice) && choice != cur)
-                continue;
-            c->addItem(i < d->choiceLabels.size() ? d->choiceLabels[i] : choice, choice);
+        const bool enabled = sm->isEnabled(o.key);
+        const QString reason = sm->disabledReason(o.key);
+        o.widget->setEnabled(enabled);
+        o.widget->setToolTip(!enabled && !reason.isEmpty() ? reason : d->help);
+        switch (o.kind) {
+        case OptionKind::Combo: {
+            auto *c = static_cast<QComboBox *>(o.widget);
+            c->clear();
+            const QStringList allowed = sm->allowedChoices(o.key);
+            const QString cur = sm->value(o.key).toString();
+            for (int i = 0; i < d->choices.size(); ++i) {
+                const QString &choice = d->choices[i];
+                if (!allowed.isEmpty() && !allowed.contains(choice) && choice != cur)
+                    continue;
+                c->addItem(i < d->choiceLabels.size() ? d->choiceLabels[i] : choice, choice);
+            }
+            c->setCurrentIndex(c->findData(cur));
+            break;
         }
-        c->setCurrentIndex(c->findData(cur));
-        c->setEnabled(sm->isEnabled(key));
-        const QString reason = sm->disabledReason(key);
-        c->setToolTip(!sm->isEnabled(key) && !reason.isEmpty() ? reason : d->help);
-        if (optForm)
-            setFormRowVisible(optForm, c, sm->isVisible(key) && !d->hidden);
-    };
-    auto syncCheck = [sm](QCheckBox *c) {
-        const QString key = c->objectName();
-        const SettingDef *d = sm ? sm->def(key) : nullptr;
-        QSignalBlocker b(c);
-        if (!d) {
-            c->setEnabled(false);
-            return;
+        case OptionKind::Check:
+            static_cast<QCheckBox *>(o.widget)->setChecked(sm->effectiveFlag(o.key));
+            break;
+        case OptionKind::Line: {
+            auto *e = static_cast<QLineEdit *>(o.widget);
+            const QString text = sm->value(o.key).toString();
+            if (!e->hasFocus() && e->text() != text) // not while the user is typing
+                e->setText(text);
+            break;
         }
-        c->setChecked(sm->effectiveFlag(key));
-        c->setEnabled(sm->isEnabled(key));
-        const QString reason = sm->disabledReason(key);
-        c->setToolTip(!sm->isEnabled(key) && !reason.isEmpty() ? reason : d->help);
-        c->setVisible(sm->isVisible(key) && !d->hidden);
-    };
-    fillCombo(m_profile);
-    fillCombo(m_hwaccel);
-    fillCombo(m_audioProfile);
-    syncCheck(m_lumaOnly);
-    syncCheck(m_chapters);
+        case OptionKind::Spin: {
+            auto *sp = static_cast<QSpinBox *>(o.widget);
+            if (d->hasRange)
+                sp->setRange(int(d->min), int(d->max));
+            sp->setSuffix(d->unit.isEmpty() ? QString() : QString(QLatin1Char(' ') + d->unit));
+            sp->setValue(sm->value(o.key).toInt());
+            break;
+        }
+        }
+        if (!o.form)
+            continue; // never shown
+        bool visible = sm->isVisible(o.key) && !d->hidden;
+        if (o.key == QLatin1String("audio_bits"))
+            visible = visible && (codec == QLatin1String("flac") || codec == QLatin1String("pcm"));
+        if (o.kind == OptionKind::Check)
+            o.widget->setVisible(visible);
+        else
+            setFormRowVisible(o.form, o.widget, visible);
+    }
 }
 
 void ExportDialog::setContext(const Context &ctx)

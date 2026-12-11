@@ -416,7 +416,6 @@ void VideoView::paintEvent(QPaintEvent *)
         // Dropout overlay (frame and split layouts).
         if (m_dropouts && m_frame && (m_picture == Picture::Frame || m_picture == Picture::SplitFields)) {
             p.setPen(QPen(QColor(255, 40, 40, 220), std::max(1.5, sy)));
-            const int parityFirst = src.top() % 2 == 0 ? 0 : 1;
             for (int fi = 0; fi < 2; ++fi) {
                 const FieldPtr &field = fi == 0 ? m_frame->first : m_frame->second;
                 if (!field)
@@ -424,19 +423,10 @@ void VideoView::paintEvent(QPaintEvent *)
                 const bool isFirst = field->isFirstField;
                 for (const DropoutSpan &d : field->dropouts) {
                     const int frameLine = (d.fieldLine - 1) * 2 + (isFirst ? 0 : 1);
-                    if (frameLine < src.top() || frameLine >= src.bottom() + 1)
+                    int row = 0, rows = 1;
+                    if (!rowsOfFrameLine(frameLine, &row, &rows))
                         continue;
-                    double y;
-                    if (m_picture == Picture::Frame)
-                        y = frameLine - src.top();
-                    else {
-                        const int rel = frameLine - src.top();
-                        const bool inFirstHalf = (rel % 2 == 0) == (parityFirst == 0) ? (rel % 2 == 0) : false;
-                        const int fieldRow = rel / 2;
-                        const int half = (src.height() + 1) / 2;
-                        y = (isFirst ? fieldRow : half + 4 + fieldRow);
-                        Q_UNUSED(inFirstHalf);
-                    }
+                    const double y = row;
                     const double x0 = std::max(d.startx, src.left()) - src.left();
                     const double x1 = std::min(d.endx, src.right() + 1) - src.left();
                     if (x1 <= x0)
@@ -460,8 +450,9 @@ void VideoView::paintEvent(QPaintEvent *)
             p.drawLine(QPointF(target.left() + m_params.colourBurstEnd * sx, target.top()),
                        QPointF(target.left() + m_params.colourBurstEnd * sx, target.bottom()));
         }
-        if (m_lineMarkerVisible && m_hoverLine >= 0 && m_picture == Picture::Frame) {
-            const double y = m_hoverLine - src.top();
+        int markRow = 0, markRows = 1;
+        if (m_lineMarkerVisible && rowsOfFrameLine(m_hoverLine, &markRow, &markRows)) {
+            const double y = markRow + (markRows - 1) / 2.0; // centre of the rows, as row y + 0.5 below
             if (y >= 0 && y < img.height()) {
                 p.setPen(QPen(QColor(255, 255, 0, 120), 1));
                 p.drawLine(QPointF(target.left(), target.top() + (y + 0.5) * sy),
@@ -511,16 +502,91 @@ void VideoView::paintEvent(QPaintEvent *)
     }
 }
 
+int VideoView::frameLineOfRow(int row) const
+{
+    if (m_image.isNull() || row < 0)
+        return -1;
+    // As layout(): the first field (even frame lines) is fieldImage(parityFirst).
+    const QRect src = sourceRect();
+    const int h = src.height();
+    const int parityFirst = src.top() % 2 == 0 ? 0 : 1;
+    const int firstLines = std::max(1, (h - parityFirst + 1) / 2);
+    auto line = [&](int parity, int fieldRow) {
+        const int r = fieldRow * 2 + parity;
+        return r < h ? src.top() + r : -1;
+    };
+    switch (m_picture) {
+    case Picture::Frame:
+        return row < h ? src.top() + row : -1;
+    case Picture::SplitFields:
+        if (row < firstLines)
+            return line(parityFirst, row);
+        if (row >= firstLines + 4)
+            return line(1 - parityFirst, row - firstLines - 4);
+        return -1; // the gap between the fields
+    case Picture::FirstField:
+        return line(parityFirst, row);
+    case Picture::SecondField:
+        return line(1 - parityFirst, row);
+    case Picture::StretchedField:
+        return line(parityFirst, row / 2);
+    }
+    return -1;
+}
+
+bool VideoView::rowsOfFrameLine(int frameLine, int *row, int *rows) const
+{
+    if (m_image.isNull() || frameLine < 0)
+        return false;
+    const QRect src = sourceRect();
+    const int rel = frameLine - src.top();
+    if (rel < 0 || rel >= src.height())
+        return false;
+    const int parityFirst = src.top() % 2 == 0 ? 0 : 1;
+    const int firstLines = std::max(1, (src.height() - parityFirst + 1) / 2);
+    const bool inFirst = rel % 2 == parityFirst;
+    const int fieldRow = rel / 2;
+    *rows = 1;
+    switch (m_picture) {
+    case Picture::Frame:
+        *row = rel;
+        return true;
+    case Picture::SplitFields:
+        *row = inFirst ? fieldRow : firstLines + 4 + fieldRow;
+        return true;
+    case Picture::FirstField:
+        *row = fieldRow;
+        return inFirst;
+    case Picture::SecondField:
+        *row = fieldRow;
+        return !inFirst;
+    case Picture::StretchedField:
+        *row = fieldRow * 2;
+        *rows = 2;
+        return inFirst;
+    }
+    return false;
+}
+
 int VideoView::frameLineAt(const QPointF &pos) const
 {
-    if (m_picture != Picture::Frame || m_image.isNull())
+    if (m_image.isNull())
         return -1;
     const QImage img = layout();
     const QRectF target = targetRect(img.size());
-    if (!target.contains(pos))
+    if (img.isNull() || !target.contains(pos))
         return -1;
     const int y = int((pos.y() - target.top()) / target.height() * img.height());
-    return sourceRect().top() + y;
+    return frameLineOfRow(std::clamp(y, 0, img.height() - 1));
+}
+
+void VideoView::setMarkedLine(int frameLine)
+{
+    frameLine = std::max(-1, frameLine);
+    if (frameLine == m_hoverLine)
+        return;
+    m_hoverLine = frameLine;
+    update();
 }
 
 void VideoView::mouseMoveEvent(QMouseEvent *event)
@@ -532,10 +598,11 @@ void VideoView::mouseMoveEvent(QMouseEvent *event)
             unsetCursor();
     }
     const int line = frameLineAt(event->position());
-    if (line != m_hoverLine && (event->buttons() & Qt::LeftButton)) {
+    // Dragging picks the line under the cursor; off the picture (or over the
+    // gap between split fields) the line scope and the marker keep theirs.
+    if (line >= 0 && line != m_hoverLine && (event->buttons() & Qt::LeftButton)) {
         m_hoverLine = line;
-        if (line >= 0)
-            emit frameLineClicked(line);
+        emit frameLineClicked(line);
         update();
     }
     if (line >= 0)
@@ -553,10 +620,11 @@ void VideoView::mousePressEvent(QMouseEvent *event)
         return;
     }
     const int line = frameLineAt(event->position());
-    m_hoverLine = line;
-    if (line >= 0)
+    if (line >= 0) {
+        m_hoverLine = line;
         emit frameLineClicked(line);
-    update();
+        update();
+    }
 }
 
 void VideoView::wheelEvent(QWheelEvent *event)

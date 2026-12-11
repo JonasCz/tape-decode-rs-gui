@@ -1,10 +1,11 @@
 // Export window, "Export…" (plan §4.8, §6 M6/M7): output file, range
-// summary, the key export options, audio tracks, progress and cancel; "Add to
+// summary, the export options, audio tracks, progress and cancel; "Add to
 // Job Queue" appends the export to the .tdjobs queue instead (the only
-// queue); the ffmpeg command and log under "Details". The options shown here are bound live to the SettingsModel keys (export_profile,
-// export_hwaccel, audio_profile, export_luma_only, export_chapters), so presets
-// and project files carry them; the rest are in the settings panel ("More
-// export settings…"). The one-shot "Export…" is quickexport::run().
+// queue); the ffmpeg command and log under "Details". The options are the
+// SettingsModel's Export Video / Export Audio settings (not shown in the
+// settings panel), bound live, so presets and project files carry them and
+// Quick Export uses them; the machine-level ones (threads, ffmpeg path,
+// low-space pause) are in Preferences. The one-shot "Export…" is quickexport::run().
 #pragma once
 
 #include <QDialog>
@@ -23,6 +24,7 @@
 class SettingsModel;
 class QCheckBox;
 class QComboBox;
+class QFormLayout;
 class QLineEdit;
 class QLabel;
 class QProgressBar;
@@ -58,13 +60,22 @@ signals:
     // "Add to job queue": the main window turns it into a .tdjobs entry.
     void enqueueRequested(ExportRange range, QString outputPath);
     void viewQueueRequested(); // "View Job Queue": show the Jobs window
-    // "More export settings…": reveal the Export group of the settings panel.
-    void moreSettingsRequested();
 
 protected:
     void closeEvent(QCloseEvent *e) override;
 
 private:
+    enum class OptionKind { Combo, Check, Line, Spin };
+    struct Option
+    {
+        QString key;
+        OptionKind kind;
+        QWidget *widget;
+        QFormLayout *form; // nullptr: kept but never shown
+    };
+    // An editor for a settings key (its object name), added to form.
+    void addOption(QFormLayout *form, const QString &key, const QString &label, OptionKind kind);
+    bool hasOption(const QString &key) const;
     void refresh();
     void browse();
     void start();
@@ -84,11 +95,7 @@ private:
     QLineEdit *m_output;
     QLabel *m_rangeLabel;
     QLabel *m_estimate;
-    QComboBox *m_profile;
-    QComboBox *m_hwaccel;
-    QComboBox *m_audioProfile;
-    QCheckBox *m_lumaOnly;
-    QCheckBox *m_chapters;
+    QVector<Option> m_options;
     QTreeWidget *m_tracks;
     QLabel *m_noTracks;
     QToolButton *m_detailsToggle;

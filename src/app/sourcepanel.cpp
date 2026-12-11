@@ -18,6 +18,7 @@
 #include "app/captureguess.h"
 #include "app/profiles.h"
 #include "settings/spinboxes.h"
+#include "widgets/icons.h"
 
 // A file field that shows the file name (elided in the middle when it does
 // not fit) and the full path in its tooltip; while it has the focus it holds
@@ -241,7 +242,15 @@ SourcePanel::SourcePanel(QWidget *parent) : QWidget(parent)
     m_offset->setSingleStep(1);
     m_offset->setSuffix(tr(" ms"));
     m_offsetLabel = rowlayout::makeLabel(tr("A/V offset"), m_offset);
-    rowlayout::addRow(a, m_offsetLabel, m_offset);
+    // Back to no offset; usable whenever the offset is (with an audio track).
+    m_offsetReset = rowlayout::accessoryButton();
+    m_offsetReset->setIcon(icons::revert());
+    m_offsetReset->setToolTip(tr("Reset the A/V offset to its default (0 ms)"));
+    m_offsetReset->setAccessibleName(tr("Reset A/V offset"));
+    m_offsetReset->setEnabled(false);
+    rowlayout::addRow(a, m_offsetLabel, m_offset, m_offsetReset);
+    connect(m_offsetReset, &QToolButton::clicked, this, [this] { m_offset->setValue(0); });
+    m_offset->installEventFilter(this); // the button follows its enabled state
 
     // The last-used format and rate, until a file name says otherwise.
     QSettings s;
@@ -471,6 +480,13 @@ void SourcePanel::setCaptureOpen(bool open)
         w->setEnabled(open);
     updateRowsVisible();
     updateSummary();
+}
+
+bool SourcePanel::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_offset && event->type() == QEvent::EnabledChange)
+        m_offsetReset->setEnabled(m_offset->isEnabled());
+    return QWidget::eventFilter(watched, event);
 }
 
 void SourcePanel::reveal()

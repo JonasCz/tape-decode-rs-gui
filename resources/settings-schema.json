@@ -6,7 +6,7 @@
   "type": "bool",
   "default": false,
   "consumer": "preview",
-  "help": "Preview without chroma decoding: faster, for finding a spot or checking sync. Never applied to the export (that is Export Video ▸ Luma-only export)."
+  "help": "Preview without chroma decoding: faster, for finding a spot or checking sync. Never applied to the export (that is Luma only in the Export window)."
  },
  {
   "key": "preview_chroma_2d",
@@ -715,21 +715,19 @@
  },
  {
   "key": "audio_bits",
-  "label": "PCM bit depth",
+  "label": "Bit depth",
   "group": "audio",
   "type": "enum",
   "default": "24",
   "consumer": "audio",
-  "help": "Bit depth of the PCM stream piped to ffmpeg.",
+  "help": "Sample depth of FLAC and PCM audio (also the depth of the PCM piped to ffmpeg). AAC does not use it. Projects from older versions: 32-bit reads as 24-bit (ffmpeg wrote FLAC at 24 bits anyway).",
   "choices": [
    "16",
-   "24",
-   "32"
+   "24"
   ],
   "choice_labels": {
    "16": "16-bit",
-   "24": "24-bit",
-   "32": "32-bit"
+   "24": "24-bit"
   }
  },
  {
@@ -739,19 +737,17 @@
   "type": "enum",
   "default": "auto",
   "consumer": "audio",
-  "help": "auto = the export profile's audio profile.",
+  "help": "Auto = the export profile's codec (FLAC for ffv1; PCM for ProRes, v210, v410, j2k and d10; AAC for H.264, H.265 and AV1). Bit depth applies to FLAC and PCM. Older projects' PCM 16-bit / PCM 24-bit read as PCM with that bit depth.",
   "choices": [
    "auto",
    "flac",
-   "pcm_16",
-   "pcm_24",
+   "pcm",
    "aac"
   ],
   "choice_labels": {
    "auto": "Auto (export profile's)",
    "flac": "FLAC",
-   "pcm_16": "PCM 16-bit",
-   "pcm_24": "PCM 24-bit",
+   "pcm": "PCM (uncompressed)",
    "aac": "AAC"
   }
  }
