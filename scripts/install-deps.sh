@@ -95,8 +95,10 @@ case "$(uname -s)" in
         export HOMEBREW_NO_AUTO_UPDATE="${HOMEBREW_NO_AUTO_UPDATE:-1}"
         export HOMEBREW_NO_INSTALL_CLEANUP=1
         export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-        # nasm: x86_64 ffmpeg only; x264/x265: the GPL ffmpeg build
-        formulae=(cmake ninja nasm pkgconf qt fftw libsndfile libsamplerate x264 x265 xz)
+        # nasm: x86_64 ffmpeg only; x264/x265: the GPL ffmpeg build. Qt: only the modules used
+        # (qtbase: Core Gui Widgets Concurrent Network Sql Test; qttools: macdeployqt), not the
+        # "qt" formula, which pulls in all of Qt (WebEngine, Qt 3D, ...)
+        formulae=(cmake ninja nasm pkgconf qtbase qtmultimedia qtsvg qttools fftw libsndfile libsamplerate x264 x265 xz)
         for f in "${formulae[@]}"; do
             brew list --formula "${f}" >/dev/null 2>&1 || brew install --formula "${f}"
         done

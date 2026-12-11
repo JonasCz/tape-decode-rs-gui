@@ -22,7 +22,7 @@
 #
 # The package is not notarised, so Gatekeeper asks for confirmation when it was downloaded.
 # Needs the Xcode Command Line Tools (pkgbuild, productbuild, codesign, otool), Homebrew's Qt
-# (macdeployqt).
+# (macdeployqt, from qttools).
 #
 # Usage:
 #   scripts/package-macos.sh [--skip-build] [--skip-tests] [--build-dir DIR]
@@ -66,9 +66,9 @@ for tool in pkgbuild productbuild codesign ditto otool plutil install_name_tool;
 done
 MACDEPLOYQT="$(command -v macdeployqt 2>/dev/null || true)"
 if [[ -z "${MACDEPLOYQT}" ]] && command -v brew >/dev/null 2>&1; then
-    MACDEPLOYQT="$(brew --prefix qt)/bin/macdeployqt"
+    MACDEPLOYQT="$(brew --prefix qttools)/bin/macdeployqt"
 fi
-[[ -x "${MACDEPLOYQT}" ]] || die "macdeployqt not found (brew install qt)"
+[[ -x "${MACDEPLOYQT}" ]] || die "macdeployqt not found (brew install qttools)"
 
 [[ -n "${BUILD_DIR}" ]] || BUILD_DIR="${ROOT}/build/${PLATFORM}/cmake"
 OUT="${ROOT}/build/${PLATFORM}/installer"
