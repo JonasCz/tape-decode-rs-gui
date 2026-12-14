@@ -80,8 +80,10 @@ else
     CMAKE_ARGS+=("-DTDGUI_RUST_TARGET_CPU=")
 fi
 if [[ "${OS}" == macos ]] && command -v brew >/dev/null 2>&1; then
-    # Homebrew's Qt, FFTW etc. are keg-only or outside the default search path
-    CMAKE_ARGS+=("-DCMAKE_PREFIX_PATH=$(brew --prefix qtbase);$(brew --prefix)")
+    # Homebrew's Qt, FFTW etc. are outside the default search path. Not $(brew --prefix qtbase):
+    # Qt6Config.cmake looks for components next to itself, and the split Qt formulae
+    # (qtmultimedia, qtsvg) are only together in the linked $(brew --prefix)/lib/cmake.
+    CMAKE_ARGS+=("-DCMAKE_PREFIX_PATH=$(brew --prefix)")
 fi
 
 step "Configuring (${CONFIG}, ${PLATFORM}) in ${BUILD_DIR}"
