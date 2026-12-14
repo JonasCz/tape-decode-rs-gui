@@ -106,7 +106,8 @@ impl Session {
     /// Open a session for showing RF sample `target`: the decoder starts
     /// `warmup` samples earlier (so it has locked on and the field order is
     /// established by `target`), and fields starting before `target` are
-    /// dropped. `seq_no` counts the delivered fields only.
+    /// dropped. `seq_no` counts the delivered fields only, from 2 when the first
+    /// one is a second field (see [`Session::next`]).
     pub fn open_seek(
         source: &SourceDesc,
         spec: &Spec,
@@ -155,6 +156,15 @@ impl Session {
                 };
                 if field.info.file_loc < self.min_file_loc {
                     continue;
+                }
+                // A seek can drop a frame's first field and deliver its second
+                // field first. The NTSC colour framing (second-colour-frame
+                // inversion, fieldPhaseID) groups seq_no (1,2), (3,4), ...
+                // while frames pair (first, second) fields, so number that
+                // field 2: first fields stay odd, as in a decode from the
+                // start (which begins at a first field).
+                if self.emitted == 0 && !field.info.is_first_field {
+                    self.emitted = 1;
                 }
                 self.emitted += 1;
                 field.set_sequence_position(self.emitted);

@@ -821,7 +821,8 @@ fn check_same_rate(source: &td_source, spec: &td_spec) -> Result<()> {
 /// long stretches without fields); `cancel` (may be NULL) is triggered
 /// (checked before every input chunk, about one field of samples); or the
 /// input ended (`td_session_eof`). Fields decoded beyond `max_fields` are kept
-/// for the next call. Fields are numbered `seq_no` 1, 2, ... per session.
+/// for the next call. Fields are numbered `seq_no` 1, 2, ... per session (from 2 when the
+/// first one is a second field, so first fields keep odd numbers).
 #[no_mangle]
 pub unsafe extern "C" fn td_session_next(
     session: *mut td_session,
