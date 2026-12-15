@@ -26,8 +26,11 @@ add_test(NAME hifi_rust
 set(_hifi_env "CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/cargo-hifi-tests")
 get_filename_component(_cargo_dir "${TDGUI_CARGO}" DIRECTORY)
 if(EXISTS "${_cargo_dir}/rustc${CMAKE_EXECUTABLE_SUFFIX}")
-    list(APPEND _hifi_env "RUSTC=${_cargo_dir}/rustc${CMAKE_EXECUTABLE_SUFFIX}")
+    list(APPEND _hifi_env "RUSTC=${_cargo_dir}/rustc${CMAKE_EXECUTABLE_SUFFIX}"
+         "RUSTDOC=${_cargo_dir}/rustdoc${CMAKE_EXECUTABLE_SUFFIX}")
 endif()
 set_tests_properties(hifi_rust PROPERTIES
     ENVIRONMENT "${_hifi_env}"
     TIMEOUT 1800)
+
+tdgui_test_environment()

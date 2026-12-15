@@ -77,7 +77,7 @@ resolve_ffmpeg() {
 # The GPL text for the installers' licence pages: the repository's LICENSE (GPL-3.0-or-later).
 license_file() {
     if [[ -f "${ROOT}/LICENSE" ]]; then echo "${ROOT}/LICENSE"
-    elif [[ -f "${ROOT}/third_party/tape-decode-rs/COPYING" ]]; then echo "${ROOT}/third_party/tape-decode-rs/COPYING"
+    elif [[ -f "${ROOT}/rust/tape-decode/COPYING" ]]; then echo "${ROOT}/rust/tape-decode/COPYING"
     elif [[ -f /usr/share/common-licenses/GPL-3 ]]; then echo /usr/share/common-licenses/GPL-3
     else die "no LICENSE file in the repository root (the GPL-3.0 text is needed for the installer)"; fi
 }

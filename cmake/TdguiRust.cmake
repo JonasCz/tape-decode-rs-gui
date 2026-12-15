@@ -15,6 +15,15 @@
 #
 # Exposes: TDGUI_CORE_FLAVORS (list of file-name suffixes, "" = plain), TDGUI_CORE_OUTPUT_DIR,
 # the target `tdgui_core_all` and the generated header tdgui_core_dyn.h (cmake/GenCoreApi.cmake).
+# A build directory configured with another toolchain than the build scripts ask for now
+# (RUSTUP_TOOLCHAIN) would keep it: Corrosion caches its choice.
+if(DEFINED CACHE{Rust_TOOLCHAIN} AND NOT "$ENV{RUSTUP_TOOLCHAIN}" STREQUAL "")
+    string(FIND "$CACHE{Rust_TOOLCHAIN}-" "$ENV{RUSTUP_TOOLCHAIN}-" _pos)
+    if(NOT _pos EQUAL 0)
+        set(Rust_TOOLCHAIN "$ENV{RUSTUP_TOOLCHAIN}")
+    endif()
+endif()
+
 include(FetchContent)
 FetchContent_Declare(Corrosion
     GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
@@ -24,6 +33,11 @@ FetchContent_MakeAvailable(Corrosion)
 # Corrosion is only used for its toolchain discovery (Rust_CARGO, Rust_COMPILER, Rust_CARGO_TARGET).
 list(APPEND CMAKE_MODULE_PATH "${corrosion_SOURCE_DIR}/cmake")
 find_package(Rust REQUIRED)
+# The decoder's std::simd code needs a nightly compiler; with any other it builds its scalar code.
+execute_process(COMMAND "${Rust_COMPILER}" --version OUTPUT_VARIABLE _rustc_version OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _rustc_version MATCHES "nightly")
+    message(WARNING "${_rustc_version} is not a nightly compiler: the decoder will be 15-20 % slower")
+endif()
 
 set(TDGUI_RUST_TARGET_CPU "" CACHE STRING
     "Build a single core with this Rust -C target-cpu (e.g. native) instead of the v2 + v3 pair")
@@ -115,11 +129,12 @@ add_custom_target(tdgui_core_all DEPENDS ${_core_targets})
 # The application calls the core through function pointers (tdgui_core_dyn.h, generated from
 # the cbindgen header once the first flavour has been built).
 set(TDGUI_CORE_DYN_HEADER "${CMAKE_BINARY_DIR}/generated/tdgui_core_dyn.h")
-add_custom_command(
-    OUTPUT "${TDGUI_CORE_DYN_HEADER}"
+# Runs in every build, after cargo, which may just have rewritten the cbindgen header; the
+# script leaves an unchanged output alone.
+add_custom_target(tdgui_core_dyn
     COMMAND ${CMAKE_COMMAND} "-DIN=${TDGUI_CORE_HEADER}" "-DOUT=${TDGUI_CORE_DYN_HEADER}"
             -P "${CMAKE_SOURCE_DIR}/cmake/GenCoreApi.cmake"
-    DEPENDS tdgui_core_all "${CMAKE_SOURCE_DIR}/cmake/GenCoreApi.cmake"
+    BYPRODUCTS "${TDGUI_CORE_DYN_HEADER}"
     COMMENT "Generating tdgui_core_dyn.h"
     VERBATIM)
-add_custom_target(tdgui_core_dyn DEPENDS "${TDGUI_CORE_DYN_HEADER}")
+add_dependencies(tdgui_core_dyn tdgui_core_all)

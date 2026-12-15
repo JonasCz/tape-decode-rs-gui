@@ -1,15 +1,8 @@
-// UPSTREAM-PROVENANCE (tdgui; stripped by scripts/upstream-diff.sh)
-// Upstream: third_party/tape-decode-rs/crates/tape-decode-cli/src/metadata.rs
-// Upstream commit: a2206f011e35135526e9cb42c01570e5eb7ed42c
-// Local changes (each marked `// LOCAL:`):
-//   - none
-// See docs/UPSTREAM.md.
-// END-PROVENANCE
 //! TBC sidecar metadata: the structures serialized into the `.tbc.json`
 //! document and the conversion from a decoder's per-run metadata.
 
-use serde::{Deserialize, Serialize};
-use tape_decode::{DecoderMetadata, FieldInfoEntry};
+use serde::Serialize;
+use tape_decode::DecoderMetadata;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,16 +11,7 @@ pub(crate) struct TbcMetadata {
     video_parameters: VideoParameters,
 }
 
-/// Full metadata, including the per-field array, as read back from a sidecar.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct TbcMetadataFull {
-    pub(crate) fields: Vec<FieldInfoEntry>,
-    pub(crate) pcm_audio_parameters: PcmAudioParameters,
-    pub(crate) video_parameters: VideoParameters,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PcmAudioParameters {
     pub(crate) bits: usize,
@@ -36,7 +20,7 @@ pub(crate) struct PcmAudioParameters {
     pub(crate) sample_rate: usize,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VideoParameters {
     pub(crate) number_of_sequential_fields: usize,
@@ -48,8 +32,6 @@ pub(crate) struct VideoParameters {
     pub(crate) sample_rate: f64,
     pub(crate) black_16b_ire: f64,
     pub(crate) white_16b_ire: f64,
-    // Absent from older sidecars.
-    #[serde(default)]
     pub(crate) blanking_16b_ire: Option<f64>,
     pub(crate) field_height: usize,
     pub(crate) colour_burst_start: i64,

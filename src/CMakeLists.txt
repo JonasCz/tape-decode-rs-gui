@@ -30,7 +30,6 @@ qt_add_library(tdgui-app STATIC
     export/ffmpegsink.cpp export/ffmpegsink.h
     engine/playback.cpp engine/playback.h
     engine/previewengine.cpp engine/previewengine.h
-    engine/storageinfo.cpp engine/storageinfo.h
     engine/tdcore.cpp engine/tdcore.h
     engine/tdcoreloader.cpp engine/tdcoreloader.h
     jobs/jobqueue.cpp jobs/jobqueue.h

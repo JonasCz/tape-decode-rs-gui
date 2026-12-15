@@ -46,9 +46,10 @@ QVector<FramePtr> makeFrames(const VideoParams &vp, int count)
             f->fieldPhaseId = ((i * 2 + k) % 8) + 1;
             f->syncConf = 100;
             f->fileLoc = quint64(f->seqNo) * 800000;
-            f->luma.resize(vp.fieldWidth * vp.fieldHeight);
-            for (auto &s : f->luma)
+            QVector<quint16> luma(vp.fieldWidth * vp.fieldHeight);
+            for (auto &s : luma)
                 s = quint16(20000 + rng.bounded(20000));
+            f->luma = luma;
             if (k == 0 && i % 2 == 0)
                 f->dropouts.append(DropoutSpan { 100, 300, 340 });
             fields[k] = f;

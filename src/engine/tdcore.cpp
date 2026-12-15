@@ -33,9 +33,11 @@ QByteArray takeBytes(char *s)
     return out;
 }
 
+// Takes over `f`: the samples stay where the core has them.
 FieldPtr convertField(td_field *f)
 {
     auto d = std::make_shared<FieldData>();
+    d->decoded = std::shared_ptr<const td_field>(f, [](const td_field *p) { td_field_free(const_cast<td_field *>(p)); });
     const td_field_meta info = td_field_info(f);
     d->fileLoc = info.file_loc;
     d->seqNo = int(info.seq_no);
@@ -49,23 +51,14 @@ FieldPtr convertField(td_field *f)
     d->wSnr = info.w_snr;
     size_t len = 0;
     const uint16_t *luma = td_field_luma(f, &len);
-    if (luma && len) {
-        d->luma.resize(int(len));
-        memcpy(d->luma.data(), luma, len * sizeof(uint16_t));
-    }
+    d->luma = FieldSamples(d->decoded, luma, qsizetype(len));
     const uint16_t *chroma = td_field_chroma(f, &len);
-    if (chroma && len) {
-        d->chroma.resize(int(len));
-        memcpy(d->chroma.data(), chroma, len * sizeof(uint16_t));
-    }
+    d->chroma = FieldSamples(d->decoded, chroma, qsizetype(len));
     d->dropouts.reserve(int(info.dropout_count));
-    for (size_t i = 0; i < info.dropout_count; ++i) {
-        uint32_t line = 0, sx = 0, ex = 0;
-        if (td_field_dropouts(f, i, &line, &sx, &ex))
-            d->dropouts.push_back({int(line), int(sx), int(ex)});
-    }
+    td_dropout run;
+    for (size_t i = 0; i < info.dropout_count && td_field_dropout(f, i, &run); ++i)
+        d->dropouts.push_back({int(run.field_line), int(run.startx), int(run.endx)});
     d->infoJson = takeBytes(td_field_info_json(f));
-    td_field_free(f);
     return d;
 }
 
@@ -195,7 +188,6 @@ QByteArray profileDefaultsJson(const QString &profile)
 Cancel::Cancel() : m_handle(td_cancel_new()) {}
 Cancel::~Cancel() { td_cancel_free(m_handle); }
 void Cancel::trigger() { td_cancel_trigger(m_handle); }
-void Cancel::reset() { td_cancel_reset(m_handle); }
 bool Cancel::isTriggered() const { return td_cancel_is_triggered(m_handle); }
 
 // --- Source ---
@@ -299,146 +291,126 @@ QByteArray Spec::tbcJson(const QVector<QByteArray> &fieldInfoJson) const
     return takeBytes(td_tbc_json(m_handle, arr.constData(), nullptr));
 }
 
-// --- Session ---
+// --- Stream ---
 
-// --- Tap ---
-
-TapPtr Tap::open(const SourcePtr &source, quint64 startSample, quint64 budgetBytes)
-{
-    td_tap *h = source ? td_tap_new(source->handle(), startSample, budgetBytes) : nullptr;
-    if (!h)
-        return nullptr;
-    TapPtr t(new Tap);
-    t->m_handle = h;
-    t->m_source = source;
-    return t;
-}
-
-quint64 Tap::leadSamples()
-{
-    return TD_TAP_LEAD_SAMPLES;
-}
-
-Tap::~Tap()
-{
-    td_tap_free(m_handle);
-}
-
-void Tap::setHorizon(quint64 sample) { td_tap_set_horizon(m_handle, sample); }
-void Tap::setReserve(quint64 sample) { td_tap_set_reserve(m_handle, sample, true); }
-void Tap::clearReserve() { td_tap_set_reserve(m_handle, 0, false); }
-void Tap::stop() { td_tap_stop(m_handle); }
-
-Tap::Info Tap::info() const
-{
-    // quint64 is unsigned long long; uint64_t is unsigned long on LP64 Linux
-    uint64_t start = 0, frontier = 0, bytes = 0;
-    Info i;
-    i.ended = td_tap_info(m_handle, &start, &frontier, &bytes);
-    i.start = start;
-    i.frontier = frontier;
-    i.bufferedBytes = bytes;
-    return i;
-}
-
-// --- Session ---
-
-std::unique_ptr<Session> Session::open(const SourcePtr &source, const SpecPtr &spec, quint64 startSample, QString *error,
-                                       const TapPtr &tap, const Cancel *cancel)
+std::unique_ptr<Stream> Stream::open(const SourcePtr &source, const SpecPtr &spec, quint64 start, quint64 end,
+                                     int threads, const CancelPtr &cancel, QString *error)
 {
     char *err = nullptr;
-    // With a cancel, the session's own reads from the disk stop too once it is raised.
-    td_session *h = tap || cancel ? td_session_open_tap(source->handle(), spec->handle(), tap ? tap->handle() : nullptr,
-                                                        startSample, cancel ? cancel->handle() : nullptr, &err)
-                                  : td_session_open(source->handle(), spec->handle(), startSample, &err);
+    td_stream *h = td_stream_open(source->handle(), spec->handle(), start, end, threads,
+                                  cancel ? cancel->handle() : nullptr, &err);
     if (!h) {
         const QString e = takeString(err);
         if (error)
             *error = e;
         return nullptr;
     }
-    std::unique_ptr<Session> s(new Session);
+    std::unique_ptr<Stream> s(new Stream);
     s->m_handle = h;
-    s->m_source = source;
-    s->m_spec = spec;
-    s->m_tap = tap;
     return s;
 }
 
-Session::~Session()
+Stream::~Stream()
 {
-    if (m_handle)
-        td_session_free(m_handle);
+    td_stream_free(m_handle);
 }
 
-DecodeChunk Session::next(int maxFields, quint64 maxSamples, const Cancel *cancel)
+DecodeChunk Stream::next(int maxFields, quint64 maxSamples)
 {
     DecodeChunk out;
     std::vector<td_field *> buf(size_t(std::max(1, maxFields)), nullptr);
     char *err = nullptr;
-    const int n = td_session_next(m_handle, buf.data(), maxFields, maxSamples, cancel ? cancel->handle() : nullptr, &err);
+    const int n = td_stream_next(m_handle, buf.data(), int(buf.size()), maxSamples, &err);
     if (n < 0) {
         out.error = true;
         out.errorText = takeString(err);
     }
     for (int i = 0; i < n; ++i)
         out.fields.push_back(convertField(buf[size_t(i)]));
-    out.position = td_session_position(m_handle);
-    out.eof = td_session_eof(m_handle);
+    out.position = td_stream_position(m_handle);
+    out.eof = td_stream_eof(m_handle);
     return out;
 }
 
-quint64 Session::position() const
+quint64 Stream::position() const
 {
-    return td_session_position(m_handle);
+    return td_stream_position(m_handle);
 }
 
-// --- Export ---
+// --- TbcWriter ---
 
-std::unique_ptr<ExportDecode> ExportDecode::open(const SourcePtr &source, const SpecPtr &spec, quint64 inSample,
-                                                 quint64 outSample, int threads, int distance, QString *error)
+std::unique_ptr<TbcWriter> TbcWriter::open(const QString &base, const SpecPtr &spec, QString *error)
 {
     char *err = nullptr;
-    td_export *h = td_export_open(source->handle(), spec->handle(), inSample, outSample, threads, distance, &err);
+    td_tbc_writer *h = td_tbc_writer_open(base.toUtf8().constData(), spec->handle(), &err);
     if (!h) {
-        const QString e = takeString(err);
-        if (error)
-            *error = e;
+        *error = takeString(err);
         return nullptr;
     }
-    std::unique_ptr<ExportDecode> s(new ExportDecode);
-    s->m_handle = h;
-    s->m_source = source;
-    s->m_spec = spec;
-    return s;
+    std::unique_ptr<TbcWriter> w(new TbcWriter);
+    w->m_handle = h;
+    return w;
 }
 
-ExportDecode::~ExportDecode()
+TbcWriter::~TbcWriter()
 {
-    if (m_handle)
-        td_export_free(m_handle);
+    td_tbc_writer_free(m_handle);
 }
 
-DecodeChunk ExportDecode::next(int maxFields, const Cancel *cancel)
+bool TbcWriter::write(const FieldPtr &field, QString *error)
 {
-    DecodeChunk out;
-    std::vector<td_field *> buf(size_t(std::max(1, maxFields)), nullptr);
     char *err = nullptr;
-    const int n = td_export_next(m_handle, buf.data(), maxFields, cancel ? cancel->handle() : nullptr, &err);
-    if (n < 0) {
-        out.error = true;
-        out.errorText = takeString(err);
-    }
-    for (int i = 0; i < n; ++i)
-        out.fields.push_back(convertField(buf[size_t(i)]));
-    out.position = td_export_position(m_handle);
-    out.eof = td_export_eof(m_handle);
-    return out;
+    if (td_tbc_writer_write(m_handle, field->decoded.get(), &err))
+        return true;
+    *error = takeString(err);
+    return false;
 }
 
-quint64 ExportDecode::position() const
+// --- Frame cache files ---
+
+bool writeFrameFile(const QString &path, const FieldPtr &first, const FieldPtr &second, qint64 *bytes)
 {
-    return td_export_position(m_handle);
+    td_field_view views[2];
+    std::vector<td_dropout> runs[2];
+    size_t count = 0;
+    for (const FieldPtr &f : {first, second}) {
+        if (!f)
+            continue;
+        for (const DropoutSpan &d : f->dropouts)
+            runs[count].push_back({uint32_t(d.fieldLine), uint32_t(d.startx), uint32_t(d.endx)});
+        td_field_view &v = views[count];
+        v = {};
+        v.meta.file_loc = f->fileLoc;
+        v.meta.seq_no = uint64_t(f->seqNo);
+        v.meta.is_first_field = f->isFirstField;
+        v.meta.detected_first_field = f->isFirstField;
+        v.meta.is_duplicate_field = f->isDuplicateField;
+        v.meta.sync_conf = f->syncConf;
+        v.meta.field_phase_id = f->fieldPhaseId;
+        v.meta.burst_start_line = f->burstStartLine;
+        v.meta.decode_faults = f->decodeFaults;
+        v.meta.b_psnr = f->bPsnr;
+        v.meta.w_snr = f->wSnr;
+        v.meta.dropout_count = runs[count].size();
+        v.luma = f->luma.constData();
+        v.luma_len = size_t(f->luma.size());
+        v.chroma = f->chroma.constData();
+        v.chroma_len = size_t(f->chroma.size());
+        v.dropouts = runs[count].data();
+        v.info_json = f->infoJson.constData();
+        ++count;
+    }
+    *bytes = td_cache_write(path.toUtf8().constData(), views, count, nullptr);
+    return *bytes >= 0;
+}
+
+bool readFrameFile(const QString &path, FieldPtr *first, FieldPtr *second)
+{
+    td_field *fields[2] = {};
+    const int n = td_cache_read(path.toUtf8().constData(), fields, nullptr);
+    *first = n > 0 ? convertField(fields[0]) : nullptr;
+    *second = n > 1 ? convertField(fields[1]) : nullptr;
+    return n > 0;
 }
 
 // --- HiFi ---

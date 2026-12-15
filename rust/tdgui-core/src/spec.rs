@@ -2,18 +2,17 @@
 //! `DecodeRequest` → `DecoderSpec` (plan §3.3, §4.7).
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use tape_decode::{ColorSystem, DecodeRequest, DecoderMetadata, DecoderSpec, LineSystem};
 
-use crate::cli::{build_request, resolve_profile, run_secam_calibration, wants_secam_calibration};
 use crate::metadata::metadata_to_tbc;
 use crate::options::DecodeArgs;
-use crate::profiles::{flatten_profile, profile_names};
+use crate::profiles::{flatten_profile, load_profile, load_profile_file, profile_names};
+use crate::request::{build_request, calibrate_secam, wants_secam_calibration};
 use crate::source::SourceDesc;
-use crate::spec_metadata::metadata_for_request;
 
 /// Profile and decode-independent facts about the output, known as soon as the
 /// spec is built.
@@ -37,10 +36,10 @@ pub struct Spec {
     pub spec: Arc<DecoderSpec>,
     pub rf_hz: f64,
     pub info: VideoInfo,
-    /// Whether `--secam-servo-passes 2` calibration applies.
-    pub needs_secam_calibration: bool,
-    /// The calibrated spec for preview sessions, computed once on first use.
-    preview_calibrated: Mutex<Option<Arc<DecoderSpec>>>,
+    /// Whether the two-pass SECAM servo (`secam_servo_passes` 2) applies.
+    needs_secam_calibration: bool,
+    /// The calibrated spec, made by the first decode.
+    calibrated: Mutex<Option<Arc<DecoderSpec>>>,
 }
 
 /// Resolve a profile name, or a path to a profile JSON file when the argument
@@ -48,11 +47,11 @@ pub struct Spec {
 pub fn load_profile_arg(profile: &str) -> Result<tape_decode::DecodeProfile> {
     let names = profile_names()?;
     if names.iter().any(|name| name == profile) {
-        return resolve_profile(Some(profile), None);
+        return load_profile(profile);
     }
     let path = Path::new(profile);
     if path.is_file() || profile.ends_with(".json") {
-        return resolve_profile(None, Some(path));
+        return load_profile_file(path);
     }
     anyhow::bail!("unknown profile: {profile}")
 }
@@ -82,7 +81,7 @@ impl Spec {
         let needs_secam_calibration = wants_secam_calibration(&args, &request, &spec);
         let sys = &request.decode_profile.sys_params;
         let info = VideoInfo {
-            metadata: metadata_for_request(&request),
+            metadata: spec.metadata(),
             color_system: match sys.color_system {
                 ColorSystem::Ntsc => "NTSC",
                 ColorSystem::Pal => "PAL",
@@ -103,58 +102,31 @@ impl Spec {
             rf_hz: source.rf_hz,
             info,
             needs_secam_calibration,
-            preview_calibrated: Mutex::new(None),
+            calibrated: Mutex::new(None),
         })
     }
 
-    /// Calibrate the SECAM servo at `start_offset` like the CLI's
-    /// `--secam-servo-passes 2` does at `--offset` (opening its own reader), or
-    /// return the plain spec when no calibration applies.
-    pub fn calibrated_at(
-        &self,
-        source: &SourceDesc,
-        start_offset: u64,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<Arc<DecoderSpec>> {
+    /// The spec to decode with: `self.spec`, or with the two-pass SECAM servo
+    /// the one calibrated where the first decode with this spec started (at
+    /// `start`, if this is it).
+    pub fn calibrated(&self, source: &SourceDesc, start: u64, stop: &Arc<AtomicBool>) -> Result<Arc<DecoderSpec>> {
         if !self.needs_secam_calibration {
             return Ok(Arc::clone(&self.spec));
         }
-        let mut reader = source.open_reader()?;
-        let (_, spec) = run_secam_calibration(
-            self.request.clone(),
-            Arc::clone(&self.spec),
-            &mut reader,
-            start_offset,
-            cancel,
-        )?;
-        Ok(spec)
-    }
-
-    /// The spec preview sessions use: calibrated once, at the first session's
-    /// start, when SECAM two-pass calibration applies.
-    pub fn preview_spec(
-        &self,
-        source: &SourceDesc,
-        start_offset: u64,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<Arc<DecoderSpec>> {
-        if !self.needs_secam_calibration {
-            return Ok(Arc::clone(&self.spec));
-        }
-        let mut cached = self.preview_calibrated.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(spec) = cached.as_ref() {
+        let mut calibrated = self.calibrated.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(spec) = calibrated.as_ref() {
             return Ok(Arc::clone(spec));
         }
-        let spec = self.calibrated_at(source, start_offset, cancel)?;
-        if !cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
-            *cached = Some(Arc::clone(&spec));
+        let mut reader = source.open_reader_cancellable(Some(Arc::clone(stop)))?;
+        let spec = calibrate_secam(&self.request, &self.spec, &mut reader, start, stop)?;
+        if !stop.load(Ordering::Relaxed) {
+            *calibrated = Some(Arc::clone(&spec));
         }
         Ok(spec)
     }
 
     /// A complete `.tbc.json` document for `fields_json_array` (a JSON array of
-    /// field objects as `td_field_info_json` writes them), byte-identical to the
-    /// CLI's when the fields are.
+    /// field objects as `td_field_info_json` writes them).
     pub fn tbc_json(&self, fields_json_array: &str) -> Result<String> {
         let fields = fields_json_array.trim();
         let parsed: Vec<serde::de::IgnoredAny> =
@@ -171,7 +143,7 @@ impl Spec {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::source::InputFormat;
 

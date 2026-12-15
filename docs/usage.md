@@ -234,7 +234,7 @@ Some settings disable or hide others, with the reason shown in the help box:
 |---|---|
 | RF & Demodulation, Sync & Time Base, Chroma Demodulation, Dropout Detection (decoder options) | The decoder is rebuilt in the background (after a 350 ms pause), playback stops and the preview re-seeks: the picture is re-decoded from RF, about 0.2 to 0.5 s. A message in the transport bar names what was applied (*Applied: Sharpness = 10, Chroma AFC = Off*; the tooltip has the options JSON); an invalid combination is reported there and the old decoder stays. |
 | Colour Decoding, Framing & Cropping, Dropout Correction, Preview | Only the chroma stage re-runs on the cached fields: near-instant. |
-| Preferences: buffer before playing, preview threads | Applied immediately to the frames decoded ahead and the worker count. |
+| Preferences: buffer before playing, decode threads | Applied immediately: decoding goes on after the frames decoded ahead. |
 | Preferences: decoded frame cache | Applied immediately (see [Decoded frame cache](#decoded-frame-cache)). |
 | Export window options | Used when the export is started. |
 
@@ -258,10 +258,10 @@ audio tracks or the Preferences.
 ### Preferences
 
 *Preferences…* (*Edit ▸ Preferences…*, `Ctrl+,`; on macOS in the application menu) holds the settings of this computer rather than of
-a capture, on tabs: *Preview & Playback* (preview decode threads, the buffer before playing, seek refinement,
-sequential input read-ahead),
+a capture, on tabs: *Preview & Playback* (the buffer before playing, seek refinement),
 *Frame Cache* (the decoded frame cache), *Project* (autosave) and *Export* (the ffmpeg executable, the export
-decode / chroma / ffmpeg threads, the decode worker spacing and the free space below which an export pauses).
+chroma / ffmpeg threads and the free space below which an export pauses) and *General* (decode threads, the
+update check).
 The help text under the tabs describes the setting under the mouse or with the focus. They apply at once, are remembered separately and are not part of presets; *Reset All*
 leaves them alone (*Restore Defaults* in the dialog resets them). Projects still record them, so queued export
 jobs use them, but opening a project does not change them. `--set` sets them too.
@@ -401,40 +401,17 @@ is the bPSNR of the decoded fields (switch it off in *View*).
 
 A seek starts a decoder a few fields (3) before the target so it can lock on, discards earlier fields and
 shows the first frame at or after the target. Further frames are decoded ahead in the background, paused or
-playing, by the main decoder first and then by helper sessions on staggered segments ahead of the position
-(*Preview threads*). How many is set by *Buffer before playing* (below): the frames Play needs to play that
+playing, by the same decoder, which uses *Decode threads* (Preferences ▸ *General*, default 6; the output does
+not depend on it) while the other cores render its frames. It reads the capture strictly forward, with one reader,
+so hard disks work well too. How many is set by *Buffer before playing* (below): the frames Play needs to play that
 many seconds without running dry, at least 2 s of frames (when the buffer is that long) plus a few more, so
 these frames are both the stepping cache and the playback buffer. Stepping forward uses the cache; stepping back uses cached frames, or seeks one field
 before.
 
-### Captures on a hard disk (sequential input read-ahead)
-
-With many preview threads, each decoder would read its own place of the capture: on a hard disk (a spinning
-drive) the head then jumps between up to *Preview threads* places, the disk delivers a fraction of its speed and
-seeks take seconds. With **Sequential input read-ahead** (Preferences ▸ *Preview & Playback*) on, a seek
-instead starts one reader that seeks once, to a little before the target, and reads the capture strictly
-forward into memory, as far as the buffer before playing needs; the main decoder and the helper sessions all
-take their input from that memory (a decoder waits for samples not read yet) and never touch the file
-themselves. When the buffer is full the reader stops too; when playback moves on it continues where it was,
-without seeking again. A seek elsewhere stops it at once and starts a new one. The seek-refinement pass, which
-starts before the target, still reads on its own.
-
-- **Auto** (default): on when the capture is on a rotational drive. The drive type is detected when a capture
-  is opened (Windows: the seek penalty the volume's disk reports; Linux: the disk's queue/rotational;
-  network shares, macOS and drives that do not say: treated as SSD, off).
-- **On** / **Off**: always / never. Off is the right choice for SSDs and fast arrays, where parallel reads cost
-  nothing.
-
-Memory: the reader holds at most 1 GB of input samples (16-bit samples for integer and up-to-16-bit FLAC
-captures: 512 M samples, about 13 s of a 40 MSPS capture; f32 captures half that), dropping samples once
-every decoder is past them. This comes on top of the frame cache. On a hard disk a seek to a place not read
-before still costs the disk's seek time plus, for FLAC captures without a seek table, the FLAC seek (a binary
-search over the file: tens to a few hundred ms).
-
 ### Decoded frame cache
 
 Decoded frames are kept so that going back to them does not decode them again (Preferences ▸ *Frame
-Cache*). The working set (the shown frame, the frames decoded ahead as the buffer before playing, the helpers' segments
+Cache*). The working set (the shown frame, the frames decoded ahead as the buffer before playing
 and a little history) is always in memory and is never dropped for the limits below; the cache is what is kept
 beyond it:
 
@@ -596,7 +573,7 @@ pause are in Preferences:
 | Metadata | empty | Container metadata, `key=value;key=value` |
 | Also write .tbc + .tbc.json | off | Also keeps the TBC(s) and metadata of the exported range for other tools |
 | Pause export below (Preferences) | 10 GB | Pauses the export while the output disk has this much free space or less (0 = never) |
-| Export decode threads / Decode worker spacing (Preferences) | 4 / 30 | tape-decode multithreaded workers (0 = serial) and the field spacing between worker starts |
+| Decode threads (Preferences) | 6 | Threads of the tape decoder, in the preview and the export |
 | Export chroma threads (Preferences) | 4 | Parallel chroma decoder instances |
 | ffmpeg threads (Preferences) | 0 | ffmpeg `-threads` (0 = default) |
 
@@ -609,8 +586,8 @@ from older versions load as before: *PCM 16-bit* / *PCM 24-bit* become *PCM* wit
 The colour decoding, framing and dropout correction settings apply to the export as well. The *Preview* group's
 shortcuts never do.
 
-**Pipeline.** The export runs in-process: RF reader, multithreaded tape-decode (the same deterministic
-stitching as the tape-decode command line), dropout correction, chroma decoding, then yuv4mpeg to ffmpeg. The
+**Pipeline.** The export runs in-process: RF reader, multithreaded tape-decode (with the output of
+a single-threaded decode), dropout correction, chroma decoding, then yuv4mpeg to ffmpeg. The
 audio of each exported field is generated from that field's position and piped to ffmpeg, so the audio covers
 exactly the exported frames: same start, same length as the video.
 
@@ -827,6 +804,6 @@ TDGUI_SAMPLE_DIR=/data/samples xvfb-run -a tape-decode-gui --selftest
 | "Cannot open ... " | Format and rate must match the file: correct them in the Source panel (it reopens). |
 | Export shows "ffmpeg not found" | Install ffmpeg on `PATH` or set `TDGUI_FFMPEG`. |
 | Picture is noise or "No valid fields" everywhere | Wrong profile or sample rate; try another profile or `--rate`. |
-| Playback goes into slow motion | Raise *Buffer before playing* (Preferences), lower the decoder cost (Preview: luma-only preview, 2D chroma in preview), raise *Preview decode threads* (Preferences). |
+| Playback goes into slow motion | Raise *Buffer before playing* (Preferences), lower the decoder cost (Preview: luma-only preview, 2D chroma in preview), try more *Decode threads* (Preferences). |
 | Audio is early or late | Adjust *A/V offset* (Audio Tracks); check that the sidecar was recorded on the same clock. |
 | HiFi track is noise or silent | Check its RF rate and the *Standard* (PAL/NTSC) in *File > Audio tracks...*. |

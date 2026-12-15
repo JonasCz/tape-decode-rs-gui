@@ -56,14 +56,15 @@ FramePtr makeFrame(const VideoParams &vp, int n)
         f->fieldPhaseId = ((n * 2 + k) % 8) + 1;
         f->syncConf = 100;
         f->fileLoc = quint64(f->seqNo) * 800000;
-        f->luma.resize(vp.fieldWidth * vp.fieldHeight);
-        f->chroma.resize(vp.fieldWidth * vp.fieldHeight);
+        QVector<quint16> luma(vp.fieldWidth * vp.fieldHeight), chroma(vp.fieldWidth * vp.fieldHeight);
         for (int y = 0; y < vp.fieldHeight; ++y)
             for (int x = 0; x < vp.fieldWidth; ++x) {
                 const size_t i = size_t(y) * vp.fieldWidth + x;
-                f->luma[i] = quint16(16384 + (x * 37000) / vp.fieldWidth + (n % 7) * 100);
-                f->chroma[i] = quint16(32768 + 9000 * std::sin(x * M_PI / 2 + y * 0.3 + n));
+                luma[i] = quint16(16384 + (x * 37000) / vp.fieldWidth + (n % 7) * 100);
+                chroma[i] = quint16(32768 + 9000 * std::sin(x * M_PI / 2 + y * 0.3 + n));
             }
+        f->luma = luma;
+        f->chroma = chroma;
         f->dropouts.append(DropoutSpan{50, 300, 340});
         fields[k] = f;
     }

@@ -205,7 +205,7 @@ void TestExportDialog::exportsWithDifferentRanges()
     model.loadBuiltinSchemas();
     const VideoParams vp = spec->videoParams();
     model.setContext(vp.colorSystem, true);
-    model.setValue(QStringLiteral("export_decode_threads"), 0);
+    model.setValue(QStringLiteral("decode_threads"), 2);
 
     Timeline timeline;
     ExportDialog d;

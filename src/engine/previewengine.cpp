@@ -16,8 +16,6 @@
 #include <vector>
 
 namespace {
-// Fields of RF decoded before the wanted sample so the decoder has locked on.
-constexpr double kWarmupFields = 3.0;
 // Fields before the target the first (fast) seek pass starts at: a fresh
 // decoder emits from the first first-field after it locks on (0.15-1.9
 // fields after its start), so 2 fields usually catch the frame at the target.
@@ -28,21 +26,15 @@ constexpr double kEndFields = 4.0;
 constexpr double kBackFields = 8.0;
 // Fields' worth of RF without output before reporting "no valid fields".
 constexpr double kNoSignalFields = 8.0;
-// Fields the main run decodes after a seek before segment helpers take over,
-// and the length of one helper segment.
-constexpr double kMainFields = 12.0;
-constexpr double kSegmentFields = 40.0;
+// Decode threads of the converge pass: a few fields, beside the main decode.
+constexpr int kConvergeThreads = 2;
+// Fields the worker takes from the decoder at a time.
+constexpr int kChunkFields = 4;
 // The read-ahead (the buffer) is at least this long, when the buffer is, so
 // stepping and scrubbing find frames decoded on a machine fast enough to need
 // only a short buffer for playback; and frames on top of what playback needs.
 constexpr double kSteppingSeconds = 2.0;
 constexpr int kReadAheadSlack = 10;
-// Sequential read-ahead: input samples held in memory at most (16-bit codes
-// for integer captures and FLAC: 1 GiB = 512 M samples, 12.8 s of a 40 MHz
-// capture), and how far past the tap's frontier a new job may start and
-// still reuse it (reading through is cheaper than a seek).
-constexpr quint64 kTapBudgetBytes = quint64(1) << 30;
-constexpr double kTapContiguousFields = 4.0;
 // A seek's decode waits at most this long for the audio it reads first (seek()).
 constexpr qint64 kReadFirstWaitMs = 1500;
 bool debugEngine()
@@ -66,60 +58,55 @@ PreviewEngine::~PreviewEngine()
     stopWorker();
 }
 
-void PreviewEngine::stopHelpers()
+void PreviewEngine::stopRenderers()
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_helpersStop = true;
-        newSegGenLocked();
+        m_renderersStop = true;
     }
     m_cv.notify_all();
-    for (auto &t : m_helpers)
+    for (auto &t : m_renderers)
         if (t.joinable())
             t.join();
-    m_helpers.clear();
-    m_helperDone.clear();
+    m_renderers.clear();
+    m_rendererDone.clear();
     for (Retired &r : m_retired)
         if (r.thread.joinable())
             r.thread.join();
     m_retired.clear();
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_helpersStop = false;
+    m_renderersStop = false;
 }
 
-void PreviewEngine::startHelpers()
+void PreviewEngine::startRenderers()
 {
     quint64 gen;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         gen = m_poolGen;
     }
-    for (int i = 1; i < m_threads; ++i) {
-        for (int kind = 0; kind < 2; ++kind) {
-            auto done = std::make_shared<std::atomic<bool>>(false);
-            m_helpers.emplace_back([this, gen, kind, done] {
-                if (kind == 0)
-                    helperLoop(gen);
-                else
-                    renderLoop(gen);
-                done->store(true);
-            });
-            m_helperDone.push_back(done);
-        }
+    const int count = std::clamp(QThread::idealThreadCount() - m_threads, 1, 16);
+    for (int i = 0; i < count; ++i) {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        m_renderers.emplace_back([this, gen, done] {
+            renderLoop(gen);
+            done->store(true);
+        });
+        m_rendererDone.push_back(done);
     }
 }
 
-void PreviewEngine::retireHelpers()
+void PreviewEngine::retireRenderers()
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_poolGen;
     }
     m_cv.notify_all();
-    for (size_t i = 0; i < m_helpers.size(); ++i)
-        m_retired.push_back({std::move(m_helpers[i]), m_helperDone[i]});
-    m_helpers.clear();
-    m_helperDone.clear();
+    for (size_t i = 0; i < m_renderers.size(); ++i)
+        m_retired.push_back({std::move(m_renderers[i]), m_rendererDone[i]});
+    m_renderers.clear();
+    m_rendererDone.clear();
     // Join the retired threads that have exited already (never blocks long:
     // a done thread is past its loop).
     for (auto it = m_retired.begin(); it != m_retired.end();) {
@@ -137,47 +124,40 @@ void PreviewEngine::setDecodeThreads(int threads)
     threads = std::clamp(threads, 1, 64);
     if (threads == m_threads)
         return;
-    // The old helpers are retired without waiting for them (they abandon
-    // their unfinished segments via m_segGen), and the main run may have
-    // handed over to them already: restart decoding right after the frames
-    // already buffered, so the new thread count takes effect now and no gap
-    // is left behind.
-    retireHelpers();
+    retireRenderers();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_threads = threads;
-        updateMaxCacheLocked();
         if (m_source && m_spec && (m_current || m_runActive || m_jobPending)) {
             quint64 resume = m_want; // a seek not shown yet: decode it again
-            if (m_current && m_deliveredSerial == m_wantSerial) {
-                FramePtr last = m_current;
-                for (FramePtr n = nextContiguousLocked(last); n; n = nextContiguousLocked(last))
-                    last = n;
-                resume = last->begin;
-            }
+            if (m_current && m_deliveredSerial == m_wantSerial)
+                resume = stretchEndLocked(m_current)->begin;
             if (!(m_atEnd && m_current && !m_runActive))
                 startJobLocked(resume);
         }
     }
     m_cv.notify_all();
     if (m_source && m_spec && m_thread.joinable())
-        startHelpers();
+        startRenderers();
 }
 
 void PreviewEngine::stopWorker()
 {
-    stopHelpers();
+    stopRenderers();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stop = true;
         if (m_cancel)
             m_cancel->trigger();
+        if (m_convCancel)
+            m_convCancel->trigger();
     }
     m_cv.notify_all();
     if (m_thread.joinable())
         m_thread.join();
     if (m_convThread.joinable())
         m_convThread.join();
+    m_trash.clear();
     m_convPending = false;
     m_stop = false;
 }
@@ -186,101 +166,7 @@ void PreviewEngine::startWorker()
 {
     m_thread = std::thread([this] { workerLoop(); });
     m_convThread = std::thread([this] { convergeLoop(); });
-    startHelpers();
-}
-
-void PreviewEngine::setSequentialRead(SequentialRead mode)
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_seqMode = mode;
-    m_seqRead = mode == SequentialRead::On || (mode == SequentialRead::Auto && m_storage == StorageKind::Rotational);
-    if (!m_seqRead)
-        m_tap.reset(); // sessions still reading from it keep it until they end
-}
-
-PreviewEngine::SequentialRead PreviewEngine::sequentialRead() const
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_seqMode;
-}
-
-bool PreviewEngine::sequentialReadActive() const
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_seqRead;
-}
-
-StorageKind PreviewEngine::inputStorage() const
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_storage;
-}
-
-bool PreviewEngine::tapCoversLocked(quint64 start) const
-{
-    if (!m_tap)
-        return false;
-    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
-    const td::Tap::Info i = m_tap->info();
-    return start >= i.start + td::Tap::leadSamples() && start <= i.frontier + quint64(kTapContiguousFields * spf);
-}
-
-td::TapPtr PreviewEngine::acquireTapLocked(quint64 start)
-{
-    if (!m_seqRead || !m_source)
-        return nullptr;
-    if (m_tap) {
-        if (tapCoversLocked(start)) {
-            const td::Tap::Info i = m_tap->info();
-            if (debugEngine())
-                qDebug("tap: job at %llu reuses the tap [%llu, %llu) (%llu MB)", start, i.start, i.frontier, i.bufferedBytes >> 20);
-            updateTapReserveLocked();
-            updateTapHorizonLocked();
-            return m_tap;
-        }
-        m_tap->stop(); // its sessions are cancelled with their job
-        m_tap.reset();
-    }
-    m_tap = td::Tap::open(m_source, start, kTapBudgetBytes);
-    if (debugEngine())
-        qDebug("tap: new at %llu", start);
-    updateTapReserveLocked();
-    updateTapHorizonLocked();
-    return m_tap;
-}
-
-void PreviewEngine::updateTapReserveLocked()
-{
-    if (!m_tap)
-        return;
-    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
-    quint64 r = std::numeric_limits<quint64>::max();
-    if (m_tapHoldSet)
-        r = m_tapHold;
-    if (!m_tapPending.empty())
-        r = std::min(r, *m_tapPending.begin());
-    if (m_threads > 1) {
-        // The next segment a helper takes (it starts its decoder a few fields earlier).
-        const quint64 warm = quint64(kWarmupFields * spf);
-        r = std::min(r, m_segNext > warm ? m_segNext - warm : 0);
-    }
-    if (r == std::numeric_limits<quint64>::max())
-        m_tap->clearReserve();
-    else
-        m_tap->setReserve(r);
-}
-
-void PreviewEngine::updateTapHorizonLocked()
-{
-    if (!m_tap)
-        return;
-    // As far as the decoders go for the buffer: the read-ahead's fields after
-    // the shown frame (or the seek target), the segment a helper decodes past
-    // it, and its warm-up.
-    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
-    const bool delivered = m_current && m_deliveredSerial == m_wantSerial;
-    const quint64 base = delivered ? m_current->end : m_want;
-    m_tap->setHorizon(base + quint64((2.0 * m_readAhead + kSegmentFields + kWarmupFields + 4) * spf));
+    startRenderers();
 }
 
 void PreviewEngine::setConvergeFields(int fields)
@@ -292,20 +178,8 @@ void PreviewEngine::setConvergeFields(int fields)
 void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
 {
     stopWorker();
-    const StorageKind storage = source ? storageKind(source->path()) : StorageKind::Unknown;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (source != m_source || storage != m_storage) {
-            m_tap.reset();
-            m_tapPending.clear();
-            m_tapHoldSet = false;
-        }
-        m_storage = storage;
-        m_seqRead = m_seqMode == SequentialRead::On || (m_seqMode == SequentialRead::Auto && storage == StorageKind::Rotational);
-        if (!m_seqRead)
-            m_tap.reset();
-        if (debugEngine() && source)
-            qDebug("input on %s storage: sequential read-ahead %s", qPrintable(storageKindName(storage)), m_seqRead ? "on" : "off");
         m_source = std::move(source);
         m_spec = std::move(spec);
         ++m_decodeGen;
@@ -365,7 +239,7 @@ void PreviewEngine::restartDecodeLocked()
     // target (the shown frame is the old position).
     rewantCurrentLocked();
     const quint64 pos = m_want;
-    m_cache.clear();
+    m_trash.push_back(std::exchange(m_cache, {}));
     m_convPending = false;
     m_atEnd = false;
     bumpVersionLocked(); // renders of the old decode are of no use
@@ -437,7 +311,7 @@ bool PreviewEngine::decodingLumaOnly() const
     return m_lumaDecode;
 }
 
-td::SpecPtr PreviewEngine::sessionSpec(const td::SpecPtr &spec, bool lumaOnly)
+td::SpecPtr PreviewEngine::decodeSpec(const td::SpecPtr &spec, bool lumaOnly)
 {
     if (!lumaOnly || !spec)
         return spec;
@@ -559,12 +433,9 @@ void PreviewEngine::updateReadAheadLocked(bool exact)
 
 void PreviewEngine::updateMaxCacheLocked()
 {
-    // Follows the read-ahead (the buffer): the read-ahead, what the segment
-    // helpers may decode past it (a segment each), at most 100 frames of
-    // history (a frame takes several MB) and some slack.
-    const int helpersAhead = std::max(0, m_threads - 1) * int(kSegmentFields / 2);
-    m_maxCache = std::max(160, m_readAhead + helpersAhead + std::min(m_readAhead, 100) + 20);
-    updateTapHorizonLocked();
+    // Follows the read-ahead (the buffer): that, at most 100 frames of history
+    // (a frame takes several MB) and some slack.
+    m_maxCache = std::max(160, m_readAhead + std::min(m_readAhead, 100) + 20);
 }
 
 void PreviewEngine::setCacheConfig(const CacheConfig &config)
@@ -645,13 +516,6 @@ void PreviewEngine::decodeGenChangedLocked()
         m_diskStore->clear(m_decodeGen);
 }
 
-void PreviewEngine::newSegGenLocked()
-{
-    ++m_segGen;
-    for (td::Cancel *c : m_segCancels)
-        c->trigger();
-}
-
 quint64 PreviewEngine::restoreFromDisk(quint64 target, quint64 jobGen)
 {
     std::shared_ptr<DiskFrameStore> store;
@@ -701,16 +565,6 @@ quint64 PreviewEngine::restoreFromDisk(quint64 target, quint64 jobGen)
     static const bool debug = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
     if (debug)
         qDebug("restored %d frames from the disk cache at %llu; decoding on from %llu", restored, target, resume);
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (jobGen == m_jobGen && resume != target) {
-        // The segment helpers take over after the main run's first fields
-        // from where decoding goes on, not inside the restored frames.
-        newSegGenLocked();
-        m_segBoundary = resume + quint64(kMainFields * spf);
-        m_segNext = m_segBoundary;
-        updateTapReserveLocked();
-        m_cv.notify_all();
-    }
     return resume;
 }
 
@@ -752,7 +606,7 @@ double PreviewEngine::readyFramesPerSecond() const
 bool PreviewEngine::decodeFinished() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_atEnd && !m_jobPending && !m_runActive && m_segActive == 0 && !(m_threads > 1 && helperWorkLocked());
+    return m_atEnd && !m_jobPending && !m_runActive;
 }
 
 bool PreviewEngine::atLastFrame() const
@@ -760,7 +614,7 @@ bool PreviewEngine::atLastFrame() const
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_current || m_deliveredSerial != m_wantSerial || nextContiguousLocked(m_current))
         return false;
-    if (!m_atEnd || m_jobPending || m_runActive || m_segActive > 0 || (m_threads > 1 && helperWorkLocked()))
+    if (!m_atEnd || m_jobPending || m_runActive)
         return false;
     // Frames after a gap are not the end (skipGap() goes on there).
     return m_cache.upper_bound(m_current->begin) == m_cache.end();
@@ -881,7 +735,7 @@ FramePtr PreviewEngine::findFrameLocked(quint64 sample, bool allowAfter) const
         if (prev->second.frame->end > sample)
             return prev->second.frame;
     }
-    if (allowAfter && it != m_cache.end() && m_runActive && it->second.frame->runId == m_runId
+    if (allowAfter && it != m_cache.end() && m_runActive && !m_jobPending && it->second.frame->runId == m_runId
         && m_runFrom <= sample)
         return it->second.frame;
     return nullptr;
@@ -900,10 +754,10 @@ FramePtr PreviewEngine::nextContiguousLocked(const FramePtr &frame) const
     it = m_cache.lower_bound(frame->end > tol ? frame->end - tol : 0);
     if (it != m_cache.end() && it->first <= frame->end + tol && it->first > frame->begin)
         return it->second.frame;
-    // Another run (a segment helper) may pair the fields the other way round
+    // Another run may pair the fields the other way round
     // when its fresh decoder disagrees on the field order: its frames then
     // start one field later. Continue there (one field skipped) rather than
-    // stall the read-ahead and playback at the segment boundary.
+    // stall the read-ahead and playback where the runs meet.
     if (it != m_cache.end() && it->second.frame->runId != frame->runId) {
         const quint64 skip = frame->end + quint64(spf);
         if (it->first + tol >= skip && it->first <= skip + tol)
@@ -962,19 +816,11 @@ bool PreviewEngine::decodeContinuesLocked(const FramePtr &last) const
 {
     const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
     const quint64 slack = quint64(6 * spf);
-    const quint64 seg = quint64(kSegmentFields * spf);
     const quint64 end = last->end;
     if (m_jobPending)
         return m_jobTarget + slack >= last->begin && m_jobTarget <= end + slack;
-    // The main run decodes on from about here.
-    if (m_runActive && m_runFrom <= end + slack && end + slack >= m_runPos)
-        return true;
-    // Segment helpers of this job: a segment covering `end` is in flight, or
-    // the next one handed out starts about there.
-    if (m_threads > 1 && m_segBoundary <= end + slack && end <= m_segNext + seg
-        && m_segNext <= end + quint64(m_threads) * seg + slack)
-        return true;
-    return false;
+    // The active run decodes on from about here.
+    return m_runActive && m_runFrom <= end + slack && end + slack >= m_runPos;
 }
 
 void PreviewEngine::RateMeter::add(qint64 now)
@@ -995,7 +841,6 @@ void PreviewEngine::insertFrameLocked(const FramePtr &frame, bool countRate)
     if (debug)
         qDebug("frame run %llu #%d [%llu, %llu) first=%d second=%d", frame->runId, frame->indexInRun, frame->begin,
                frame->end, frame->first ? int(frame->first->isFirstField) : -1, frame->second ? int(frame->second->isFirstField) : -1);
-    // Throughput, all decoders together (main run + helpers).
     if (!m_clock.isValid())
         m_clock.start();
     if (countRate) {
@@ -1030,8 +875,7 @@ qint64 PreviewEngine::entryBytes(const Entry &e)
 
 void PreviewEngine::evictLocked()
 {
-    // The working set (m_maxCache frames, sized for the read-ahead and the
-    // helpers' segments) is always kept. Beyond it: RAM mode keeps frames up
+    // The working set (m_maxCache frames, sized for the read-ahead) is always kept. Beyond it: RAM mode keeps frames up
     // to the memory limit; Disk mode moves them to the disk store.
     if (int(m_cache.size()) <= m_maxCache)
         return;
@@ -1099,7 +943,7 @@ void PreviewEngine::evictLocked()
         // 4. The stretch past the read-ahead (it was lowered: a shorter
         //    buffer, or decoding got faster): trim it, and decode on from
         //    its new end.
-        const size_t keep = size_t(m_readAhead) + size_t(std::max(0, m_threads - 1)) * size_t(kSegmentFields / 2) + 1;
+        const size_t keep = size_t(m_readAhead) + size_t(kChunkFields) + 1;
         if (over() && stretch.size() > keep) {
             while (over() && stretch.size() > keep) {
                 auto it = m_cache.find(stretch.back());
@@ -1224,8 +1068,7 @@ void PreviewEngine::deliverLocked(const FramePtr &frame, const QImage &image)
     auto it = m_cache.find(frame->begin);
     if (it != m_cache.end())
         it->second.lastUse = ++m_useTick;
-    updateTapHorizonLocked();
-    m_cv.notify_all(); // helpers decode relative to the current frame
+    m_cv.notify_all();
     QMetaObject::invokeMethod(
         this, [this, frame, image] { emit frameChanged(frame, image); }, Qt::QueuedConnection);
 }
@@ -1246,16 +1089,6 @@ void PreviewEngine::startJobLocked(quint64 target)
     // playback buffer's start (PlaybackController::neededFrames()).
     m_decodeMeter.times.clear();
     m_renderMeter.times.clear();
-    newSegGenLocked();
-    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
-    m_segBoundary = target + quint64(kMainFields * spf);
-    m_segNext = m_segBoundary;
-    // Keep what the tap holds for this job's main run (it starts before the
-    // target: the warm-up, and a field more for a retry).
-    const quint64 hold = quint64((kFastWarmupFields + 1) * spf);
-    m_tapHold = target > hold ? target - hold : 0;
-    m_tapHoldSet = true;
-    updateTapReserveLocked();
     if (m_cancel)
         m_cancel->trigger();
     // The converge pass of the old job reads on its own: stop it before it
@@ -1263,16 +1096,6 @@ void PreviewEngine::startJobLocked(quint64 target)
     // in progress, at its next block).
     if (m_convCancel)
         m_convCancel->trigger();
-    // An input tap this job cannot use stops reading now, not when the old
-    // run has wound down and the new one opens its own (acquireTapLocked()).
-    const quint64 warm = quint64(kFastWarmupFields * spf);
-    const quint64 runStart = target > warm ? target - warm : 0;
-    if (m_tap && !tapCoversLocked(runStart)) {
-        if (debugEngine())
-            qDebug("tap: stopped (a job at %llu)", target);
-        m_tap->stop();
-        m_tap.reset();
-    }
 }
 
 // --- UI-thread API ---------------------------------------------------------
@@ -1303,7 +1126,9 @@ void PreviewEngine::seek(quint64 sample, std::function<bool()> readFirst)
                 startJobLocked(last->begin);
         } else {
             const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
-            const bool runWillReach = m_runActive && m_runFrom <= sample && sample <= m_runPos + quint64(4 * spf);
+            // Frames before m_runPos that are not cached were evicted: the
+            // active run does not decode them again.
+            const bool runWillReach = m_runActive && !m_jobPending && m_runPos <= sample && sample <= m_runPos + quint64(4 * spf);
             if (!runWillReach) {
                 // Near the end of the capture, decode from a few fields before
                 // it: the warm-up alone (2 fields) yields no field before EOF,
@@ -1316,7 +1141,6 @@ void PreviewEngine::seek(quint64 sample, std::function<bool()> readFirst)
                 m_jobReadFirst = std::move(readFirst);
             }
         }
-        updateTapHorizonLocked();
     }
     m_cv.notify_all();
 }
@@ -1376,7 +1200,6 @@ bool PreviewEngine::advanceIfReady()
     m_currentImage = it->second.image;
     m_deliveredSerial = m_wantSerial;
     it->second.lastUse = ++m_useTick;
-    updateTapHorizonLocked();
     const QImage img = m_currentImage;
     lock.unlock();
     m_cv.notify_all();
@@ -1464,7 +1287,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
     quint64 runId;
     quint64 decodeGen;
     bool lumaOnly;
-    td::TapPtr tap;
+    int threads;
     double spf = 1000;
     quint64 start = 0;
     quint64 giveUpSamples = 0; // no field this far after `start`: stop searching
@@ -1489,32 +1312,22 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
         // searching on to the end of a large capture shows nothing anyway.
         const double fieldRate = spec->videoParams().fieldRate > 0 ? spec->videoParams().fieldRate : 50.0;
         giveUpSamples = quint64(std::max(1.0, m_bufferSeconds) * fieldRate * spf) + warmup;
-        tap = acquireTapLocked(start);
+        threads = m_threads;
     }
     m_busy = true;
     QMetaObject::invokeMethod(this, [this] { emit busyChanged(true); }, Qt::QueuedConnection);
 
-    // An error of a run superseded meanwhile (its input tap stopped) is not reported.
+    // An error of a run superseded meanwhile (its reads cancelled) is not reported.
     auto superseded = [&] {
         std::lock_guard<std::mutex> lock(m_mutex);
         return m_stop || jobGen != m_jobGen || cancel->isTriggered();
     };
     QString error;
-    QElapsedTimer openTimer;
-    openTimer.start();
-    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), start, &error, tap, cancel.get());
-    const qint64 openMs = openTimer.elapsed();
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (jobGen == m_jobGen) {
-            m_tapHoldSet = false; // registered with the tap (or not using it)
-            updateTapReserveLocked();
-        }
-    }
-    static const bool debugTiming = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
+    std::unique_ptr<td::Stream> stream = td::Stream::open(source, decodeSpec(spec, lumaOnly), start, 0, threads, cancel, &error);
+    const bool debugTiming = debugEngine();
     if (debugTiming)
-        qDebug("run %llu: open at %llu (target %llu)%s took %lld ms", runId, start, target, tap ? " on the tap" : "", openMs);
-    if (!session && !superseded()) {
+        qDebug("run %llu: decoding from %llu (target %llu)", runId, start, target);
+    if (!stream && !superseded()) {
         QMetaObject::invokeMethod(this, [this, error] { emit errorOccurred(error); }, Qt::QueuedConnection);
     }
 
@@ -1522,7 +1335,6 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
     std::shared_ptr<Frame> openFrame; // complete fields, waiting for `end`
     int frameIndex = 0;
     bool firstFrameSeen = false;
-    bool reachedBoundary = false;
     quint64 lastProgress = start;  // RF position of the last field (for no-signal)
     bool reportedNoSignal = false;
     quint64 noSignalFrom = 0;
@@ -1541,21 +1353,8 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_decodeGen != decodeGen)
             return; // decoded with an older spec / decode mode
-        if (!firstFrameSeen && m_jobGen == jobGen) {
-            // No signal before the first frame: hand over to the helpers only
-            // a few fields after the first frame actually found.
-            const quint64 b = done->begin + quint64(kMainFields * spf);
-            if (b > m_segBoundary) {
-                m_segBoundary = b;
-                m_segNext = std::max(m_segNext, b);
-                updateTapReserveLocked();
-            }
-        }
-        if (m_threads > 1 && m_jobGen == jobGen && done->begin >= m_segBoundary) {
-            reachedBoundary = true; // segment helpers decode from here on
-            return;
-        }
         insertFrameLocked(done);
+        m_runPos = done->begin;
         if (!firstFrameSeen) {
             firstFrameSeen = true;
             m_runFrom = std::min(m_runFrom, done->begin);
@@ -1583,18 +1382,14 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
     };
 
     bool eof = false;
-    while (session) {
+    while (stream) {
         {
             std::unique_lock<std::mutex> lock(m_mutex);
             if (m_stop || m_jobGen != jobGen)
                 break;
             serviceWant(lock);
-            // Without render threads (1 decode thread) render at least as
-            // many frames per pass as a chunk decodes (4 fields = 2 frames):
-            // rendering 1 let the ready (rendered) frames grow at half the
-            // decode rate, so playback ran dry although decoding was faster
-            // than real time.
-            renderAheadLocked(lock, m_threads > 1 ? 1 : 4);
+            // Frames ahead are the render threads' work: one rendered here
+            // would hold up the decoder.
             // Read-ahead limit: wait while enough is buffered after the current frame.
             while (!m_stop && m_jobGen == jobGen && m_current && m_deliveredSerial == m_wantSerial
                    && (aheadLocked() >= m_readAhead || m_paused)) {
@@ -1620,7 +1415,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
             std::lock_guard<std::mutex> lock(m_mutex);
             delivered = m_deliveredSerial == m_wantSerial;
         }
-        td::DecodeChunk chunk = session->next(delivered ? 4 : 1, quint64(kNoSignalFields * spf), cancel.get());
+        td::DecodeChunk chunk = stream->next(delivered ? kChunkFields : 1, quint64(kNoSignalFields * spf));
         if (debugTiming)
             qDebug("run %llu: next -> %d fields in %lld ms (first %llu)", runId, int(chunk.fields.size()), chunkTimer.elapsed(),
                    chunk.fields.isEmpty() ? 0ull : chunk.fields.first()->fileLoc);
@@ -1630,11 +1425,11 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
                 QMetaObject::invokeMethod(this, [this, msg] { emit errorOccurred(msg); }, Qt::QueuedConnection);
             break;
         }
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_runPos = chunk.position;
-        }
         if (chunk.fields.isEmpty()) {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_runPos = chunk.position;
+            }
             if (chunk.position >= lastProgress + quint64(kNoSignalFields * spf) || (chunk.eof && !firstFrameSeen)) {
                 if (!reportedNoSignal) {
                     reportedNoSignal = true;
@@ -1689,7 +1484,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
                     // Show a seek result as soon as its two fields exist: insert
                     // it now with an estimated end (refined by finalize()).
                     std::lock_guard<std::mutex> lock(m_mutex);
-                    if (m_deliveredSerial != m_wantSerial && m_jobGen == jobGen && m_decodeGen == decodeGen && !reachedBoundary
+                    if (m_deliveredSerial != m_wantSerial && m_jobGen == jobGen && m_decodeGen == decodeGen
                         && extraFields == 0 && m_wantExact && m_want == target
                         && (field->fileLoc > target ? field->fileLoc - target : target - field->fileLoc) <= quint64(spf / 4)) {
                         // The shown frame is decoded again (settings change) and
@@ -1698,8 +1493,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
                         // none of its frames is that frame. Decode once more
                         // from a field earlier, which usually locks on with
                         // the other pairing; this run's frames are dropped.
-                        static const bool debug = qEnvironmentVariableIsSet("TDGUI_DEBUG_ENGINE");
-                        if (debug)
+                        if (debugTiming)
                             qDebug("run %llu: pairs the fields the other way at %llu: decoding again a field earlier", runId, target);
                         for (auto it = m_cache.begin(); it != m_cache.end();)
                             it = it->second.frame->runId == runId ? m_cache.erase(it) : std::next(it);
@@ -1709,7 +1503,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
                         m_cv.notify_all();
                         break;
                     }
-                    if (m_deliveredSerial != m_wantSerial && m_jobGen == jobGen && m_decodeGen == decodeGen && !reachedBoundary) {
+                    if (m_deliveredSerial != m_wantSerial && m_jobGen == jobGen && m_decodeGen == decodeGen) {
                         auto early = std::make_shared<Frame>(*openFrame);
                         early->end = field->fileLoc + (field->fileLoc - early->begin);
                         early->runId = runId;
@@ -1737,8 +1531,6 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
             const int ahead = readyAheadLocked();
             QMetaObject::invokeMethod(this, [this, ahead] { emit bufferChanged(ahead); }, Qt::QueuedConnection);
         }
-        if (reachedBoundary)
-            break;
         if (chunk.eof) {
             eof = true;
             if (pendingFirst) {
@@ -1778,51 +1570,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
     QMetaObject::invokeMethod(this, [this] { emit busyChanged(false); }, Qt::QueuedConnection);
 }
 
-// --- segment helpers ----------------------------------------------------------
-
-bool PreviewEngine::helperWorkLocked() const
-{
-    if (m_stop || m_helpersStop || m_paused || !m_source || !m_spec || !m_current)
-        return false;
-    // A seek (or the shown frame with new settings) not delivered yet: the
-    // main run decodes it, and the helpers wait. They would read and decode
-    // after the seek target at the same time, and with many of them, on a
-    // spinning disk above all, delay the frame asked for by seconds.
-    if (m_deliveredSerial != m_wantSerial)
-        return false;
-    const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
-    const quint64 len = m_source->lengthSamples();
-    if (len && m_segNext >= len)
-        return false;
-    // Keep segments within the read-ahead window after the current frame.
-    const quint64 horizon = m_current->end + quint64(double(m_readAhead) * 2.0 * spf);
-    return m_segNext < horizon && aheadLocked() < m_readAhead;
-}
-
-void PreviewEngine::helperLoop(quint64 poolGen)
-{
-    std::unique_lock<std::mutex> lock(m_mutex);
-    for (;;) {
-        m_cv.wait(lock, [this, poolGen] { return m_helpersStop || m_stop || m_poolGen != poolGen || helperWorkLocked(); });
-        if (m_helpersStop || m_stop || m_poolGen != poolGen)
-            return;
-        const double spf = std::max(1000.0, videoParams().rfSamplesPerField);
-        const quint64 segStart = m_segNext;
-        const quint64 segEnd = segStart + quint64(kSegmentFields * spf);
-        m_segNext = segEnd;
-        const quint64 gen = m_segGen;
-        ++m_segActive;
-        // The tap keeps the segment's input until its session is open.
-        const quint64 warm = quint64(kWarmupFields * spf);
-        m_tapPending.insert(segStart > warm ? segStart - warm : 0);
-        updateTapReserveLocked();
-        lock.unlock();
-        decodeSegment(segStart, segEnd, gen);
-        lock.lock();
-        --m_segActive;
-        m_cv.notify_all();
-    }
-}
+// --- render threads ------------------------------------------------------------
 
 void PreviewEngine::renderLoop(quint64 poolGen)
 {
@@ -1831,175 +1579,11 @@ void PreviewEngine::renderLoop(quint64 poolGen)
     // the wanted frame first (serviceWant), and frames after the old current
     // one are probably not wanted any more.
     std::unique_lock<std::mutex> lock(m_mutex);
-    while (!m_stop && !m_helpersStop && m_poolGen == poolGen) {
+    while (!m_stop && !m_renderersStop && m_poolGen == poolGen) {
         if (!m_paused && m_deliveredSerial == m_wantSerial && renderAheadLocked(lock, 1))
             continue;
         m_cv.wait(lock);
     }
-}
-
-void PreviewEngine::decodeSegment(quint64 segStart, quint64 segEnd, quint64 segGen)
-{
-    td::SourcePtr source;
-    td::SpecPtr spec;
-    quint64 runId;
-    bool lumaOnly;
-    td::TapPtr tap;
-    // The tap keeps this segment's input (helperLoop()) until the session is open.
-    struct PendingOpen
-    {
-        PreviewEngine *e;
-        quint64 key;
-        bool active = true;
-        void release()
-        {
-            if (!active)
-                return;
-            active = false;
-            std::lock_guard<std::mutex> lock(e->m_mutex);
-            auto it = e->m_tapPending.find(key);
-            if (it != e->m_tapPending.end())
-                e->m_tapPending.erase(it);
-            e->updateTapReserveLocked();
-        }
-        ~PendingOpen() { release(); }
-    };
-    double spf = 1000;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        spf = std::max(1000.0, videoParams().rfSamplesPerField);
-    }
-    const quint64 start = segStart > quint64(kWarmupFields * spf) ? segStart - quint64(kWarmupFields * spf) : 0;
-    PendingOpen pending{this, start};
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (segGen != m_segGen)
-            return;
-        source = m_source;
-        spec = m_spec;
-        lumaOnly = m_lumaDecode;
-        runId = ++m_segRunId;
-        if (m_seqRead)
-            tap = m_tap;
-    }
-    if (!source || !spec)
-        return;
-    td::Cancel cancel; // before the session: it may wait for the tap with it
-    QString error;
-    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), start, &error, tap, &cancel);
-    pending.release();
-    if (!session)
-        return;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (segGen != m_segGen)
-            return; // superseded while opening
-        m_segCancels.push_back(&cancel);
-    }
-    struct Unregister {
-        PreviewEngine *e;
-        td::Cancel *c;
-        ~Unregister()
-        {
-            std::lock_guard<std::mutex> lock(e->m_mutex);
-            auto &v = e->m_segCancels;
-            v.erase(std::remove(v.begin(), v.end(), c), v.end());
-        }
-    } unregister{this, &cancel};
-    FieldPtr pendingFirst;
-    std::shared_ptr<Frame> openFrame;
-    int index = 0;
-    bool done = false;
-    auto finalize = [&](quint64 end) {
-        if (!openFrame)
-            return;
-        openFrame->end = std::max(end, openFrame->begin + 1);
-        openFrame->runId = runId;
-        openFrame->indexInRun = index++;
-        FramePtr f = openFrame;
-        openFrame.reset();
-        if (f->begin < segStart)
-            return; // warm-up
-        if (f->begin >= segEnd) {
-            done = true; // belongs to the next segment
-            return;
-        }
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (segGen == m_segGen)
-                insertFrameLocked(f);
-        }
-        m_cv.notify_all(); // render threads render it, waiting players re-check
-    };
-    auto makeFrame = [](const FieldPtr &a, const FieldPtr &b) {
-        auto f = std::make_shared<Frame>();
-        f->first = a;
-        f->second = b;
-        f->begin = a->fileLoc;
-        return f;
-    };
-    bool seenFirst = false;
-    while (!done) {
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (segGen != m_segGen || m_stop || m_helpersStop)
-                return;
-        }
-        td::DecodeChunk chunk = session->next(4, quint64(kNoSignalFields * spf), &cancel);
-        if (chunk.error)
-            return;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (segGen != m_segGen)
-                return; // superseded (seek, spec change): drop the chunk
-        }
-        for (const FieldPtr &field : chunk.fields) {
-            FieldSummary s;
-            s.fileLoc = field->fileLoc;
-            s.isFirstField = field->isFirstField;
-            s.syncConf = field->syncConf;
-            s.decodeFaults = field->decodeFaults;
-            s.dropoutCount = field->dropouts.size();
-            s.bPsnr = float(field->bPsnr);
-            m_index.addField(s);
-            if (pendingFirst) {
-                if (!field->isFirstField) {
-                    finalize(pendingFirst->fileLoc);
-                    openFrame = makeFrame(pendingFirst, field);
-                    pendingFirst.reset();
-                    continue;
-                }
-                finalize(pendingFirst->fileLoc);
-                openFrame = makeFrame(pendingFirst, nullptr);
-                pendingFirst.reset();
-            }
-            if (field->isFirstField) {
-                finalize(field->fileLoc);
-                pendingFirst = field;
-                seenFirst = true;
-            } else if (seenFirst) {
-                finalize(field->fileLoc);
-                openFrame = makeFrame(field, nullptr);
-            }
-        }
-        if (chunk.eof) {
-            if (pendingFirst) {
-                finalize(pendingFirst->fileLoc);
-                openFrame = makeFrame(pendingFirst, nullptr);
-            }
-            if (openFrame)
-                finalize((openFrame->second ? openFrame->second->fileLoc : openFrame->first->fileLoc) + quint64(spf));
-            // The end of the capture (the main run, which sets this too,
-            // stops at the segment boundary when helpers decode on).
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (segGen == m_segGen)
-                m_atEnd = true;
-            break;
-        }
-        if (chunk.fields.isEmpty() && chunk.position >= segEnd)
-            break; // no signal through the rest of the segment
-    }
-    m_cv.notify_all();
 }
 
 // --- converge pass (two-stage seek) -------------------------------------------
@@ -2047,9 +1631,16 @@ void PreviewEngine::convergeLoop()
 {
     std::unique_lock<std::mutex> lock(m_mutex);
     for (;;) {
-        m_cv.wait(lock, [this] { return m_stop || m_convPending; });
+        m_cv.wait(lock, [this] { return m_stop || m_convPending || !m_trash.empty(); });
         if (m_stop)
             return;
+        if (!m_trash.empty()) {
+            auto trash = std::exchange(m_trash, {});
+            lock.unlock();
+            trash.clear();
+            lock.lock();
+            continue;
+        }
         m_convPending = false;
         const quint64 from = m_convFrom, to = m_convTo, gen = m_convGen;
         lock.unlock();
@@ -2072,17 +1663,17 @@ void PreviewEngine::convergeRange(quint64 from, quint64 to, quint64 gen)
         source = m_source;
         spec = m_spec;
         lumaOnly = m_lumaDecode;
-        runId = ++m_segRunId;
+        runId = ++m_convRunId;
     }
     if (!source || !spec)
         return;
     const double spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
-    td::Cancel cancel;
+    const td::CancelPtr cancel = std::make_shared<td::Cancel>();
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (gen != m_jobGen || m_stop)
             return;
-        m_convCancel = &cancel; // a new job triggers it (startJobLocked())
+        m_convCancel = cancel; // a new job triggers it (startJobLocked())
     }
     struct Unregister
     {
@@ -2090,13 +1681,15 @@ void PreviewEngine::convergeRange(quint64 from, quint64 to, quint64 gen)
         ~Unregister()
         {
             std::lock_guard<std::mutex> lock(e->m_mutex);
-            e->m_convCancel = nullptr;
+            e->m_convCancel.reset();
         }
     } unregister{this};
     QString error;
     // The cancel also stops its reads from the disk: a seek meanwhile has the disk to itself.
-    std::unique_ptr<td::Session> session = td::Session::open(source, sessionSpec(spec, lumaOnly), from, &error, nullptr, &cancel);
-    if (!session)
+    // The frames before `to`, whose last one ends at a field after it.
+    std::unique_ptr<td::Stream> stream =
+        td::Stream::open(source, decodeSpec(spec, lumaOnly), from, to + quint64(3 * spf), kConvergeThreads, cancel, &error);
+    if (!stream)
         return;
     FieldPtr pendingFirst;
     std::shared_ptr<Frame> openFrame;
@@ -2133,8 +1726,8 @@ void PreviewEngine::convergeRange(quint64 from, quint64 to, quint64 gen)
             if (gen != m_jobGen || m_stop)
                 return; // cancelled by a newer seek
         }
-        td::DecodeChunk chunk = session->next(2, quint64(kNoSignalFields * spf), &cancel);
-        if (cancel.isTriggered())
+        td::DecodeChunk chunk = stream->next(2, quint64(kNoSignalFields * spf));
+        if (cancel->isTriggered())
             return;
         if (chunk.error || (chunk.fields.isEmpty() && (chunk.eof || chunk.position >= to)))
             break;

@@ -35,15 +35,24 @@ std::shared_ptr<FieldData> makeField(const VideoParams &vp, bool first, int seq)
     f->seqNo = seq;
     f->isFirstField = first;
     f->bPsnr = 30.0;
-    f->luma.resize(vp.fieldWidth * vp.fieldHeight);
-    f->chroma.resize(vp.fieldWidth * vp.fieldHeight);
+    QVector<quint16> luma(vp.fieldWidth * vp.fieldHeight), chroma(vp.fieldWidth * vp.fieldHeight);
     for (int line = 0; line < vp.fieldHeight; ++line) {
         for (int x = 0; x < vp.fieldWidth; ++x) {
-            f->luma[line * vp.fieldWidth + x] = quint16(20000 + line * 20 + (x % 4) * 300 + (first ? 0 : 7));
-            f->chroma[line * vp.fieldWidth + x] = quint16(32768 + ((x + line) % 4 - 2) * 1000);
+            luma[line * vp.fieldWidth + x] = quint16(20000 + line * 20 + (x % 4) * 300 + (first ? 0 : 7));
+            chroma[line * vp.fieldWidth + x] = quint16(32768 + ((x + line) % 4 - 2) * 1000);
         }
     }
+    f->luma = luma;
+    f->chroma = chroma;
     return f;
+}
+
+// Sets `count` samples from `first` on to 0.
+void blank(FieldSamples &plane, int first, int count)
+{
+    QVector<quint16> samples = plane.toVector();
+    std::fill_n(samples.begin() + first, count, quint16(0));
+    plane = samples;
 }
 
 } // namespace
@@ -114,12 +123,10 @@ void TestDropoutCorrector::correctsSyntheticDropout()
     auto a = makeField(vp, true, 1);
     auto b = makeField(vp, false, 2);
     const int line = 100, sx = 400, ex = 450;
-    for (int x = sx; x < ex; ++x) {
-        a->luma[(line - 1) * vp.fieldWidth + x] = 0;
-        a->chroma[(line - 1) * vp.fieldWidth + x] = 0;
-    }
+    blank(a->luma, (line - 1) * vp.fieldWidth + sx, ex - sx);
+    blank(a->chroma, (line - 1) * vp.fieldWidth + sx, ex - sx);
     a->dropouts.append(DropoutSpan { line, sx, ex });
-    const QVector<quint16> lumaBefore = a->luma;
+    const FieldSamples lumaBefore = a->luma.toVector();
 
     DropoutCorrectorOptions o;
     o.interfield = DropoutCorrectorOptions::Interfield(interfield);
@@ -166,10 +173,8 @@ void TestDropoutCorrector::windowApiMatchesFrameApi()
     auto c = makeField(vp, true, 3);
     a->dropouts.append(DropoutSpan { 50, 300, 320 });
     b->dropouts.append(DropoutSpan { 60, 500, 520 });
-    for (int x = 300; x < 320; ++x)
-        a->luma[49 * vp.fieldWidth + x] = 0;
-    for (int x = 500; x < 520; ++x)
-        b->luma[59 * vp.fieldWidth + x] = 0;
+    blank(a->luma, 49 * vp.fieldWidth + 300, 20);
+    blank(b->luma, 59 * vp.fieldWidth + 500, 20);
     DropoutCorrectorOptions o;
     o.interfield = DropoutCorrectorOptions::Interfield::Combined;
     TbcDropoutCorrector tbc(o);
@@ -295,7 +300,7 @@ void TestDropoutCorrector::goldenAgainstTbcDropoutCorrect()
         QCOMPARE(f.size(), corrected.size() * fieldLength * 2);
         for (int i = 0; i < corrected.size(); ++i) {
             const QByteArray ref = f.read(fieldLength * 2);
-            const QVector<quint16> &ours = plane == 0 ? corrected[i]->luma : corrected[i]->chroma;
+            const FieldSamples &ours = plane == 0 ? corrected[i]->luma : corrected[i]->chroma;
             const QByteArray oursBytes(reinterpret_cast<const char *>(ours.constData()), int(fieldLength * 2));
             if (ref != oursBytes) {
                 int diffs = 0;

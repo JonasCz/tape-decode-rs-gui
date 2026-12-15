@@ -81,8 +81,6 @@ private:
     void writerLoop();
     void evictLocked();
     bool sameFieldsLocked(const Item &item, const FramePtr &frame) const;
-    bool writeFile(const QString &path, const FramePtr &frame, qint64 *bytes) const;
-    static FramePtr readFile(const QString &path);
 
     QString m_dir;
     std::unique_ptr<QLockFile> m_lock;

@@ -68,8 +68,7 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
     const VideoParams vp = ctx.spec->videoParams();
     s->inSample = range.in;
     s->outSample = range.out;
-    s->decodeThreads = st.value("export_decode_threads").toInt();
-    s->distance = st.value("export_mt_distance").toInt();
+    s->decodeThreads = st.value("decode_threads").toInt();
     s->chromaThreads = st.value("export_chroma_threads").toInt();
     s->chroma = stageoptions::chroma(st, vp, false);
     const bool lumaOnly = st.effectiveFlag("export_luma_only") || st.flag("skip_chroma")

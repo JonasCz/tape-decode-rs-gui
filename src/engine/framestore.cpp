@@ -1,7 +1,8 @@
 #include "engine/framestore.h"
 
+#include "engine/tdcore.h"
+
 #include <QCoreApplication>
-#include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,67 +13,11 @@
 
 namespace {
 
-constexpr quint32 kMagic = 0x54444643; // "TDFC"
-constexpr quint32 kVersion = 1;
 // Frames waiting to be written: beyond this, evicted frames are not stored
 // (they are decoded again when needed) rather than held in memory.
 constexpr size_t kMaxQueue = 48;
 
 QString sessionPrefix() { return QStringLiteral("session-"); }
-
-bool writeField(QDataStream &out, const FieldData &f)
-{
-    out << f.fileLoc << qint32(f.seqNo) << f.isFirstField << f.isDuplicateField << qint32(f.syncConf)
-        << qint32(f.fieldPhaseId) << qint32(f.burstStartLine) << f.decodeFaults << f.bPsnr << f.wSnr;
-    out << quint32(f.luma.size());
-    out.writeRawData(reinterpret_cast<const char *>(f.luma.constData()), int(f.luma.size() * sizeof(quint16)));
-    out << quint32(f.chroma.size());
-    out.writeRawData(reinterpret_cast<const char *>(f.chroma.constData()), int(f.chroma.size() * sizeof(quint16)));
-    out << quint32(f.dropouts.size());
-    for (const DropoutSpan &d : f.dropouts)
-        out << qint32(d.fieldLine) << qint32(d.startx) << qint32(d.endx);
-    out << f.infoJson;
-    return out.status() == QDataStream::Ok;
-}
-
-bool readSamples(QDataStream &in, QVector<quint16> &v)
-{
-    quint32 n = 0;
-    in >> n;
-    if (in.status() != QDataStream::Ok || n > (64u << 20))
-        return false;
-    v.resize(int(n));
-    const int bytes = int(n * sizeof(quint16));
-    return in.readRawData(reinterpret_cast<char *>(v.data()), bytes) == bytes;
-}
-
-FieldPtr readField(QDataStream &in)
-{
-    auto f = std::make_shared<FieldData>();
-    qint32 seqNo = 0, syncConf = 0, phase = 0, burst = 0;
-    in >> f->fileLoc >> seqNo >> f->isFirstField >> f->isDuplicateField >> syncConf >> phase >> burst >> f->decodeFaults
-        >> f->bPsnr >> f->wSnr;
-    f->seqNo = seqNo;
-    f->syncConf = syncConf;
-    f->fieldPhaseId = phase;
-    f->burstStartLine = burst;
-    if (!readSamples(in, f->luma) || !readSamples(in, f->chroma))
-        return nullptr;
-    quint32 drops = 0;
-    in >> drops;
-    if (in.status() != QDataStream::Ok || drops > (1u << 20))
-        return nullptr;
-    f->dropouts.resize(int(drops));
-    for (DropoutSpan &d : f->dropouts) {
-        qint32 line = 0, sx = 0, ex = 0;
-        in >> line >> sx >> ex;
-        d = {line, sx, ex};
-    }
-    in >> f->infoJson;
-    if (in.status() != QDataStream::Ok)
-        return nullptr;
-    return f;
-}
 
 } // namespace
 
@@ -243,10 +188,9 @@ FramePtr DiskFrameStore::load(quint64 sample, quint64 tolerance, quint64 gen)
         meta = it->second;
         path = meta.file;
     }
-    FramePtr loaded = readFile(path);
-    if (!loaded)
+    auto f = std::make_shared<Frame>();
+    if (!td::readFrameFile(path, &f->first, &f->second))
         return nullptr; // evicted or cleared meanwhile
-    auto f = std::make_shared<Frame>(*loaded);
     f->begin = begin;
     f->end = meta.end;
     f->runId = meta.runId;
@@ -324,7 +268,7 @@ void DiskFrameStore::writerLoop()
         m_writing = true;
         lock.unlock();
         qint64 bytes = 0;
-        const bool ok = writeFile(path, p.frame, &bytes);
+        const bool ok = td::writeFrameFile(path, p.frame->first, p.frame->second, &bytes);
         lock.lock();
         m_writing = false;
         if (!ok || p.gen != m_gen || m_stop) {
@@ -353,47 +297,4 @@ void DiskFrameStore::writerLoop()
         evictLocked();
         m_cv.notify_all();
     }
-}
-
-bool DiskFrameStore::writeFile(const QString &path, const FramePtr &frame, qint64 *bytes) const
-{
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
-    QDataStream out(&f);
-    out.setVersion(QDataStream::Qt_6_0);
-    out << kMagic << kVersion << quint8(frame->second ? 2 : 1);
-    bool ok = writeField(out, *frame->first);
-    if (ok && frame->second)
-        ok = writeField(out, *frame->second);
-    ok = ok && out.status() == QDataStream::Ok && f.flush();
-    *bytes = f.size();
-    f.close();
-    if (!ok)
-        QFile::remove(path);
-    return ok;
-}
-
-FramePtr DiskFrameStore::readFile(const QString &path)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return nullptr;
-    QDataStream in(&f);
-    in.setVersion(QDataStream::Qt_6_0);
-    quint32 magic = 0, version = 0;
-    quint8 fields = 0;
-    in >> magic >> version >> fields;
-    if (magic != kMagic || version != kVersion || fields < 1 || fields > 2)
-        return nullptr;
-    auto frame = std::make_shared<Frame>();
-    frame->first = readField(in);
-    if (!frame->first)
-        return nullptr;
-    if (fields == 2) {
-        frame->second = readField(in);
-        if (!frame->second)
-            return nullptr;
-    }
-    return frame;
 }

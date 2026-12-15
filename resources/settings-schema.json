@@ -46,15 +46,15 @@
   }
  },
  {
-  "key": "preview_threads",
-  "label": "Preview decode threads",
+  "key": "decode_threads",
+  "label": "Decode threads",
   "group": "preview",
   "type": "int",
-  "default": 0,
-  "min": 0,
+  "default": 6,
+  "min": 1,
   "max": 64,
   "consumer": "preview",
-  "help": "Decoder sessions working on the preview in parallel: one decodes from the playhead, the others decode staggered segments ahead of it, and idle ones render (chroma decode, dropout correction) frames ahead. Auto (0) = the number of CPU cores minus one. The export has its own setting (Export decode threads).",
+  "help": "Threads the tape decoder uses, in the preview and in an export. Beyond about 6 it gains little; the other cores render the preview (chroma decode, dropout correction) and run the export's chroma decoders. The output is the same with any number.",
   "scope": "machine"
  },
  {
@@ -82,26 +82,6 @@
   "help": "Two-stage seek: the picture is shown from a decoder started 2 fields before the target, then re-decoded from this many fields earlier and replaced if the output differs (0 = off).",
   "scope": "machine",
   "unit": "fields"
- },
- {
-  "key": "preview_sequential_read",
-  "label": "Sequential input read-ahead",
-  "group": "preview",
-  "type": "enum",
-  "default": "auto",
-  "consumer": "preview",
-  "help": "How the preview reads the capture. On: after a seek, one reader reads the capture strictly forward from there into memory, as far as the buffer needs, and all preview decode threads take their input from it (up to 1 GB of input held in memory), so a hard disk does not seek back and forth between the places the threads decode. Off: every decode thread reads its own part of the file (best on SSDs). Auto: On when the capture is on a hard disk (a rotational drive), else Off. Applies from the next seek.",
-  "choices": [
-   "auto",
-   "on",
-   "off"
-  ],
-  "choice_labels": {
-   "auto": "Auto (hard disks only)",
-   "on": "On",
-   "off": "Off"
-  },
-  "scope": "machine"
  },
  {
   "key": "frame_cache_mode",
@@ -669,31 +649,6 @@
   "default": false,
   "consumer": "export",
   "help": "Side outputs for other tools: the TBC(s) and metadata of the exported range."
- },
- {
-  "key": "export_decode_threads",
-  "label": "Export decode threads",
-  "group": "export",
-  "type": "int",
-  "default": 4,
-  "consumer": "export",
-  "help": "tape-decode multithreaded decode workers used by the export (0 = serial). The preview uses Preview decode threads.",
-  "min": 0,
-  "max": 64,
-  "scope": "machine"
- },
- {
-  "key": "export_mt_distance",
-  "label": "Decode worker spacing",
-  "group": "export",
-  "type": "int",
-  "default": 30,
-  "consumer": "export",
-  "help": "Fields between the start offsets of the decode workers. (--mt-distance-size)",
-  "min": 4,
-  "max": 1000,
-  "scope": "machine",
-  "unit": "fields"
  },
  {
   "key": "export_chroma_threads",

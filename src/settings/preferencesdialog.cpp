@@ -29,10 +29,6 @@ namespace {
 // What 0 means, where it is special.
 QString zeroText(const QString &key)
 {
-    if (key == QLatin1String("preview_threads"))
-        return QObject::tr("Auto (cores − 1)");
-    if (key == QLatin1String("export_decode_threads"))
-        return QObject::tr("None (serial decode)");
     if (key == QLatin1String("export_ffmpeg_threads"))
         return QObject::tr("Auto (ffmpeg's default)");
     if (key == QLatin1String("playback_buffer_seconds"))
@@ -76,16 +72,15 @@ PreferencesDialog::PreferencesDialog(SettingsModel *model, QWidget *parent) : QD
         QStringList keys;
     } sections[] = {
         {QStringLiteral("preview"), tr("Preview && Playback"),
-         {QStringLiteral("preview_threads"), QStringLiteral("playback_buffer_seconds"), QStringLiteral("preview_converge_fields"),
-          QStringLiteral("preview_sequential_read")}},
+         {QStringLiteral("playback_buffer_seconds"), QStringLiteral("preview_converge_fields")}},
         {QStringLiteral("cache"), tr("Frame Cache"),
          {QStringLiteral("frame_cache_mode"), QStringLiteral("frame_cache_ram_mb"), QStringLiteral("frame_cache_disk_mb"),
           QStringLiteral("frame_cache_dir")}},
         {QStringLiteral("project"), tr("Project"), {QStringLiteral("autosave_project")}},
         {QStringLiteral("export"), tr("Export"),
-         {QStringLiteral("export_ffmpeg_path"), QStringLiteral("export_decode_threads"), QStringLiteral("export_mt_distance"),
-          QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"), QStringLiteral("export_min_free_gb")}},
-        {QStringLiteral("general"), tr("General"), {QStringLiteral("check_for_updates")}},
+         {QStringLiteral("export_ffmpeg_path"), QStringLiteral("export_chroma_threads"),
+          QStringLiteral("export_ffmpeg_threads"), QStringLiteral("export_min_free_gb")}},
+        {QStringLiteral("general"), tr("General"), {QStringLiteral("decode_threads"), QStringLiteral("check_for_updates")}},
     };
     QStringList shown;
     for (const auto &sec : sections) {

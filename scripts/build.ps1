@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   Output goes to build\windows-<arch>\cmake (windows-x86_64 or windows-arm64); the package
-  script (package-windows.ps1) looks there by default. The Rust core is built with the GNU-ABI
+  script (package-windows.ps1) looks there by default. The Rust core is built with the nightly GNU-ABI
   toolchain that matches the MSYS2 environment (see install-deps.ps1), so it links into the
   MinGW-built application.
 
@@ -32,11 +32,11 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if ($Arch -eq 'arm64') {
     $platform = 'windows-arm64'; $msysEnv = 'clangarm64'; $msystem = 'CLANGARM64'; $cc = 'clang'; $cxx = 'clang++'
-    $rustToolchain = 'stable-aarch64-pc-windows-gnullvm'; $rustTarget = 'aarch64-pc-windows-gnullvm'
+    $rustToolchain = 'nightly-aarch64-pc-windows-gnullvm'; $rustTarget = 'aarch64-pc-windows-gnullvm'
     $rustCpu = ''       # empty: x86_64 builds the v2 + v3 core pair (cmake/TdguiRust.cmake), arm64 the default
 } else {
     $platform = 'windows-x86_64'; $msysEnv = 'ucrt64'; $msystem = 'UCRT64'; $cc = 'gcc'; $cxx = 'g++'
-    $rustToolchain = 'stable-x86_64-pc-windows-gnu'; $rustTarget = 'x86_64-pc-windows-gnu'
+    $rustToolchain = 'nightly-x86_64-pc-windows-gnu'; $rustTarget = 'x86_64-pc-windows-gnu'
     $rustCpu = ''
 }
 if (-not $BuildDir) { $BuildDir = Join-Path $root "build\$platform\cmake" }
@@ -60,7 +60,7 @@ $env:RUSTUP_TOOLCHAIN = $rustToolchain
 foreach ($tool in 'cmake', 'ninja', 'cargo') {
     if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "'$tool' not found (run scripts\install-deps.ps1)" }
 }
-if (-not ((Test-Path (Join-Path $root 'third_party\tape-decode-rs\Cargo.toml')) -and (Test-Path (Join-Path $root 'third_party\tbc-tools\src')))) {
+if (-not (Test-Path (Join-Path $root 'third_party\tbc-tools\src'))) {
     throw 'the submodules are missing: git submodule update --init --recursive --depth 1'
 }
 

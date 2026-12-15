@@ -1,6 +1,7 @@
-// Seekable preview decoding (plan §4.2): one worker thread runs fresh
-// tape-decode sessions started just before the wanted RF sample, pairs fields
-// into frames, renders them and keeps decoding ahead into a frame cache.
+// Seekable preview decoding (plan §4.2): one worker thread takes the fields of
+// a decode (td::Stream) started just before the wanted RF sample, pairs them
+// into frames and shows the wanted one; the decode goes on ahead into a frame
+// cache, and render threads render its frames.
 #pragma once
 
 #include <QImage>
@@ -15,12 +16,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <thread>
 
 #include "engine/fieldindex.h"
 #include "engine/frame.h"
-#include "engine/storageinfo.h"
 #include "engine/tdcore.h"
 
 class DiskFrameStore;
@@ -36,8 +35,7 @@ public:
     void setInput(td::SourcePtr source, td::SpecPtr spec);
     // New decoder spec for the same input (decoder option changed): clears the
     // frame cache and re-seeks the current position. Does not wait for the
-    // decode threads: sessions of the old spec are cancelled or dropped in
-    // the background and their output is discarded.
+    // decode threads: decodes of the old spec are cancelled and their output is discarded.
     void setSpec(td::SpecPtr spec);
     // Renderer / view settings. Both bump the render version: renders of
     // older versions are abandoned (RenderSettings::superseded()) and the
@@ -75,12 +73,9 @@ public:
     QImage currentImage() const;
     quint64 wantedSample() const;
 
-    // Decode threads for the preview: 1 = one serial session; N > 1 adds N-1
-    // helper sessions that decode staggered segments ahead of the playhead
-    // (as the CLI's multithreaded mode, without exact stitching; plan §4.2),
-    // and N-1 render threads that render (chroma decode) frames ahead of the
-    // playhead in parallel with the worker. Takes effect immediately: decoding
-    // resumes after the frames already buffered with the new thread count.
+    // Decode threads (td::Stream::open()). The processor's other cores render
+    // (chroma decode) the frames ahead of the playhead. Takes effect
+    // immediately: decoding goes on after the frames already buffered.
     void setDecodeThreads(int threads);
     // Two-stage seek: a seek is shown from a decoder started 2 fields before
     // the target; then a "converge" decoder started this many fields earlier
@@ -123,7 +118,7 @@ public:
     bool atLastFrame() const;
     // Stall recovery for playback. Restart decoding right after the frames
     // decoded contiguously after the current one (a gap left by a failed or
-    // evicted segment is decoded again).
+    // evicted frame is decoded again).
     void restartDecodeAhead();
     // At a gap that decoding does not fill (no signal): go to the next decoded
     // frame after the current one. Returns false if there is none.
@@ -135,8 +130,7 @@ public:
 
     // The decoded-frame cache (Preferences ▸ Decoded frame cache). The
     // working set (the shown frame, the frames decoded contiguously after it
-    // up to the buffer (setBufferSeconds()), segments the helpers decode
-    // ahead, a little history) is always in memory and never limited. Beyond
+    // up to the buffer (setBufferSeconds()), a little history) is always in memory and never limited. Beyond
     // it:
     //  - RAM: more decoded frames are kept in memory up to ramLimitBytes
     //    (decoded fields + rendered image), least recently used / farthest
@@ -161,24 +155,6 @@ public:
     qint64 diskCacheBytes() const;
     // The disk store's session directory (empty in RAM mode).
     QString diskCacheDirectory() const;
-
-    // Sequential input read-ahead (Preferences ▸ Sequential input read-ahead):
-    // a seek job's sessions (the main run and the segment helpers) take their
-    // input from one td::Tap that reads the capture strictly forward from the
-    // job's start, as far as the buffer needs (setBufferSeconds()) and at most
-    // kTapBudgetBytes ahead of the slowest session, instead of each seeking
-    // and reading the file itself: on a spinning disk the head no longer
-    // jumps between up to N places. A job that continues where the tap is
-    // (playback, the buffer topping up) reuses it without a seek. Auto = on
-    // when the capture is on a rotational disk (storageKind()). The converge
-    // pass reads on its own (it starts before the tap). Applies from the next
-    // decode job.
-    enum class SequentialRead { Auto, On, Off };
-    void setSequentialRead(SequentialRead mode);
-    SequentialRead sequentialRead() const;
-    bool sequentialReadActive() const;
-    // The drive the current capture is on (detected by setInput()).
-    StorageKind inputStorage() const;
 
     // Synchronously wait (pumping nothing) until the wanted frame is shown or
     // timeoutMs passes. For scripted/self-test mode only.
@@ -229,14 +205,12 @@ private:
     // Insert a frame from the converge pass: replaces a cached frame at the
     // same position only when its pictures differ.
     void mergeConvergedLocked(const FramePtr &frame);
-    void decodeSegment(quint64 segStart, quint64 segEnd, quint64 segGen);
-    void helperLoop(quint64 poolGen);
     void renderLoop(quint64 poolGen);
-    void startHelpers();
-    void stopHelpers();
-    // Retire the running helper/render threads without waiting for them
-    // (they exit after their current segment/render) and join those done.
-    void retireHelpers();
+    void startRenderers();
+    void stopRenderers();
+    // Retire the running render threads without waiting for them (they exit
+    // after their current render) and join those done.
+    void retireRenderers();
     // Settings version bump (lock held): cancels renders in flight and
     // re-delivers the current frame.
     void bumpVersionLocked();
@@ -251,9 +225,8 @@ private:
     void updateDecodeModeLocked();
     // Drop the cache and decode again from the shown position (lock held).
     void restartDecodeLocked();
-    // The spec sessions use: the full one, or its skip_chroma variant.
-    td::SpecPtr sessionSpec(const td::SpecPtr &spec, bool lumaOnly);
-    bool helperWorkLocked() const;
+    // The spec decodes use: the full one, or its skip_chroma variant.
+    td::SpecPtr decodeSpec(const td::SpecPtr &spec, bool lumaOnly);
     // extraFields: fields decoded before the target in addition to the
     // fast-seek warm-up (a retry with the other field pairing).
     void runDecode(quint64 target, quint64 jobGen, int extraFields);
@@ -265,8 +238,8 @@ private:
     int aheadLocked() const;          // decoded contiguous frames after current
     // Last frame decoded contiguously from `frame` (itself if none follows).
     FramePtr stretchEndLocked(const FramePtr &frame, int *count = nullptr) const;
-    // Whether a decoder (the main run, a pending job or the segment helpers)
-    // will go on decoding right after `last`.
+    // Whether the decoder (the active run or a pending job) will go on
+    // decoding right after `last`.
     bool decodeContinuesLocked(const FramePtr &last) const;
     void updateMaxCacheLocked();
     // Recompute m_readAhead from the buffer seconds, the frame rate and the
@@ -295,17 +268,7 @@ private:
     quint64 restoreFromDisk(quint64 target, quint64 jobGen);
     // A new decode generation (lock held): what the disk store holds is stale.
     void decodeGenChangedLocked();
-    void newSegGenLocked();
     void startJobLocked(quint64 target);
-    // Whether the input tap holds (or reads on to) a run starting at `start`.
-    bool tapCoversLocked(quint64 start) const;
-    // Sequential read-ahead (lock held): the tap for a main run starting at
-    // `start` (the current one when it holds `start` or is about to reach
-    // it, else a new one; the old one is stopped), and the tap's reserve
-    // (sessions still to open) and horizon (the buffer's end) updated.
-    td::TapPtr acquireTapLocked(quint64 start);
-    void updateTapReserveLocked();
-    void updateTapHorizonLocked();
     void deliverLocked(const FramePtr &frame, const QImage &image);
     void stopWorker();
     void startWorker();
@@ -326,11 +289,11 @@ private:
     int m_jobExtraFields = 0;    // see runDecode()
     std::function<bool()> m_jobReadFirst; // see seek()
     bool m_jobPending = false;
-    td::CancelPtr m_cancel;       // cancels the running session
+    td::CancelPtr m_cancel;       // cancels the running decode
     quint64 m_runId = 0;         // id of the running/last run
     bool m_runActive = false;
     quint64 m_runFrom = 0;       // first frame begin of the active run
-    quint64 m_runPos = 0;        // RF position of the active run
+    quint64 m_runPos = 0;        // RF position the active run's frames go up to
 
     // Want/delivery
     quint64 m_want = 0;
@@ -348,35 +311,27 @@ private:
     QImage m_currentImage;
 
     // Decode generation: bumped when the decoder spec or decode mode changes;
-    // frames of sessions started under an older one are dropped.
+    // frames of decodes started under an older one are dropped.
     quint64 m_decodeGen = 0;
     std::atomic<quint64> m_decodeGenNow{0}; // m_decodeGen for lock-free checks
-    bool m_lumaDecode = false;              // sessions use the skip_chroma spec
+    bool m_lumaDecode = false;              // decodes use the skip_chroma spec
     std::mutex m_lumaSpecMutex;             // guards the two below
     td::SpecPtr m_lumaSpecFor, m_lumaSpec;  // skip_chroma variant of m_lumaSpecFor
     std::shared_ptr<std::atomic<int>> m_liveVersion = std::make_shared<std::atomic<int>>(0);
 
-    // Segment helpers and render threads (m_threads - 1 of each)
-    int m_threads = 1;
-    std::vector<std::thread> m_helpers;
-    quint64 m_poolGen = 0; // helper/render threads of an older pool exit
+    int m_threads = 6;
+    std::vector<std::thread> m_renderers;
+    quint64 m_poolGen = 0; // render threads of an older pool exit
     struct Retired
     {
         std::thread thread;
         std::shared_ptr<std::atomic<bool>> done;
     };
     std::vector<Retired> m_retired;
-    std::vector<std::shared_ptr<std::atomic<bool>>> m_helperDone; // parallel to m_helpers
+    std::vector<std::shared_ptr<std::atomic<bool>>> m_rendererDone; // parallel to m_renderers
     quint64 m_renderTokenNext = 0;
-    bool m_helpersStop = false;
-    quint64 m_segGen = 0;        // bumped per seek job: older segments are dropped
-    quint64 m_segBoundary = 0;   // the main run stops at frames starting here
-    quint64 m_segNext = 0;       // next segment to hand out
-    quint64 m_segRunId = 1ull << 62;
-    int m_segActive = 0;
-    // Cancels of the segments being decoded: triggered when m_segGen moves
-    // on (newSegGenLocked()), so a superseded segment stops reading at once.
-    std::vector<td::Cancel *> m_segCancels;
+    bool m_renderersStop = false;
+    quint64 m_convRunId = 1ull << 62; // run ids of converge passes
 
     // Converge pass (two-stage seek)
     int m_convergeFields = 4;
@@ -384,9 +339,12 @@ private:
     bool m_convPending = false;
     quint64 m_convFrom = 0, m_convTo = 0, m_convGen = 0;
     bool m_convStop = false;
-    td::Cancel *m_convCancel = nullptr; // of the converge pass running
+    td::CancelPtr m_convCancel; // of the converge pass running
 
     std::map<quint64, Entry> m_cache;
+    // Dropped caches (a settings change), for the converge thread to free:
+    // gigabytes take 100 ms and more, too long for the UI thread.
+    std::vector<std::map<quint64, Entry>> m_trash;
     // Throughput over the last 3 s of work: a gap longer than kIdleMs (a
     // decoder waiting on the read-ahead) starts a new window, so idle time
     // does not drag the estimate down.
@@ -406,15 +364,6 @@ private:
     CacheConfig m_cacheConfig;
     std::shared_ptr<DiskFrameStore> m_diskStore; // Disk mode only
     quint64 m_useTick = 0;
-
-    // Sequential read-ahead (see setSequentialRead()).
-    SequentialRead m_seqMode = SequentialRead::Auto;
-    StorageKind m_storage = StorageKind::Unknown;
-    bool m_seqRead = false;          // effective for m_source
-    td::TapPtr m_tap;                // the current job's tap (sessions hold theirs)
-    bool m_tapHoldSet = false;       // a main run will open at m_tapHold
-    quint64 m_tapHold = 0;
-    std::multiset<quint64> m_tapPending; // starts of helper sessions handed out, not open yet
 
     std::atomic<double> m_fps{0};
     std::atomic<double> m_renderFps{0};

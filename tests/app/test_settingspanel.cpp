@@ -249,7 +249,7 @@ private slots:
         SettingsModel m;
         m.loadBuiltinSchemas();
         SettingsPanel p(&m);
-        for (const QString &key : {QStringLiteral("export_ffmpeg_path"), QStringLiteral("preview_threads"), QStringLiteral("export_decode_threads"),
+        for (const QString &key : {QStringLiteral("export_ffmpeg_path"), QStringLiteral("decode_threads"),
                                    QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"),
                                    QStringLiteral("playback_buffer_seconds"),
                                    QStringLiteral("export_min_free_gb"), QStringLiteral("frame_cache_mode"),
@@ -258,25 +258,29 @@ private slots:
             QVERIFY2(m.isMachine(key), qPrintable(key));
         QVERIFY(!m.isMachine(QStringLiteral("sharpness")));
         for (QWidget *w : p.findChildren<QWidget *>())
-            QVERIFY(w->property("tdgui_key").toString() != QLatin1String("preview_threads"));
-        m.setValue(QStringLiteral("export_decode_threads"), 8);
+            QVERIFY(w->property("tdgui_key").toString() != QLatin1String("decode_threads"));
+        m.setValue(QStringLiteral("decode_threads"), 8);
         m.setValue(QStringLiteral("sharpness"), 5);
         QCOMPARE(p.changedCount(), 1);
-        QVERIFY(!m.presetValues().contains(QStringLiteral("export_decode_threads")));
-        QVERIFY(m.machineValues().contains(QStringLiteral("export_decode_threads")));
-        QVERIFY(m.allValues().contains(QStringLiteral("export_decode_threads"))); // projects / job specs keep them
+        QVERIFY(!m.presetValues().contains(QStringLiteral("decode_threads")));
+        QVERIFY(m.machineValues().contains(QStringLiteral("decode_threads")));
+        QVERIFY(m.allValues().contains(QStringLiteral("decode_threads"))); // projects / job specs keep them
         m.resetAll();
         QVERIFY(m.isDefault(QStringLiteral("sharpness")));
-        QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 8);
+        QCOMPARE(m.value(QStringLiteral("decode_threads")).toInt(), 8);
         // Locked (MainWindow): projects and presets do not change them; setValue does.
         m.setMachineValuesLocked(true);
-        m.setValues(QJsonObject{{"export_decode_threads", 2}, {"sharpness", 7}});
-        QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 8);
+        m.setValues(QJsonObject{{"decode_threads", 2}, {"sharpness", 7}});
+        QCOMPARE(m.value(QStringLiteral("decode_threads")).toInt(), 8);
         QCOMPARE(m.value(QStringLiteral("sharpness")).toInt(), 7);
-        m.setValue(QStringLiteral("export_decode_threads"), 3);
-        QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 3);
+        m.setValue(QStringLiteral("decode_threads"), 3);
+        QCOMPARE(m.value(QStringLiteral("decode_threads")).toInt(), 3);
         m.resetMachine();
-        QVERIFY(m.isDefault(QStringLiteral("export_decode_threads")));
+        QVERIFY(m.isDefault(QStringLiteral("decode_threads")));
+        // Settings that no longer exist (old projects, presets and jobs) are ignored.
+        m.setValues(QJsonObject{{"export_mt_distance", 12}, {"preview_threads", 9}, {"sharpness", 8}});
+        QCOMPARE(m.value(QStringLiteral("sharpness")).toInt(), 8);
+        QVERIFY(!m.allValues().contains(QStringLiteral("export_mt_distance")) && !m.allValues().contains(QStringLiteral("preview_threads")));
     }
     // Preferences: the frame cache mode is a combo box; only its limit (and
     // the folder for Disk) are enabled.
@@ -464,15 +468,15 @@ private slots:
         m.setValue(QStringLiteral("sharpness"), 20);
         QVERIFY(c.isModified());
         QCOMPARE(c.combo()->currentText(), QStringLiteral("Default (Modified)"));
-        m.setValue(QStringLiteral("export_decode_threads"), 9); // machine-level: no effect on presets
+        m.setValue(QStringLiteral("decode_threads"), 9); // machine-level: no effect on presets
         profiles::Preset p;
         p.base = QStringLiteral("NTSC_VHS");
-        p.settings = QJsonObject{{"sharpness", 30}, {"export_decode_threads", 1}};
+        p.settings = QJsonObject{{"sharpness", 30}, {"decode_threads", 1}};
         QVERIFY(profiles::savePresetFile(profiles::presetPath(QStringLiteral("Test preset")), p, nullptr));
         QSignalSpy tape(&c, &profiles::PresetController::tapeProfileRequested);
         c.selectPreset(QStringLiteral("Test preset"));
         QCOMPARE(m.value(QStringLiteral("sharpness")).toInt(), 30);
-        QCOMPARE(m.value(QStringLiteral("export_decode_threads")).toInt(), 9);
+        QCOMPARE(m.value(QStringLiteral("decode_threads")).toInt(), 9);
         QCOMPARE(tape.size(), 1);
         QCOMPARE(tape.first().first().toString(), QStringLiteral("NTSC_VHS"));
         QVERIFY(c.isModified()); // the tape profile is still PAL_VHS

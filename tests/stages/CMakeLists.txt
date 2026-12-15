@@ -72,3 +72,5 @@ foreach(_t dropoutcorrector chromastage)
         ENVIRONMENT "TDGUI_STAGES_TESTDATA=${_testdata_dir};QT_QPA_PLATFORM=offscreen"
         TIMEOUT 1200)
 endforeach()
+
+tdgui_test_environment()

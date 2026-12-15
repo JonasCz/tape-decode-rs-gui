@@ -516,9 +516,9 @@ void ChromaStage::buildSourceFields(const Pass &pass, const QVector<FieldPtr> &f
         if (f) {
             sf.field = TbcAdapter::toField(*f);
             sf.fieldNumber = f->seqNo > 0 ? f->seqNo : 1;
-            const QVector<quint16> &plane = pass.plane == Plane::Chroma ? f->chroma : f->luma;
+            const FieldSamples &plane = pass.plane == Plane::Chroma ? f->chroma : f->luma;
             if (plane.size() >= fieldLength) {
-                sf.data = plane.size() == fieldLength ? plane : plane.mid(0, fieldLength);
+                sf.data = QVector<quint16>(plane.begin(), plane.begin() + fieldLength);
                 // loadFields shifts the frame's second slot; DecoderPool the
                 // guide of any !isFirstField field.
                 if (shiftSecond && !slotIsFirst)
@@ -527,7 +527,7 @@ void ChromaStage::buildSourceFields(const Pass &pass, const QVector<FieldPtr> &f
                 sf.data.fill(black, fieldLength); // plane missing: treat as black
             }
             if (pass.guide && f->luma.size() >= fieldLength) {
-                sf.guide = f->luma.size() == fieldLength ? f->luma : f->luma.mid(0, fieldLength);
+                sf.guide = QVector<quint16>(f->luma.begin(), f->luma.begin() + fieldLength);
                 if (shiftSecond && !sf.field.isFirstField)
                     sf.guide = shifted(sf.guide);
             }

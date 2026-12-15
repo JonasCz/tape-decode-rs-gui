@@ -3,7 +3,7 @@
 #
 # Installs what scripts/build.sh, scripts/build-ffmpeg.sh and the package scripts need, on
 # Debian/Ubuntu (apt, with sudo unless root) or macOS (Homebrew; the Xcode Command Line Tools
-# must already be installed), plus Rust (stable, via rustup) on both, and fetches the pinned
+# must already be installed), plus Rust (nightly, via rustup) on both, and fetches the pinned
 # ONNX Runtime release into build/onnxruntime (cmake/OnnxRuntime.cmake). Installs only what is
 # missing. The Windows counterpart is scripts/install-deps.ps1. See docs/building.md.
 #
@@ -33,14 +33,13 @@ install_rust() {
     [[ -f "${HOME}/.cargo/env" ]] && . "${HOME}/.cargo/env"
     if ! command -v rustup >/dev/null 2>&1; then
         command -v curl >/dev/null 2>&1 || die "curl is needed to install rustup"
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain nightly
         # shellcheck source=/dev/null
         . "${HOME}/.cargo/env"
-    elif ! rustup toolchain list | grep -q '^stable'; then
-        rustup toolchain install stable --profile minimal
+    elif ! rustup toolchain list | grep -q '^nightly'; then
+        rustup toolchain install nightly --profile minimal
     fi
-    rustup default stable >/dev/null 2>&1 || true
-    cargo --version
+    cargo +nightly --version
 }
 
 case "$(uname -s)" in

@@ -142,10 +142,11 @@ QPair<FieldPtr, FieldPtr> TbcDropoutCorrector::correctFrame(const FieldPtr &firs
 
     std::shared_ptr<FieldData> outFirst, outSecond;
     auto correctPlane = [&](bool chromaPlane) {
-        const QVector<quint16> &srcA = chromaPlane ? a.chroma : a.luma;
-        const QVector<quint16> &srcB = chromaPlane ? b.chroma : b.luma;
-        if (srcA.size() < fieldLength || srcB.size() < fieldLength)
+        const FieldSamples &planeA = chromaPlane ? a.chroma : a.luma;
+        const FieldSamples &planeB = chromaPlane ? b.chroma : b.luma;
+        if (planeA.size() < fieldLength || planeB.size() < fieldLength)
             return;
+        const QVector<quint16> srcA = planeA.toVector(), srcB = planeB.toVector();
         SourceVideo::Data dataFirst = srcA;   // implicitly shared until written
         SourceVideo::Data dataSecond = srcB;
         const bool intra = missing || m_options.intraField(chromaPlane, vp);

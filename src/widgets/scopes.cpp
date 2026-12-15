@@ -47,7 +47,7 @@ const quint16 *lineSamples(const ScopeInput &in, int frameLine, bool chroma, con
     const int fieldLine = frameLine / 2;
     if (fieldLine >= in.params.fieldHeight)
         return nullptr;
-    const QVector<quint16> &plane = chroma ? f->chroma : f->luma;
+    const FieldSamples &plane = chroma ? f->chroma : f->luma;
     if (plane.size() < in.params.fieldWidth * in.params.fieldHeight)
         return nullptr;
     if (fieldOut)

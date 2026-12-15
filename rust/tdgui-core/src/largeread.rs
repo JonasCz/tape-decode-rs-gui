@@ -1,11 +1,5 @@
-//! A file read in large blocks: the input of every decode session.
-//!
-//! symphonia's `MediaSourceStream` reads at most 32 KB at a time. The preview
-//! decodes with many sessions at once (the main run and a segment helper per
-//! thread), each at its own place in the capture; on a spinning disk every
-//! 32 KB read of one then costs a head seek, and 30 sessions together read a
-//! 40 Msps capture at a few MB/s. Here every read from the disk is a 1 MB
-//! block: far fewer seeks.
+//! A file read at the places a seek looks at, in large blocks; streaming on
+//! from there is [`crate::readahead`]'s.
 //!
 //! A FLAC seek binary-searches the bytes between two seek points (about 9 MB
 //! in a MISRC capture) for the frame holding the target: a chain of a dozen
@@ -17,8 +11,7 @@
 //! four reads, and the rest come from memory.
 //!
 //! A cancel flag ([`LargeReadFile::with_cancel`]) fails every read from the
-//! disk once raised: a session or input tap superseded by a seek stops
-//! reading (and moving the disk head) at its next block, not when it is done.
+//! disk once raised: a decode superseded by a seek stops reading (and moving the disk head) at its next block, not when it is done.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -61,8 +54,11 @@ pub struct LargeReadFile {
 }
 
 impl LargeReadFile {
-    pub fn new(file: File) -> Self {
-        Self::with_cancel(file, None)
+    /// Hand the file over, positioned where reading would go on.
+    pub fn into_stream(mut self) -> io::Result<File> {
+        let at = self.position();
+        self.file.seek(SeekFrom::Start(at))?;
+        Ok(self.file)
     }
 
     /// Reads from the disk fail once `cancel` is raised.
@@ -75,7 +71,7 @@ impl LargeReadFile {
             buf_start: 0,
             filled: 0,
             cursor: 0,
-            file_pos: 0,
+            file_pos: u64::MAX, // unknown: the first read seeks
             kept: Vec::new(),
             cancel,
         }
@@ -250,7 +246,7 @@ mod tests {
         let path = dir.join("data.bin");
         let data: Vec<u8> = (0..(5 * BLOCK + 12345)).map(|i| (i * 7 + i / 251) as u8).collect();
         File::create(&path).unwrap().write_all(&data).unwrap();
-        let mut r = LargeReadFile::new(File::open(&path).unwrap());
+        let mut r = LargeReadFile::with_cancel(File::open(&path).unwrap(), None);
         assert_eq!(r.byte_len(), Some(data.len() as u64));
         let mut all = Vec::new();
         r.read_to_end(&mut all).unwrap();

@@ -261,7 +261,7 @@ int main(int argc, char **argv)
     check(r.code == 0, "slice WAV cut from the capture audio");
 
     // --- pipeline A, stage 1: tape-decode CLI from the in-point ---
-    r = run(cli, { "decode", "--overwrite", "--input-format", "s16le", "--frequency", "40", "--profile", "PAL_VHS",
+    r = run(cli, { "decode", "--input-format", "s16le", "--frequency", "40", "--profile", "PAL_VHS",
                    "--offset", QString::number(kIn), "--luma-out", P("A.tbc"), "--chroma-out", P("A_chroma.tbc"),
                    "--metadata-out", P("A.tbc.json"), slice });
     check(r.code == 0, "tape-decode CLI decode with --offset");
@@ -286,7 +286,6 @@ int main(int argc, char **argv)
         ExportSettings s;
         s.inSample = kIn;
         s.outSample = kOut;
-        s.decodeThreads = 0; // serial, as the CLI default
         s.chromaThreads = 2;
         s.chroma.decoder = decoder;
         s.corrector = QStringLiteral("tbc"); // tape default: intra-field + overcorrect

@@ -241,7 +241,7 @@ $out = Join-Path $outDir $exeName
 if (Test-Path $out) { Remove-Item -Force $out }
 
 # the licence page wants CRLF line endings
-$licSrc = @((Join-Path $root 'LICENSE'), (Join-Path $root 'third_party\tape-decode-rs\COPYING')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+$licSrc = @((Join-Path $root 'LICENSE'), (Join-Path $root 'rust\tape-decode\COPYING')) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $licSrc) { throw 'no LICENSE file in the repository root (the GPL-3.0 text is needed for the installer)' }
 $lic = Join-Path $outDir 'LICENSE.txt'
 $licText = [IO.File]::ReadAllText($licSrc) -replace "`r?`n", "`r`n"

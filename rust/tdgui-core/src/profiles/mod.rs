@@ -1,10 +1,3 @@
-// UPSTREAM-PROVENANCE (tdgui; stripped by scripts/upstream-diff.sh)
-// Upstream: third_party/tape-decode-rs/crates/tape-decode-cli/src/profiles/mod.rs
-// Upstream commit: a2206f011e35135526e9cb42c01570e5eb7ed42c
-// Local changes (each marked `// LOCAL:`):
-//   - the three `include_str!` paths point into the submodule (the JSON tables are not copied).
-// See docs/UPSTREAM.md.
-// END-PROVENANCE
 //! Decode profile loading: parsing the embedded profile tables and expanding
 //! each profile's `format` and `sys_params` `base` inheritance chains into a
 //! flat [`DecodeProfile`].
@@ -17,10 +10,9 @@ use serde_json::{Map, Value};
 
 use tape_decode::DecodeProfile;
 
-// LOCAL: the profile tables are embedded straight from the pinned submodule.
-const SYS_PARAMS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../third_party/tape-decode-rs/crates/tape-decode-cli/src/profiles/sys_params.json"));
-const FORMAT_PARAMS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../third_party/tape-decode-rs/crates/tape-decode-cli/src/profiles/format_params.json"));
-const PROFILES: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../third_party/tape-decode-rs/crates/tape-decode-cli/src/profiles/profiles.json"));
+const SYS_PARAMS: &str = include_str!("sys_params.json");
+const FORMAT_PARAMS: &str = include_str!("format_params.json");
+const PROFILES: &str = include_str!("profiles.json");
 
 /// Clone an entry's key/value pairs, dropping the `base` inheritance marker.
 fn without_base(entry: &Map<String, Value>) -> Map<String, Value> {

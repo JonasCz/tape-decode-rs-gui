@@ -7,21 +7,15 @@ header and `// LOCAL:` markers, listed in `docs/upstream-files.txt`, and diffed
 against the pinned submodule by `scripts/upstream-diff.sh`.
 
 Keep this file current with every change that adds, removes or alters a
-divergence. Sections are appended to by component (tape-decode-rs, tbc-tools);
-keep the headings. vhs-decode (hifi-decode) is §7.
+divergence. The decoder is not an upstream in this sense: it is vendored and
+ours to change (§2.1). vhs-decode (hifi-decode) is §7.
 
 ## 1. Pinned revisions
 
 | Submodule | Path | Pinned commit | Notes |
 |---|---|---|---|
-| tape-decode-rs | `third_party/tape-decode-rs` | `a2206f011e35135526e9cb42c01570e5eb7ed42c` ("profiles: build the VHS family from system and speed bases") | Library crate `tape-decode` used unmodified as a path dependency of `rust/tdgui-core`. |
 | tbc-tools | `third_party/tbc-tools` | `e57936d6615164864c6bd1560e86dce081b28b6b` | Built from our own CMake lists (D4). |
 | vhs-decode | `third_party/vhs-decode` | `a80106300e175387124634e21e833aa4e57c0738` (nightly-2026-11-17) | Reference only (`update = none`, not built or checked out by default): hifi-decode, ported to Rust in `rust/tdgui-hifi` (§7). |
-
-`rust/tdgui-core/Cargo.lock` mirrors the dependency versions of
-`third_party/tape-decode-rs/Cargo.lock` (realfft, rustfft, sci-rs, symphonia…),
-so our decode is bit-identical to the upstream CLI built with the same
-`-C target-cpu`. Re-sync it on every bump (step 4 below).
 
 ## 2. Copied and patched files
 
@@ -29,25 +23,37 @@ The machine-readable list is `docs/upstream-files.txt` (kinds: `copy`,
 `partial`, `derived`, `patched`). Each local file names its upstream path and
 commit in a header between `UPSTREAM-PROVENANCE` and `END-PROVENANCE`.
 
-### 2.1 tape-decode-rs (`rust/tdgui-core/src/upstream/`)
+### 2.1 The decoder (`rust/tape-decode`, vendored)
 
-| Local file | Upstream file | Kind | Local changes | Why |
-|---|---|---|---|---|
-| `reader.rs` | `crates/tape-decode-cli/src/reader.rs` | copy | `open_source` wraps the file in the local `largeread::LargeReadFile`; added `open_source_cancellable` (disk reads fail once a cancel flag is raised) | Raw readers + `SampleSource`/`DecodeReader` (D2); large reads keep many parallel preview sessions fast on a spinning disk (symphonia reads 32 KB at a time); a session or tap superseded by a seek stops reading at once. |
-| `flac.rs` | `crates/tape-decode-cli/src/flac.rs` | copy | `StreamInfoTotalHidden` wrapper; STREAMINFO parser appended | MISRC FLAC (D1; length rules in the local `flacmeta.rs`). |
-| `metadata.rs` | `crates/tape-decode-cli/src/metadata.rs` | copy | none | `.tbc.json` `videoParameters`/`pcmAudioParameters` (D2). |
-| `fields_match.rs` | `crates/tape-decode-cli/src/fields_match.rs` | copy | none | MSRE used by the MT stitch (D2). |
-| `decode.rs` | `crates/tape-decode-cli/src/decode.rs` | copy | `FieldSink` instead of `DecodeWriter`; cancel hooks; out-sample bound; `Tape` seeks to the first needed sample | Serial decode, SECAM calibration, MT stitcher (D2). |
-| `profiles/mod.rs` | `crates/tape-decode-cli/src/profiles/mod.rs` | copy | `include_str!` paths point into the submodule | Profile resolution; the JSON tables are **not** copied (D2). |
-| `cli.rs` | `crates/tape-decode-cli/src/cli.rs` | partial | value enums derive serde instead of clap; `run_decode` (cli.rs:383-590) split into `resolve_profile` / `build_request` / `wants_secam_calibration` / `run_secam_calibration`; `inputfreq` from the source, `skip_chroma` an option, `rf_export_raw_tbc` false | `DecodeRequest` construction (D2). |
-| `spec_metadata.rs` | `crates/tape-decode/src/decode/mod.rs` (`Decoder::metadata`), `decode/field.rs` (out scale, line count), `spec.rs` (black IRE, colour system) | derived | re-expressed over the public `DecodeRequest` | TBC video parameters before any field decodes (D5). |
-| `../tap.rs` (`rust/tdgui-core/src/tap.rs`) | `crates/tape-decode-cli/src/decode.rs` (`Tape`) | derived | own module: 16-bit sample storage in blocks, engine-set horizon/reserve, memory budget, cancellable readers, fallback for sessions before the buffered range | One sequential reader shared by the preview sessions of a seek on a spinning disk (D13). |
+`rust/tape-decode` is the library crate `crates/tape-decode` of
+[tape-decode-rs-faster](https://github.com/JonasCz/tape-decode-rs-faster), a
+performance fork of namazso/tape-decode-rs, at commit
+`bd539436d08747a7b67c5175686224d0512cbd1d` ("remove power of two fft for now").
+It is copied into this repository rather than a submodule: the core needs
+changes inside it, and the commit must be available to every clone.
+Compatibility with namazso/tape-decode-rs is not a goal.
 
-The CLI-only `writer.rs`, `os.rs`, `main.rs` and the `compare`/`write-profile`
-subcommands are not copied. `src/options.rs` is our own serde mirror of
-`DecodeArgs` (same field names and types as the clap struct) and must follow
-upstream option changes; `resources/decoder-options.json` describes it for the
-GUI (a unit test keeps both in sync).
+Changes to the crate (marked `// LOCAL:`):
+
+| File | Change | Why |
+|---|---|---|
+| `src/decode/mod.rs` | `DecoderSpec::metadata()` (was part of `FieldOrder::metadata()`, after the first field) | The TBC video parameters are known when the spec is built. |
+| `src/decode/field.rs` | uses the helpers `output_scale`, `output_line_count` of the above | One definition. |
+| `src/decode/demodpool.rs` | a stopped pool ends the decoder's wait for a block, and can be stopped after a thread panicked | A seek ends a decode at once. |
+
+`rust/tdgui-core` took over the parts of the CLI crate that the application
+needs, as its own code: the pipeline (`pipeline.rs`, `tape.rs`,
+`readahead.rs`), the readers (`reader.rs`, `flac.rs`, `flac/frame.rs`), the
+profiles (`profiles/`), the request (`request.rs`) and the `.tbc.json`
+metadata (`metadata.rs`). They have no counterpart to be kept in sync with.
+
+The decoder uses `std::simd` when the compiler is a nightly one (`build.rs`);
+with a stable one it builds its scalar code, which gives the same output 15 to
+20 % slower.
+
+To take a newer decoder: copy `crates/tape-decode` over `rust/tape-decode`,
+re-apply the three changes above, compare the CLI files named above since the
+commit stated here, update that commit, and run the decode tests (§5).
 
 ### 2.2 tbc-tools (`src/thirdparty_patched/tbc-tools/`)
 
@@ -58,16 +64,7 @@ provenance header (with `//` comments) and are listed as `patched` in
 
 ## 3. Upstream API surfaces we depend on
 
-### 3.1 tape-decode (library crate, unmodified)
-
-- `Decoder::new(Arc<DecoderSpec>, start_sample)`, `Decoder::decode(window, window_start, final_chunk) -> (consumed, Vec<WriteableField>)`, `Decoder::metadata()`, `Decoder::secam_lo_trim()`; an empty-window `decode` reports the first sample needed without side effects.
-- `DecoderSpec::new(&DecodeRequest)`, `readlen()`, `samples_per_field()`, `decodes_chroma()`, `chroma_phase_continuous()`.
-- `DecodeRequest` (all fields, built in `upstream/cli.rs`), `DecodeProfile { sys_params, decoder_params, decode_options }`, `SysParams` (read by `spec_metadata.rs`: `color_system`, `frame_lines`, `line_period`, `outlinelen`, `ire0`, `hz_ire`, `vsync_ire`, `output_zero`, `color_burst_us`, `active_video_us`, `fps`), `DecoderParams::is_composite_color`, `DecodeOptions` (profile defaults), `LineSystem::line_count`, `ColorSystem`, `FieldOrderAction`, `WowInterpolation`, `Ire0Adjust`, `NotchFilter`.
-- `WriteableField { info: FieldInfoEntry }`, `luma() -> &LumaOutput`, `chroma()`, `chroma_output()` (second NTSC colour frame inverted), `set_sequence_position(seq_no)`.
-- `FieldInfoEntry` (serde field names define the `.tbc.json` entry), `DropOuts`, `VitsMetrics`, `DecoderMetadata`, `BLOCKSIZE`.
-- Behaviour relied on: a fresh decoder emits its first field only at a detected *first* field after locking on (up to ~2 fields after the start); the MT stitch is deterministic for fixed parameters.
-
-### 3.2 symphonia (via the copied `flac.rs`)
+### 3.2 symphonia (`flac.rs`)
 
 `FlacReader::seek` rejects timestamps past `Track::num_frames` (the STREAMINFO
 total), and `num_frames` is private to the reader (symphonia-bundle-flac 0.6.0,
@@ -81,7 +78,7 @@ See §6.3.
 
 ## 4. Divergences
 
-### D1 — MISRC FLAC sample count and seeking (tape-decode-rs, copy)
+### D1 — MISRC FLAC sample count and seeking (core)
 
 MISRC-GUI (harrypm/MISRC-GUI, `common/flac_writer.c`, `misrc_capture.c`
 `cli_finalize_rf_flac_metadata`, `misrc_gui/output/gui_record.c`
@@ -91,11 +88,10 @@ same rate and the SEEKTABLE carries real sample numbers. Finalized captures
 have the STREAMINFO total rewritten to round(N / 1000) and Vorbis tags
 `RF_TOTAL_SAMPLES` = N, `RF_SAMPLE_RATE`, `RF_SAMPLE_RATE_KHZ`,
 `DURATION_SECONDS`, `LENGTH`; unfinalized ones keep libFLAC's real total.
-Upstream takes the header total literally: `--offset` past it yields 0 fields
-(verified with the pinned CLI at offset 2.8e9 on the sample capture), because
+Taking the header total literally, a seek past it yields no fields, because
 symphonia's seek returns `OutOfRange` for any target past the stated total.
 
-Ours (`upstream/flac.rs`, `flacmeta.rs`, `source.rs`):
+The core (`flac.rs`, `flacmeta.rs`, `source.rs`):
 - RF length = the real sample count of the stream, read from the last frame
   header (CRC-8 and CRC-16 checked), whatever the header states. The header
   and tags are checked against it and the RF rate (consistent: header total
@@ -116,30 +112,7 @@ Ours (`upstream/flac.rs`, `flacmeta.rs`, `source.rs`):
   wrong `RF_TOTAL_SAMPLES` opened at the stream's length with a warning;
   truncated file refused), `tests::readers::flac_misrc_untagged_ffmpeg` (ffmpeg
   FLAC at 40000 Hz with the real and the /1000 total; full read, seeks near the
-  end; other totals warned about), `tests::ffi_smoke::flac_probe`,
-  `tests::golden::golden_session_seek_misrc_flac` (seeks at 10 s, 70 s and
-  74 s of the real capture).
-
-### D2 — CLI-only pieces copied into tdgui-core (tape-decode-rs, copy)
-
-Readers, profile resolution, request building, `.tbc.json` metadata types and
-the serial/MT decode drivers live only in the CLI crate. They are copied into
-`rust/tdgui-core/src/upstream/` (table in §2.1). Local changes are limited to
-visibility/plumbing, error and cancel hooks, and:
-- `decode.rs`: fields go to a `FieldSink` trait object instead of the CLI's
-  file writer; the MT orchestrator takes an exclusive `end` sample and never
-  spawns segments starting past it (the sink stops at the first field with
-  `file_loc ≥ end`; earlier fields are unaffected, so a bounded export equals
-  the CLI's output truncated at `end`); the `Tape` seeks a seekable source to
-  the first sample needed instead of streaming from sample 0 (identical
-  samples reach the decoders; avoids decoding a whole FLAC prefix); worker
-  stop flags are raised together on teardown.
-- `cli.rs`: `inputfreq` comes from the `td_source` rate; luma-only is the
-  `skip_chroma` option instead of an absent `--chroma-out`; raw f32 luma is
-  never requested; SECAM calibration takes a cancel flag.
-
-Equivalence is checked by `tests::golden::golden_export_matches_cli`
-(bit-identical `.tbc`, `_chroma.tbc`, `.tbc.json` vs the CLI, MT and serial).
+  end; other totals warned about), `tests::ffi_smoke::flac_probe`.
 
 ### D3 — tbc-tools dropout correction on in-memory windows (tbc-tools, copy)
 
@@ -150,46 +123,24 @@ See §6.4 (D3).
 See §6.4 (D4) and `cmake/TbcTools.cmake`. D6 (ONNX Runtime optional; patched comb.cpp without it)
 and D7 (tbc-tools logic re-expressed in `src/stages/`) are in §6.4 too.
 
-### D5 — TBC video parameters derived from the request (tape-decode-rs, derived)
-
-`Decoder::metadata()` is only available after a field has been decoded, and
-the `DecoderSpec` fields it reads are crate-private. `spec_metadata.rs`
-re-derives the same values from the public `DecodeRequest` (sys params, NTSC-J,
-level adjust, composite colour) so `td_spec_video_params` is available right
-after spec construction. The golden session tests assert it equals
-`Decoder::metadata()` bit for bit, and the export golden test that the whole
-`.tbc.json` equals the CLI's. Review it by hand on every bump
-(`scripts/upstream-diff.sh --upstream-changes spec_metadata`).
-
-### D14 — profile parameters as GUI options (tape-decode-rs, derived)
+### D14 — profile parameters as GUI options (core)
 
 tape-decode sets its filter parameters only in profiles (`--profile-file` on
 the CLI). The GUI exposes them as options (the Profile groups, keys named like
 vhs-decode's parameters) and applies them to the flattened profile JSON before
 it is deserialized (`rust/tdgui-core/src/tuning.rs`; `Spec::new` loads the
-profile with `spec::load_profile_json` instead of `load_profile_arg`). With
-every Profile setting at Auto the profile is unchanged. Bump check: §5 step 5.
+profile with `spec::load_profile_json`). With every Profile setting at Auto
+the profile is unchanged. A parameter added to the structs of
+`rust/tape-decode/src/request.rs` needs an entry in `tuning.rs` (`PARAMS`) and
+`resources/decoder-options.json`: `tuning::tests::every_profile_parameter_is_covered`
+fails for one an embedded profile sets, `profile_values_round_trip_every_profile`
+for one whose mapping is wrong.
 
-### D13 — shared sequential input for preview sessions (tape-decode-rs, derived)
+D2, D5 and D13 (CLI code copied into the core, video parameters derived from
+the request, the shared sequential input of the preview) are gone: the core
+has one decode pipeline with one reader, and the decoder states its parameters.
 
-`rust/tdgui-core/src/tap.rs` (`InputTap`) re-expresses upstream's `Tape`
-(`decode.rs`: a forerunner thread owns the only reader and streams the input
-forward into memory; decoders copy samples out and wait on a condvar for
-samples not read yet; everything before the slowest live reader and the
-reserve of a reader still to start is dropped). Local differences: samples of
-integer formats and FLAC up to 16 bits are stored as their 16-bit codes and
-widened on the way out with the readers' exact arithmetic (unit test: every
-code round-trips bit-identically); storage is a deque of 1 M-sample blocks
-(no front drain); reading goes ahead to a horizon set by the preview engine
-(the buffer's end) and at most a byte budget past the floor; readers carry a
-cancel flag (`Session::next` treats an interrupted wait as a cancel); the tap
-starts and keeps `LEAD` samples before a session start (`BLOCKSIZE` +
-`BLOCKCUT`); a session whose start the tap no longer holds opens its own
-reader. Used by `Session::open_tap` / `td_session_open_tap` (preview only;
-the export keeps the upstream `Tape`). Equivalence: `tap::tests`, and
-`tests::golden::tap_sessions_synth` / `golden_session_seek_slice` compare
-fields of tap sessions with sessions reading on their own. Review it by hand
-on a bump if upstream's `Tape` changes.
+
 ## 5. Bump procedure
 
 1. `git -C third_party/<name> fetch && git -C third_party/<name> checkout <rev>`.
@@ -200,28 +151,21 @@ on a bump if upstream's `Tape` changes.
 3. Update the commit in every provenance header (and §1 above), then
    `scripts/upstream-diff.sh --check` must pass. `scripts/upstream-diff.sh`
    (or `--stat`) shows the remaining local changes for review.
-4. tape-decode-rs: re-sync `rust/tdgui-core/Cargo.lock` with upstream's
-   (`cp third_party/tape-decode-rs/Cargo.lock rust/tdgui-core/Cargo.lock`, then
-   `cargo build` inside `rust/tdgui-core` re-adds our own dependencies while
-   keeping the shared versions).
-5. Options: compare upstream `DecodeArgs` (cli.rs) with `src/options.rs` and
-   `resources/decoder-options.json` — new, renamed or re-defaulted flags. The
-   `cargo test` unit tests catch struct/schema drift; `DecodeRequest` changes
-   surface as compile errors in `upstream/cli.rs`.
-   Profile parameters: the GUI's Profile settings (`rust/tdgui-core/src/tuning.rs`,
-   `PARAMS`) hardcode the JSON paths of `DecoderParams`, `NonlinearParams`,
-   `DecodeOptions` and `SysParams` (`crates/tape-decode/src/request.rs`). Compare
-   those structs with `PARAMS` and `resources/decoder-options.json`: new, renamed
-   or removed parameters, and parameters that became optional (a `none` value)
-   or gained a serde default (`missing`). `tuning::tests::every_profile_parameter_is_covered`
-   fails for a parameter an embedded profile sets that `PARAMS` lacks, and
-   `profile_values_round_trip_every_profile` for one whose mapping is wrong; a
-   parameter no embedded profile sets is only found by reading `request.rs`.
-6. Run the golden tests (acceptance gate): build the upstream CLI from the new
-   submodule with the same `RUSTFLAGS` as the tests, then
-   `TDGUI_SAMPLE_DIR=<samples> TDGUI_TD_CLI=<cli> RUSTFLAGS="-C target-cpu=native" cargo test --release -- --test-threads=1`
-   in `rust/tdgui-core`. Export output must be bit-identical to the CLI.
-7. Update this file (revisions, file table, API surfaces, divergences).
+4. Run the golden tests of the component (§6.5, §7).
+5. Update this file (revisions, file table, API surfaces, divergences).
+
+**Decode tests** (`rust/tdgui-core/src/tests/decode.rs`, in place of the
+golden tests against namazso's CLI): with `TDGUI_SAMPLE=<capture>` (and
+`TDGUI_SAMPLE_PROFILE`, default `PAL_VHS`) the output of `td_stream` with 1, 3
+and 6 threads must equal the serial decode field by field; with
+`TDGUI_TD_CLI=<tape-decode of the fork, built from the commit in §2.1 with the
+same toolchain and -C target-cpu>` the `.tbc`, `_chroma.tbc` and `.tbc.json`
+must equal the CLI's byte for byte. They decode a few seconds only.
+
+```
+cd rust/tdgui-core
+RUSTFLAGS="-C target-cpu=x86-64-v3" TDGUI_SAMPLE=<capture> TDGUI_TD_CLI=<cli> cargo +nightly test --release -- --nocapture
+```
 
 ## 6. tbc-tools
 

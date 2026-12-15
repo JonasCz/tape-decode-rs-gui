@@ -95,9 +95,9 @@ private slots:
     }
 
     // Regression: from the middle of the file, the read-ahead stopped at the
-    // first segment helper's frames (its fresh decoder paired the fields one
+    // frames of another decoder (it paired the fields one
     // field later) and playback stalled after a few frames.
-    void readAheadAcrossSegments()
+    void readAheadGoesOn()
     {
         auto e = openEngine(3);
         QVERIFY(e->waitForFrame(30000));
@@ -366,31 +366,27 @@ private slots:
         c.disk = false;
         e->setCacheConfig(c);
         QVERIFY(e->diskCacheDirectory().isEmpty());
-        QVERIFY(!QDir(dir).exists());
+        // (a restore still in progress holds it for a moment).
+        QTRY_VERIFY_WITH_TIMEOUT(!QDir(dir).exists(), 5000);
     }
 
     // Seek / buffer-fill / play-start timings on a real capture, for tuning the
     // preview on a given disk (skipped unless TDGUI_MEASURE_SEEKS=1).
-    // TDGUI_MEASURE_THREADS (default 31), TDGUI_MEASURE_OFFSET (percent added
-    // to the seek places: fresh, uncached places per run), TDGUI_MEASURE_SEQ
-    // (on/off: sequential input read-ahead; default Auto). Use a .flac
+    // TDGUI_MEASURE_THREADS (default 6), TDGUI_MEASURE_OFFSET (percent added
+    // to the seek places: fresh, uncached places per run). Use a .flac
     // $TDGUI_SYNTH_SAMPLE (opened as 40 MHz FLAC) for a real capture.
     void measureSeeks()
     {
         if (!qEnvironmentVariableIsSet("TDGUI_MEASURE_SEEKS"))
             QSKIP("measurement only: set TDGUI_MEASURE_SEEKS=1");
-        const int threads = qEnvironmentVariableIsSet("TDGUI_MEASURE_THREADS") ? qEnvironmentVariableIntValue("TDGUI_MEASURE_THREADS") : 31;
+        const int threads = qEnvironmentVariableIsSet("TDGUI_MEASURE_THREADS") ? qEnvironmentVariableIntValue("TDGUI_MEASURE_THREADS") : 6;
         const quint64 len = m_source->lengthSamples();
         const int off = qEnvironmentVariableIntValue("TDGUI_MEASURE_OFFSET"); // percent: fresh (uncached) places per run
         for (double buf : {2.0, 15.0}) {
             auto e = std::make_unique<PreviewEngine>();
             e->setDecodeThreads(threads);
             e->setBufferSeconds(buf);
-            const QByteArray seq = qgetenv("TDGUI_MEASURE_SEQ");
-            if (seq == "on" || seq == "off")
-                e->setSequentialRead(seq == "on" ? PreviewEngine::SequentialRead::On : PreviewEngine::SequentialRead::Off);
             e->setInput(m_source, m_spec);
-            qInfo("storage %s, sequential read-ahead %s", qPrintable(storageKindName(e->inputStorage())), e->sequentialReadActive() ? "on" : "off");
             QElapsedTimer t;
             for (int pct : {10, 30, 50, 70}) {
                 t.start();

@@ -33,8 +33,7 @@ struct ExportSettings
     QString ffmpeg;           // executable
     quint64 inSample = 0;
     quint64 outSample = 0;    // 0 = to the end of the capture
-    int decodeThreads = 4;    // tape-decode MT workers (0 = serial)
-    int distance = 30;        // --mt-distance-size
+    int decodeThreads = 6;    // td::Stream::open()
     int chromaThreads = 4;
     ChromaOptions chroma;
     QString corrector = QStringLiteral("tbc");

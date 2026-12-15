@@ -141,7 +141,7 @@ private:
     void updateRenderer();
     VideoParams previewParams() const;
     void updateSourceModes(const VideoParams &p);
-    void applyPreviewThreads();
+    void applyDecodeThreads();
     // Preferences ▸ Decoded Frame Cache -> the preview engine (applies at once).
     void applyFrameCache();
     void applyPreviewLook(); // 16:9 and black level of the preview

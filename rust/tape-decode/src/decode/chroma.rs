@@ -1,0 +1,729 @@
+use super::*;
+use crate::spec::next_fast_len;
+use realfft::RealFftPlanner;
+use rustfft::num_complex::Complex64;
+
+const SIGNED_SAMPLE_MAX: f32 = 32767.0;
+/// Output value of zero chroma.
+const ZERO_LEVEL: u16 = SIGNED_SAMPLE_MAX as u16;
+/// Burst phase in degrees the NTSC chroma is compensated to.
+const NTSC_TARGET_BURST_PHASE: f32 = -33.0;
+
+/// Mirror an output sample around the zero level.
+pub(super) fn invert(sample: u16) -> u16 {
+    (2 * ZERO_LEVEL).saturating_sub(sample)
+}
+
+/// Whether the field's chroma follows the NTSC color-frame sequence: every
+/// line is phase-compensated to a fixed burst phase, which the second color
+/// frame carries inverted.
+pub(super) fn color_framed(spec: &DecoderSpec, field: &DecodedField) -> bool {
+    spec.rf_write_chroma
+        && spec.color_system == ColorSystem::Ntsc
+        && !spec.rf_disable_phase_correction
+        && field.burst_start_line() != -1
+}
+
+/// Signed chroma to the unsigned 16-bit output, clamped to its range.
+fn encode_chroma(chroma: &[f32]) -> Vec<u16> {
+    chroma
+        .iter()
+        .map(|&sample| (sample + SIGNED_SAMPLE_MAX).round().clamp(0.0, f32::from(u16::MAX)) as u16)
+        .collect()
+}
+
+/// Burst-normalizes the chroma in place and measures its noise floor.
+/// Each line's gain is `burst_abs_ref` over its fitted burst amplitude,
+/// capped at the field's median plus two MADs (so a line that lost its burst
+/// to a dropout is not blown up), smoothed over the neighbouring lines and
+/// ramped linearly across the line into the next line's gain. Lines the
+/// color killer blanks are zeroed. The noise floor is the MAD-estimated
+/// standard deviation of each gained line's sync tip, its first
+/// `sync_tip_len` samples less four at either end, averaged over the field.
+fn chroma_automatic_gain(
+    chroma: &mut [f32],
+    burst_abs_ref: f32,
+    field: &DecodedField,
+    phase_sequence: &[PhaseSequenceEntry],
+    burst_start_line: i64,
+    sync_tip_len: usize,
+) -> f32 {
+    const SMOOTHING_HALF_WINDOW: usize = 4;
+    const CAP_MADS: f32 = 2.0;
+    // Standard deviation of a normal distribution per MAD.
+    const MAD_TO_SIGMA: f32 = 1.4826;
+    const EDGE: usize = 4;
+
+    let has_color = |entry: &PhaseSequenceEntry| entry.line_number as i64 >= burst_start_line;
+    let raw_gains: Vec<f32> = phase_sequence
+        .iter()
+        .map(|entry| {
+            let amplitude = entry.burst.amplitude;
+            burst_abs_ref / if amplitude != 0.0 { amplitude } else { 1e-8 }
+        })
+        .collect();
+
+    let mut valid_gains: Vec<f32> = phase_sequence
+        .iter()
+        .zip(&raw_gains)
+        .filter(|(entry, _)| has_color(entry))
+        .map(|(_, &gain)| gain)
+        .collect();
+    let gain_cap = if valid_gains.is_empty() {
+        1.0
+    } else {
+        let median = median_from_values(&mut valid_gains);
+        let mut deviations: Vec<f32> = valid_gains
+            .iter()
+            .map(|gain| (gain - median).abs())
+            .collect();
+        median + CAP_MADS * median_from_values(&mut deviations)
+    };
+
+    let smoothed_gains: Vec<f32> = (0..raw_gains.len())
+        .map(|i| {
+            let window = &raw_gains[i.saturating_sub(SMOOTHING_HALF_WINDOW)
+                ..raw_gains.len().min(i + SMOOTHING_HALF_WINDOW + 1)];
+            window.iter().map(|&gain| gain.min(gain_cap)).sum::<f32>() / window.len() as f32
+        })
+        .collect();
+
+    let mut noise_sum = 0.0f32;
+    let mut noise_lines = 0usize;
+    let mut tip = Vec::new();
+    let mut deviations = Vec::new();
+    for (i, entry) in phase_sequence.iter().enumerate() {
+        let (start, end) = line_bounds(field, entry.line_number);
+        if !has_color(entry) {
+            chroma[start..end].fill(0.0);
+            continue;
+        }
+        let gain_start = smoothed_gains[i];
+        let gain_end = smoothed_gains.get(i + 1).copied().unwrap_or(gain_start);
+        let gain_step = (gain_end - gain_start) / (end - start) as f32;
+        // A u32 index converts to f32 as exactly as a usize one, and
+        // vectorizes.
+        for (j, sample) in (0u32..).zip(&mut chroma[start..end]) {
+            *sample *= gain_start + j as f32 * gain_step;
+        }
+
+        let window = &chroma[start + EDGE..(start + sync_tip_len).saturating_sub(EDGE).min(end)];
+        if window.is_empty() {
+            continue;
+        }
+        tip.clear();
+        tip.extend_from_slice(window);
+        let median = median_from_values(&mut tip);
+        deviations.clear();
+        deviations.extend(window.iter().map(|&v| (v - median).abs()));
+        noise_sum += median_from_values(&mut deviations) * MAD_TO_SIGMA;
+        noise_lines += 1;
+    }
+
+    if noise_lines == 0 {
+        0.0
+    } else {
+        noise_sum / noise_lines as f32
+    }
+}
+
+/// Chroma transient improvement: steepens the color transitions the
+/// color-under band limit smeared, without disturbing the hue. Each sample
+/// forms an (I, Q) pair with its predecessor, compared with the pairs
+/// `radius` samples back and ahead; where the vector distance swept across
+/// them clears the noise gate, the sample is pulled towards the nearer end
+/// of the sweep by a sigmoid of its progress along it, so the transition
+/// sharpens around its midpoint. Four passes, each reading the previous
+/// one's result with a quarter of its mix. `width` sets the radius in
+/// subcarrier cycles (at least one) and scales the gate, which starts from
+/// the chroma noise standard deviation `noise_floor`.
+fn chroma_transient_improvement(
+    chroma: &mut [f32],
+    line_len: usize,
+    noise_floor: f32,
+    width: u32,
+    mix: f32,
+) {
+    const PASSES: usize = 4;
+    const DECAY: f32 = 0.25;
+
+    if line_len == 0 {
+        return;
+    }
+    let radius = (width as usize * 4).max(4);
+    let gate = noise_floor * (width as f32).sqrt();
+    let end = line_len.saturating_sub(radius + 1);
+    let mut source = vec![0.0f32; line_len];
+    let mut distance = vec![0.0f32; line_len];
+    for line in chroma.chunks_exact_mut(line_len) {
+        for pass in 0..PASSES {
+            let mix = mix * DECAY.powi(pass as i32);
+            source.copy_from_slice(line);
+            if end <= radius + 1 {
+                continue;
+            }
+            let count = end - (radius + 1);
+            let at = |offset: usize| &source[offset..offset + count + radius];
+            // `distance[m]` is the vector distance between the pair at
+            // `m + radius + 1` and the pair `radius` back: the distance back
+            // of sample `m` and the distance forward of sample `m - radius`.
+            let distance = &mut distance[..count + radius];
+            let (i_ahead, q_ahead, i_behind, q_behind) = (at(radius + 1), at(radius), at(1), at(0));
+            for ((((distance, &i_ahead), &q_ahead), &i_behind), &q_behind) in distance
+                .iter_mut()
+                .zip(i_ahead)
+                .zip(q_ahead)
+                .zip(i_behind)
+                .zip(q_behind)
+            {
+                *distance = ((i_ahead - i_behind).powi(2) + (q_ahead - q_behind).powi(2)).sqrt();
+            }
+            let at = |offset: usize| &source[offset..offset + count];
+            cti_pull(
+                &mut line[radius + 1..end],
+                (at(radius + 1), at(1), at(2 * radius + 1)),
+                (&distance[..count], &distance[radius..]),
+                mix,
+                gate,
+            );
+        }
+    }
+}
+
+/// One CTI pass over a line's walk: each sample `i_now`, between `i_past`
+/// and `i_next`, `dist_back` from the one and `dist_forward` from the other.
+fn cti_pull(
+    out: &mut [f32],
+    (i_now, i_past, i_next): (&[f32], &[f32], &[f32]),
+    (dist_back, dist_forward): (&[f32], &[f32]),
+    mix: f32,
+    gate: f32,
+) {
+    let samples = i_now
+        .iter()
+        .zip(i_past)
+        .zip(i_next)
+        .zip(dist_back)
+        .zip(dist_forward);
+    for (out, ((((&i_now, &i_past), &i_next), &dist_back), &dist_forward)) in
+        out.iter_mut().zip(samples)
+    {
+        let total = dist_back + dist_forward;
+        let progress = dist_back / total;
+        let remaining = 1.0 - progress;
+        let early = progress < 0.5;
+        let weight = if early {
+            4.0 * progress * progress
+        } else {
+            1.0 - 4.0 * remaining * remaining
+        };
+        // Every sample is computed and the gate selects the result, so the
+        // walk has no branches and vectorizes. Plain selects of the
+        // neighbours would turn into loads under branches.
+        let from = std::hint::select_unpredictable(early, i_past, i_now);
+        let to = std::hint::select_unpredictable(early, i_now, i_next);
+        let target = from + weight * (to - from);
+        let pulled = i_now + mix * (target - i_now);
+        *out = if total <= gate { i_now } else { pulled };
+    }
+}
+
+/// Output sample range of a field line.
+fn line_bounds(field: &DecodedField, line_number: usize) -> (usize, usize) {
+    let start = field.output_row(line_number) * field.outlinelen;
+    (start, start + field.outlinelen)
+}
+
+fn upconvert_chroma(
+    chroma: &[f32],
+    field: &DecodedField,
+    phase_sequence: &[PhaseSequenceEntry],
+    chroma_heterodyne: &[Vec<f32>],
+) -> Vec<f32> {
+    let mut uphet = vec![0.0f32; chroma.len()];
+
+    for entry in phase_sequence {
+        let (start, end) = line_bounds(field, entry.line_number);
+
+        // Pair the line as slices so the loop carries no per-sample bounds
+        // checks and vectorizes.
+        let heterodyne_row = &chroma_heterodyne[entry.heterodyne_phase][start..end];
+        for ((out, &sample), &het) in uphet[start..end]
+            .iter_mut()
+            .zip(&chroma[start..end])
+            .zip(heterodyne_row)
+        {
+            *out = sample * het;
+        }
+    }
+
+    uphet
+}
+
+/// Upconvert each line with its heterodyne rotated so that the line's burst
+/// lands on `target_phase` (degrees), instead of one rotation for the field.
+fn upconvert_chroma_phase_comp(
+    chroma: &mut [f32],
+    field: &DecodedField,
+    spec: &DecoderSpec,
+    phase_sequence: &[PhaseSequenceEntry],
+    target_phase: f32,
+) {
+    use std::f64::consts::FRAC_PI_2;
+
+    // Phase advance per output sample of the heterodyne (the sum of the
+    // subcarrier, a quarter turn per sample, and the color-under carrier).
+    let step = FRAC_PI_2 * (1.0 + field.chroma_carrier / (spec.sys_fsc_mhz * 1e6));
+    let phasor_step = Complex64::from_polar(1.0, step);
+
+    // Walk the phasor exp(i theta_k) instead of evaluating the cosine per
+    // sample. Each line's walk is a serial chain of complex products, so
+    // `LANES` lines walk together to keep independent chains in flight; the
+    // negated real parts land interleaved per sample, `LANES` to a row.
+    const LANES: usize = 16;
+    let line_len = field.outlinelen;
+    let mut neg_re = vec![[0.0f64; LANES]; line_len];
+    for entries in phase_sequence.chunks(LANES) {
+        let mut re = [1.0f64; LANES];
+        let mut im = [0.0f64; LANES];
+        for (lane, entry) in entries.iter().enumerate() {
+            let (start, _) = line_bounds(field, entry.line_number);
+            let theta_0 = step * start as f64
+                + entry.heterodyne_phase as f64 * FRAC_PI_2
+                + f64::from(target_phase + entry.burst.phase).to_radians();
+            let phasor = Complex64::from_polar(1.0, theta_0);
+            (re[lane], im[lane]) = (phasor.re, phasor.im);
+        }
+        for row in &mut neg_re {
+            for lane in 0..LANES {
+                row[lane] = -re[lane];
+                let next_re = re[lane] * phasor_step.re - im[lane] * phasor_step.im;
+                im[lane] = im[lane] * phasor_step.re + re[lane] * phasor_step.im;
+                re[lane] = next_re;
+            }
+        }
+        for (lane, entry) in entries.iter().enumerate() {
+            let (start, end) = line_bounds(field, entry.line_number);
+            let dc = f64::from(entry.burst.dc);
+            for (sample, row) in chroma[start..end].iter_mut().zip(&neg_re) {
+                *sample = (f64::from(*sample) * row[lane] - dc) as f32;
+            }
+        }
+    }
+}
+
+/// Undoes the burst emphasis of the recording, which put the burst 6 dB
+/// above the chroma: everything but the burst window is doubled.
+fn burst_deemphasis(chroma: &mut [f32], outlinelen: usize, burst_area: (usize, usize)) {
+    let (burst_start, burst_end) = burst_area;
+    for line in chroma.chunks_exact_mut(outlinelen) {
+        for sample in &mut line[..burst_start] {
+            *sample *= 2.0;
+        }
+        for sample in &mut line[burst_end + 4..] {
+            *sample *= 2.0;
+        }
+    }
+}
+
+/// Zero-phase band-pass of the upconverted chroma around the subcarrier, as
+/// a super-Gaussian spectrum mask `exp(-((f - fsc) / bw)^4)` over the whole
+/// field: 1.3 MHz wide below fsc for the chroma band, and above it as wide
+/// as puts the heterodyne sum product, two color-under carriers up, 80 dB
+/// down. The field is reflect-padded to a fast transform length so the
+/// mask's ringing settles outside the picture.
+pub(crate) struct ChromaFftFilter {
+    r2c: Arc<dyn RealToComplex<f32>>,
+    c2r: Arc<dyn ComplexToReal<f32>>,
+    /// Gain per unique bin.
+    mask: Vec<f32>,
+}
+
+impl ChromaFftFilter {
+    const LOWER_BANDWIDTH_HZ: f64 = 1.3e6;
+    const SUM_PRODUCT_ATTENUATION_DB: f64 = 80.0;
+    const ORDER: i32 = 2;
+    /// Least reflect padding on each side.
+    const PAD: usize = 256;
+
+    /// For fields of `len` samples at four samples per subcarrier cycle.
+    pub(crate) fn new(len: usize, fsc_hz: f64, color_under_hz: f64) -> Self {
+        let n = next_fast_len(len + 2 * Self::PAD);
+        // Alternative: a power-of-two length (262144 at the usual field
+        // length instead of 240000). Faster on Apple M1 (about 7% of the
+        // decode), but not on x86-64, where the mixed-radix transform is as
+        // fast or faster. It also changes the output slightly (0.019% of
+        // chroma samples differ, almost all by 1 LSB, a handful by up to 36,
+        // probably on edge lines where the longer reflect padding reaches).
+        // let n = (len + 2 * Self::PAD).next_power_of_two();
+        let exponent = 2 * Self::ORDER;
+        // The upper width that puts the sum product at the attenuation:
+        // exp(-(2 color_under / bw)^exponent) = 10^(-dB / 20).
+        let attenuation = 10f64.powf(-Self::SUM_PRODUCT_ATTENUATION_DB / 20.0);
+        let upper_bandwidth =
+            2.0 * color_under_hz / (-attenuation.ln()).powf(1.0 / f64::from(exponent));
+        let bin_hz = 4.0 * fsc_hz / n as f64;
+        let mask = (0..=n / 2)
+            .map(|bin| {
+                let delta = bin as f64 * bin_hz - fsc_hz;
+                let bandwidth = if delta <= 0.0 {
+                    Self::LOWER_BANDWIDTH_HZ
+                } else {
+                    upper_bandwidth
+                };
+                (-(delta / bandwidth).powi(exponent)).exp() as f32
+            })
+            .collect();
+        let mut planner = RealFftPlanner::<f32>::new();
+        Self {
+            r2c: planner.plan_fft_forward(n),
+            c2r: planner.plan_fft_inverse(n),
+            mask,
+        }
+    }
+
+    /// Filters `chroma` in place.
+    fn apply(&self, chroma: &mut [f32]) {
+        let n = self.r2c.len();
+        let len = chroma.len();
+        let pad_left = n.saturating_sub(len) / 2;
+        let pad_right = n.saturating_sub(len) - pad_left;
+        assert!(
+            len + 2 * Self::PAD <= n && pad_right < len,
+            "chroma of {len} samples does not fit the {n}-sample filter sized for the field"
+        );
+        FFT_BUFFERS.with_borrow_mut(|buffers| {
+            let FftBuffers {
+                padded,
+                spectrum,
+                scratch,
+            } = buffers;
+            padded.clear();
+            padded.extend((1..=pad_left).rev().map(|i| chroma[i]));
+            padded.extend_from_slice(chroma);
+            padded.extend((0..pad_right).map(|i| chroma[len - 2 - i]));
+            spectrum.resize(n / 2 + 1, Complex32::default());
+            let scratch_len = self.r2c.get_scratch_len().max(self.c2r.get_scratch_len());
+            scratch.resize(scratch_len, Complex32::default());
+
+            self.r2c
+                .process_with_scratch(padded, spectrum, &mut scratch[..self.r2c.get_scratch_len()])
+                .expect("r2c forward FFT failed");
+            for (bin, &gain) in spectrum.iter_mut().zip(&self.mask) {
+                *bin *= gain;
+            }
+            // The c2r transform rejects imaginary residue on the DC and
+            // Nyquist bins.
+            spectrum[0].im = 0.0;
+            if n.is_multiple_of(2) {
+                spectrum[n / 2].im = 0.0;
+            }
+            self.c2r
+                .process_with_scratch(spectrum, padded, &mut scratch[..self.c2r.get_scratch_len()])
+                .expect("c2r inverse FFT failed");
+            let scale = 1.0 / n as f32;
+            for (out, &sample) in chroma.iter_mut().zip(&padded[pad_left..pad_left + len]) {
+                *out = sample * scale;
+            }
+        });
+    }
+}
+
+/// Transform buffers of the chroma filter, reused across fields: fresh
+/// field-sized buffers would be fresh pages from the system every time.
+#[derive(Default)]
+struct FftBuffers {
+    padded: Vec<f32>,
+    spectrum: Vec<Complex32>,
+    scratch: Vec<Complex32>,
+}
+
+thread_local! {
+    static FFT_BUFFERS: std::cell::RefCell<FftBuffers> = std::cell::RefCell::default();
+}
+
+fn comb_c(data: &mut [f32], line_len: usize, line_distance: usize) {
+    let numlines = data.len() / line_len;
+    if numlines <= 2 {
+        return;
+    }
+
+    // The comb writes each line from its own (current) sample, the line
+    // `line_distance` ahead, and the line `line_distance` behind. The current
+    // and ahead lines are never overwritten before they are read (lines are
+    // processed in increasing order), so they read straight from `data`. Only
+    // the behind line may already be overwritten, so just the last
+    // `line_distance` original lines are kept in a small ring rather than a
+    // copy of the whole field.
+    let mut ring = vec![0.0f32; line_distance * line_len];
+    for line_num in 16..numlines - 2 {
+        let line_start = line_num * line_len;
+        let advanced_start = (line_num + line_distance) * line_len;
+        let slot = (line_num % line_distance) * line_len;
+        let delayed = line_num - line_distance;
+        // The first `line_distance` lines reach back before the processed range,
+        // so those originals are still live in `data`; later ones come from the
+        // ring slot they last wrote.
+        let delayed_from_data = delayed < 16;
+        let delayed_start = delayed * line_len;
+        for offset in 0..line_len {
+            let i = line_start + offset;
+            let current = data[i];
+            let advanced = data[advanced_start + offset];
+            let delayed_sample = if delayed_from_data {
+                data[delayed_start + offset]
+            } else {
+                ring[slot + offset]
+            };
+            ring[slot + offset] = current;
+            data[i] = (current * 2.0 - advanced - delayed_sample) / 4.0;
+        }
+    }
+}
+
+/// A field's chroma before its upconversion: time-base corrected, or blank
+/// under the color killer.
+pub(super) enum ChromaTbc {
+    Killed,
+    Corrected(Vec<f32>),
+}
+
+/// Time-base correct the field's chroma, `None` without chroma output.
+pub(super) fn tbc_chroma(field: &mut DecodedField, spec: &DecoderSpec) -> Option<ChromaTbc> {
+    if spec.color_system == ColorSystem::Monochrome || !spec.chroma_output {
+        return None;
+    }
+    if field.burst_start_line() == -1 {
+        return Some(ChromaTbc::Killed);
+    }
+    // Color-framed chroma is resampled fsc / (2 pi color_under) * 4 samples
+    // late to undo the group delay of the color-under heterodyne filtering.
+    let shift = if color_framed(spec, field) {
+        spec.sys_fsc_mhz * 1e6 / (std::f64::consts::TAU * spec.decoder_color_under_carrier) * 4.0
+    } else {
+        0.0
+    };
+    Some(ChromaTbc::Corrected(downscale_raw_vec(
+        field,
+        &spec.sinc_lut,
+        true,
+        shift,
+        None,
+    )))
+}
+
+/// The ME-SECAM carrier servo's measurement of the field's rest carrier
+/// pair offset in Hz, on the late back porch 3.7 to 0.3 us before active
+/// video starts; `None` without the servo or a reliable pair.
+pub(super) fn secam_servo_offset(
+    field: &DecodedField,
+    spec: &DecoderSpec,
+    chroma: &[f32],
+) -> Option<f64> {
+    if spec.decoder_chroma_conversion_lo.is_none() || !spec.rf_secam_carrier_servo {
+        return None;
+    }
+    let active_start_px = usectooutpx(spec, spec.sys_active_video_us[0]) as isize;
+    let porch = (active_start_px - 65, active_start_px - 5);
+    let offset =
+        secam_under_carrier_offset(spec, chroma, field.outlinecount, field.outlinelen, porch)?;
+    tracing::debug!(offset_hz = offset, "SECAM carrier servo measurement");
+    Some(offset)
+}
+
+/// Upconvert, filter and encode the time-base corrected chroma. `carrier`
+/// is the ME-SECAM conversion carrier of the field (see
+/// [`ConversionLoState::advance`]); other formats upconvert with the field's
+/// own heterodyne.
+pub(super) fn finish_chroma(
+    field: &DecodedField,
+    spec: &DecoderSpec,
+    tbc: ChromaTbc,
+    carrier: Option<&ChromaCarrier>,
+) -> Vec<u16> {
+    let mut chroma = match tbc {
+        ChromaTbc::Killed => return vec![ZERO_LEVEL; field.outlinecount * field.outlinelen],
+        ChromaTbc::Corrected(chroma) => chroma,
+    };
+    if let Some(mult) = spec.decoder_chroma_carrier_mult {
+        let restored = secam::process_chroma(field, spec, &chroma, mult);
+        return encode_chroma(&restored);
+    }
+    let is_ntsc = spec.color_system == ColorSystem::Ntsc;
+    if is_ntsc {
+        burst_deemphasis(&mut chroma, field.outlinelen, spec.burst_area)
+    }
+
+    let burst_start_line = field.burst_start_line();
+    let phase_sequence = &field
+        .burst_lock
+        .as_ref()
+        .expect("valid field without a burst lock")
+        .phase_sequence;
+    let mut uphet = if color_framed(spec, field) {
+        upconvert_chroma_phase_comp(
+            &mut chroma,
+            field,
+            spec,
+            phase_sequence,
+            NTSC_TARGET_BURST_PHASE,
+        );
+        chroma
+    } else {
+        let secam_heterodyne = spec.decoder_chroma_conversion_lo.map(|_| {
+            carrier
+                .expect("a conversion LO upconverts with the field's carrier")
+                .heterodyne(spec)
+        });
+        let chroma_heterodyne = secam_heterodyne
+            .as_deref()
+            .unwrap_or_else(|| field.heterodyne(spec));
+        upconvert_chroma(&chroma, field, phase_sequence, chroma_heterodyne)
+    };
+
+    // Keeps the difference product of the mix, at the subcarrier, and
+    // rejects the sum product. ME-SECAM has no FFT mask: its restored block
+    // sits at the conversion LO minus the colour-under carrier rather than
+    // at fsc, so the fsc-anchored mask would ride ~106 kHz high on it and
+    // lose the tight top edge that suppresses high-side FM splatter from
+    // saturated transitions.
+    match &spec.chroma_fft_filter {
+        Some(filter) => filter.apply(&mut uphet),
+        None => uphet = sosfiltfilt_f32(&spec.chroma_filter_final, &uphet),
+    }
+
+    if let Some(sos) = spec.chroma_filter_deemphasis.as_ref() {
+        uphet = sosfilt_f32(sos, &uphet);
+    }
+
+    if !spec.rf_disable_comb {
+        let line_distance = if is_ntsc { 1 } else { 2 };
+        comb_c(&mut uphet, field.outlinelen, line_distance);
+    }
+
+    let burst_abs_ref = spec
+        .sys_burst_abs_ref
+        .expect("chroma output without burst_abs_ref");
+    let sync_tip_len = usectooutpx(spec, spec.sys_hsync_pulse_us).floor() as usize;
+    let noise_floor = chroma_automatic_gain(
+        &mut uphet,
+        burst_abs_ref,
+        field,
+        phase_sequence,
+        burst_start_line,
+        sync_tip_len,
+    );
+
+    tracing::debug!(noise_floor, "chroma noise floor");
+
+    if spec.cti_mix != 0.0 {
+        chroma_transient_improvement(
+            &mut uphet,
+            field.outlinelen,
+            noise_floor,
+            spec.cti_width,
+            spec.cti_mix,
+        );
+    }
+
+    encode_chroma(&uphet)
+}
+
+/// Analytic signal of `data` (its Hilbert transform as the imaginary part)
+/// through the zero-padded transform pair.
+pub(super) fn analytic_signal(
+    data: &[f32],
+    (r2c, inverse): &(Arc<dyn RealToComplex<f32>>, Arc<dyn Fft<f32>>),
+) -> Vec<Complex32> {
+    let n = r2c.len();
+    let mut padded = vec![0.0f32; n];
+    padded[..data.len()].copy_from_slice(data);
+    let mut half = r2c.make_output_vec();
+    r2c.process(&mut padded, &mut half)
+        .expect("r2c forward FFT failed");
+    let mut spectrum = analytic_spectrum(&half, n);
+    fft_in_place_f32(&mut spectrum, inverse.as_ref(), true);
+    spectrum.truncate(data.len());
+    spectrum
+}
+
+/// Phase advance from `a` to `b`, in (-pi, pi].
+pub(super) fn phase_step(a: Complex32, b: Complex32) -> f32 {
+    let product = b * a.conj();
+    atan2_precise(product.im, product.re)
+}
+
+/// Offset in Hz of the ME-SECAM colour-under rest carrier pair from its
+/// nominal centre, measured over `porch` (output samples from each line's
+/// start) on the late back porch, where the subcarrier sits undeviated; the
+/// early porch is still sweeping from the previous line's carrier switch.
+/// The pair midpoint moves with the recording VCR's down-conversion crystal
+/// error, which otherwise offsets both restored subcarriers. Single-field
+/// accuracy is about +-100 Hz (ringing from the per-line carrier switch beats
+/// across the short window), which averaging over fields washes out; the
+/// crystal errors chased are in the kHz range. `None` without a reliable
+/// pair.
+fn secam_under_carrier_offset(
+    spec: &DecoderSpec,
+    chroma: &[f32],
+    linesout: usize,
+    outwidth: usize,
+    porch: (isize, isize),
+) -> Option<f64> {
+    // Stay clear of the vertical interval and the head switch.
+    const SKIP_LINES: usize = 20;
+    const MIN_LINES_PER_CLUSTER: usize = 8;
+    // The carriers are nominally 156.25 kHz apart; reject measurements where
+    // the two clusters land somewhere else entirely.
+    const SEPARATION_RANGE: std::ops::RangeInclusive<f32> = 90e3..=230e3;
+
+    let fft = spec.secam_analytic_fft.as_ref()?;
+    let pair_center = spec.decoder_color_under_carrier as f32;
+    let freq_scale = (spec.tbc_sample_rate() / std::f64::consts::TAU) as f32;
+    // Over the whole field, so the short per-line windows are free of
+    // transform edge effects (a windowed transform of just the porch would
+    // bias the frequency estimate by hundreds of Hz).
+    let analytic = analytic_signal(chroma, fft);
+
+    let mut freqs = Vec::new();
+    let mut envs = Vec::new();
+    for line in SKIP_LINES..linesout.saturating_sub(SKIP_LINES) {
+        let line_start = (line * outwidth) as isize;
+        let (start, end) = (line_start + porch.0, line_start + porch.1);
+        if start < 0 || end > analytic.len() as isize {
+            continue;
+        }
+        let window = &analytic[start as usize..end as usize];
+        // Instantaneous frequency; the median rejects FM clicks and noise
+        // spikes.
+        let mut f_inst: Vec<f32> = window
+            .windows(2)
+            .map(|pair| phase_step(pair[0], pair[1]) * freq_scale)
+            .collect();
+        let mut env: Vec<f32> = window.iter().map(|sample| sample.norm()).collect();
+        freqs.push(median_from_values(&mut f_inst));
+        envs.push(median_from_values(&mut env));
+    }
+    if freqs.is_empty() {
+        return None;
+    }
+
+    // Ignore lines whose porch carrier is too weak to measure (dropouts,
+    // colour killed lines).
+    let env_threshold = median_from_values(&mut envs.clone()) * 0.25;
+    let (mut low, mut high): (Vec<f32>, Vec<f32>) = freqs
+        .iter()
+        .zip(&envs)
+        .filter(|&(_, &env)| env > env_threshold)
+        .map(|(&freq, _)| freq)
+        .partition(|&freq| freq < pair_center);
+    if low.len() < MIN_LINES_PER_CLUSTER || high.len() < MIN_LINES_PER_CLUSTER {
+        return None;
+    }
+    let low_carrier = median_from_values(&mut low);
+    let high_carrier = median_from_values(&mut high);
+    if !SEPARATION_RANGE.contains(&(high_carrier - low_carrier)) {
+        return None;
+    }
+    Some(f64::from((low_carrier + high_carrier) / 2.0 - pair_center))
+}

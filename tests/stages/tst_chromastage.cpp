@@ -60,7 +60,7 @@ struct SyntheticNtsc
             fd->isFirstField = (f % 2) == 0;
             fd->fieldPhaseId = (f % 4) + 1;
             const bool positiveOnEvenLines = fd->fieldPhaseId == 1 || fd->fieldPhaseId == 4;
-            fd->luma.resize(vp.fieldWidth * vp.fieldHeight);
+            QVector<quint16> luma(vp.fieldWidth * vp.fieldHeight);
             for (int line = 0; line < vp.fieldHeight; ++line) {
                 const bool linePhase = (line % 2) == 0 ? positiveOnEvenLines : !positiveOnEvenLines;
                 for (int h = 0; h < vp.fieldWidth; ++h) {
@@ -84,9 +84,10 @@ struct SyntheticNtsc
                     }
                     if (linePhase)
                         c = -c;
-                    fd->luma[line * vp.fieldWidth + h] = static_cast<quint16>(qBound(0.0, v + c, 65535.0));
+                    luma[line * vp.fieldWidth + h] = static_cast<quint16>(qBound(0.0, v + c, 65535.0));
                 }
             }
+            fd->luma = luma;
             fields << FieldPtr(fd);
         }
     }
@@ -354,7 +355,7 @@ void TestChromaStage::golden()
         // Combined: decode the luma TBC as if it were composite
         for (FieldPtr &f : fields) {
             auto c = std::make_shared<FieldData>(*f);
-            c->chroma.clear();
+            c->chroma = {};
             f = c;
         }
     }

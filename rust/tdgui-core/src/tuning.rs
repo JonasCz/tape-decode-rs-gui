@@ -15,9 +15,9 @@
 //! group (`group`) turn the whole group off when the member marked `off` is
 //! set to 0.
 //!
-//! UPDATING tape-decode-rs: the keys are hardcoded here. Check
+//! UPDATING the decoder: the keys are hardcoded here. Check
 //! `DecoderParams`, `NonlinearParams`, `DecodeOptions` and `SysParams` in
-//! third_party/tape-decode-rs/crates/tape-decode/src/request.rs against
+//! rust/tape-decode/src/request.rs against
 //! [`PARAMS`] and resources/decoder-options.json; the test
 //! `every_profile_parameter_is_covered` fails for a parameter an embedded
 //! profile sets that is not here (see docs/UPSTREAM.md).
@@ -479,7 +479,7 @@ mod tests {
             VideoLumaFilter::Shelf { shelf_kind: ShelfKind::High, midfreq, .. } if midfreq == 2e6
         ));
         // The overridden profile still builds a decoder.
-        let request = crate::cli::build_request(&DecodeArgs::default(), profile, 40.0);
+        let request = crate::request::build_request(&DecodeArgs::default(), profile, 40.0);
         tape_decode::DecoderSpec::new(&request).unwrap();
     }
 
@@ -499,7 +499,7 @@ mod tests {
         }
     }
 
-    /// Drift guard for tape-decode-rs updates: every parameter any embedded
+    /// Drift guard for decoder updates: every parameter any embedded
     /// profile sets in `decoder_params` / `decode_options` is in [`PARAMS`]
     /// (or has a CLI flag). When this fails after a submodule bump, add the
     /// new parameter to `PARAMS` and resources/decoder-options.json.

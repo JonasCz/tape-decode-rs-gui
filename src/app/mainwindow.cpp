@@ -91,7 +91,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_playback = new PlaybackController(m_engine, m_audio, this);
     buildUi();
     buildMenus();
-    applyPreviewThreads();
+    applyDecodeThreads();
 
     m_seekTimer.setSingleShot(true);
     m_seekTimer.setInterval(40);
@@ -2271,12 +2271,10 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         updateRenderer(); // only the chroma stage re-runs on cached fields
     else if (key == QLatin1String("playback_buffer_seconds"))
         m_playback->setBufferSeconds(m_settings->value(key).toDouble());
-    else if (key == QLatin1String("preview_threads"))
-        applyPreviewThreads();
+    else if (key == QLatin1String("decode_threads"))
+        applyDecodeThreads();
     else if (key == QLatin1String("preview_converge_fields"))
         m_engine->setConvergeFields(m_settings->value(key).toInt());
-    else if (key == QLatin1String("preview_sequential_read"))
-        applyPreviewThreads();
     else if (key.startsWith(QLatin1String("frame_cache_")) && !m_restoring)
         applyFrameCache(); // at startup: once, after all are restored
 }
@@ -2353,17 +2351,10 @@ void MainWindow::applySpec(const td::SpecPtr &spec, const QByteArray &options)
     m_open.optionsJson = options;
 }
 
-void MainWindow::applyPreviewThreads()
+void MainWindow::applyDecodeThreads()
 {
-    int n = m_settings->value(QStringLiteral("preview_threads")).toInt();
-    if (n <= 0)
-        n = std::max(1, QThread::idealThreadCount() - 1);
-    m_engine->setDecodeThreads(n);
+    m_engine->setDecodeThreads(m_settings->value(QStringLiteral("decode_threads")).toInt());
     m_engine->setConvergeFields(m_settings->value(QStringLiteral("preview_converge_fields")).toInt());
-    const QString seq = m_settings->value(QStringLiteral("preview_sequential_read")).toString();
-    m_engine->setSequentialRead(seq == QLatin1String("on") ? PreviewEngine::SequentialRead::On
-                                : seq == QLatin1String("off") ? PreviewEngine::SequentialRead::Off
-                                                               : PreviewEngine::SequentialRead::Auto);
 }
 
 // The capture's video parameters as the preview shows them: the active area

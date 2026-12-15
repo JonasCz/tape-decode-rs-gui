@@ -2,7 +2,7 @@
 //! into `include/tdgui_core.h`.
 //!
 //! Conventions:
-//! - Handles (`td_source`, `td_spec`, `td_session`, `td_export`, `td_field`,
+//! - Handles (`td_source`, `td_spec`, `td_stream`, `td_field`, `td_tbc_writer`,
 //!   `td_cancel`) are opaque, created by a `*_new`/`*_open` function and released
 //!   with the matching `*_free` (NULL is accepted and ignored).
 //! - Functions that can fail take `char **err_out` (may be NULL). On failure
@@ -13,33 +13,34 @@
 //! - Paths are UTF-8. RF positions and lengths are in RF samples of the source.
 //! - No Rust panic unwinds into C: a panic is reported as an error.
 //! - Thread safety: `td_source` and `td_spec` are immutable after creation and
-//!   may be shared by any number of threads (they must outlive every session
-//!   and export opened from them). A `td_session`, `td_export` or `td_field` is
-//!   used by one thread at a time (it may move between threads). `td_cancel`
-//!   may be triggered from any thread while another uses it.
+//!   may be shared by any number of threads; a stream keeps what it needs of
+//!   them, so they may be freed before it. A `td_field` is immutable too. A
+//!   `td_stream` or `td_tbc_writer` is used by one thread at a time (it may
+//!   move between threads). `td_cancel` may be triggered from any thread while
+//!   another uses it.
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use tape_decode::DecoderMetadata;
 
-use crate::export::{Export, ExportParams};
-use crate::field::Field;
+use crate::cache::{self, FieldView};
+use crate::field::{Dropout, Field, FieldMeta};
 use crate::options::DecodeArgs;
+use crate::pipeline::panic_message;
 use crate::profiles::profile_names;
-use crate::session::Session;
 use crate::source::{guess_format, InputFormat, SourceDesc};
 use crate::spec::{load_profile_arg, Spec, VideoInfo};
-use crate::tap::InputTap;
+use crate::stream::{Cancel, Stream, StreamParams};
+use crate::tbc::TbcWriter;
 
 // --- Types -------------------------------------------------------------------
 
-/// RF input sample format (the CLI's `--input-format`).
+/// RF input sample format.
 /// cbindgen:prefix-with-name=false
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,33 +90,29 @@ pub struct td_source(SourceDesc);
 
 /// A resolved decoder configuration (profile + options + source rate).
 /// Immutable; shareable.
-pub struct td_spec(Spec);
+pub struct td_spec(Arc<Spec>);
 
-/// A preview decode session (one serial decoder).
-pub struct td_session(Session);
+/// A running decode of an RF range (see `td_stream_open`).
+pub struct td_stream(Stream);
 
-/// A deterministic export decode (serial or multithreaded stitch).
-pub struct td_export(Export);
+/// `.tbc` output files (see `td_tbc_writer_open`).
+pub struct td_tbc_writer(TbcWriter);
 
 /// One decoded field: luma, chroma and metadata. Owned by the caller.
 pub struct td_field(Field);
 
 /// A cancellation flag shared between threads.
-pub struct td_cancel(Arc<AtomicBool>);
-
-/// An input tap: one sequential reader of a source shared by several preview
-/// sessions (see `td_tap_new`). Thread-safe.
-pub struct td_tap(InputTap);
+pub struct td_cancel(Cancel);
 
 /// A HiFi RF capture decoded on the fly (see `td_hifi_open`).
 pub struct td_hifi(tdgui_hifi::HifiStream);
 
-/// TBC output parameters of a spec: the `videoParameters` the CLI writes plus
+/// TBC output parameters of a spec: the `videoParameters` of a `.tbc.json` plus
 /// facts the GUI needs. Levels are 16-bit output codes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct td_video_params {
-    /// `videoParameters.system` as the CLI writes it: "PAL", "NTSC" or "PAL-M"
+    /// `videoParameters.system`: "PAL", "NTSC" or "PAL-M"
     /// (NUL-terminated).
     pub system: [c_char; 16],
     /// The profile's video colour system: "PAL", "NTSC", "SECAM" or
@@ -139,7 +136,7 @@ pub struct td_video_params {
     pub rf_sample_rate: f64,
     /// Fields per second (50, 59.94...).
     pub field_rate: f64,
-    /// Nominal RF samples per field (what the multithreaded decode uses).
+    /// Nominal RF samples per field.
     pub rf_samples_per_field: u64,
     /// 525-line system.
     pub is_525: bool,
@@ -155,7 +152,7 @@ pub struct td_video_params {
 pub struct td_field_meta {
     /// RF sample at which the field starts (`fileLoc`).
     pub file_loc: u64,
-    /// 1-based position in the session/export output (`seqNo`).
+    /// 1-based position in the stream (`seqNo`).
     pub seq_no: u64,
     pub is_first_field: bool,
     pub detected_first_field: bool,
@@ -175,8 +172,74 @@ pub struct td_field_meta {
     pub w_snr: f64,
     /// `diskLoc`.
     pub disk_loc: f64,
-    /// Number of dropout runs (see `td_field_dropouts`).
+    /// Number of dropout runs (see `td_field_dropout`).
     pub dropout_count: usize,
+}
+
+impl From<FieldMeta> for td_field_meta {
+    fn from(m: FieldMeta) -> Self {
+        Self {
+            file_loc: m.file_loc,
+            seq_no: m.seq_no,
+            is_first_field: m.is_first_field,
+            detected_first_field: m.detected_first_field,
+            is_duplicate_field: m.is_duplicate_field,
+            sync_conf: m.sync_conf,
+            field_phase_id: m.field_phase_id,
+            burst_start_line: m.burst_start_line,
+            decode_faults: m.decode_faults,
+            b_psnr: m.b_psnr,
+            w_snr: m.w_snr,
+            disk_loc: m.disk_loc,
+            dropout_count: m.dropout_count,
+        }
+    }
+}
+
+impl From<td_field_meta> for FieldMeta {
+    fn from(m: td_field_meta) -> Self {
+        Self {
+            file_loc: m.file_loc,
+            seq_no: m.seq_no,
+            is_first_field: m.is_first_field,
+            detected_first_field: m.detected_first_field,
+            is_duplicate_field: m.is_duplicate_field,
+            sync_conf: m.sync_conf,
+            field_phase_id: m.field_phase_id,
+            burst_start_line: m.burst_start_line,
+            decode_faults: m.decode_faults,
+            b_psnr: m.b_psnr,
+            w_snr: m.w_snr,
+            disk_loc: m.disk_loc,
+            dropout_count: m.dropout_count,
+        }
+    }
+}
+
+/// A dropout run: 1-based field line and the [startx, endx) sample range on
+/// it, as in the `.tbc.json` `dropOuts`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct td_dropout {
+    pub field_line: u32,
+    pub startx: u32,
+    pub endx: u32,
+}
+
+/// A field in the caller's memory, to be stored by `td_cache_write`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct td_field_view {
+    /// `dropout_count` is the length of `dropouts`.
+    pub meta: td_field_meta,
+    pub luma: *const u16,
+    pub luma_len: usize,
+    /// NULL when the field has no chroma.
+    pub chroma: *const u16,
+    pub chroma_len: usize,
+    pub dropouts: *const td_dropout,
+    /// The field's `.tbc.json` entry; may be NULL.
+    pub info_json: *const c_char,
 }
 
 // --- Helpers -----------------------------------------------------------------
@@ -190,14 +253,6 @@ fn set_error(err_out: *mut *mut c_char, error: &anyhow::Error) {
     unsafe { *err_out = text.into_raw() };
 }
 
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "non-string panic payload".into())
-}
-
 /// Run `f`, turning an error or a panic into `fallback` plus `*err_out`.
 fn guard<T>(err_out: *mut *mut c_char, fallback: T, f: impl FnOnce() -> Result<T>) -> T {
     match catch_unwind(AssertUnwindSafe(f)) {
@@ -207,7 +262,7 @@ fn guard<T>(err_out: *mut *mut c_char, fallback: T, f: impl FnOnce() -> Result<T
             fallback
         }
         Err(payload) => {
-            set_error(err_out, &anyhow!("internal error (panic): {}", panic_text(&*payload)));
+            set_error(err_out, &anyhow!("internal error (panic): {}", panic_message(&*payload)));
             fallback
         }
     }
@@ -247,10 +302,6 @@ unsafe fn handle<'a, T>(ptr: *const T, what: &str) -> Result<&'a T> {
 
 unsafe fn handle_mut<'a, T>(ptr: *mut T, what: &str) -> Result<&'a mut T> {
     ptr.as_mut().with_context(|| format!("{what} is NULL"))
-}
-
-fn cancel_flag<'a>(cancel: *const td_cancel) -> Option<&'a AtomicBool> {
-    unsafe { cancel.as_ref() }.map(|c| &*c.0)
 }
 
 fn fixed_str(text: &str) -> [c_char; 16] {
@@ -415,7 +466,7 @@ pub unsafe extern "C" fn td_flac_probe(
 /// Open an RF capture descriptor. `rf_hz` is the RF sample rate in Hz (2 MHz to
 /// 1 GHz). The file is checked (a FLAC must decode; what its header or tags
 /// state that does not match is in `td_source_warnings`) but no reader is
-/// kept open: every session/export opens its own. Free with `td_source_free`.
+/// kept open: every stream opens its own. Free with `td_source_free`.
 #[no_mangle]
 pub unsafe extern "C" fn td_source_open(
     path: *const c_char,
@@ -454,7 +505,7 @@ pub unsafe extern "C" fn td_source_rf_hz(source: *const td_source) -> f64 {
     guard_quiet(0.0, || source.as_ref().map_or(0.0, |s| s.0.rf_hz))
 }
 
-/// Release a source. Every spec, session and export using it must be freed first.
+/// Release a source.
 #[no_mangle]
 pub unsafe extern "C" fn td_source_free(source: *mut td_source) {
     if !source.is_null() {
@@ -473,7 +524,7 @@ pub extern "C" fn td_profile_names() -> *mut c_char {
 }
 
 /// The decoder options JSON object (every key of resources/decoder-options.json)
-/// with the CLI defaults, and the profile-derived defaults resolved for
+/// with its defaults, and the profile-derived defaults resolved for
 /// `profile` (a profile name or a profile JSON file path): `cafc`,
 /// `fallback_vsync`, `field_order_action`, `fm_audio_notch`,
 /// `disable_burst_hsync` and the profile tuning keys (src/tuning.rs). NULL on
@@ -521,7 +572,7 @@ pub unsafe extern "C" fn td_profile_defaults_json(
 
 /// Build a decoder spec. `profile_name_or_path`: an embedded profile name or a
 /// path to a profile JSON file. `options_json`: a JSON object of decoder options
-/// (keys as in resources/decoder-options.json; missing keys take the CLI
+/// (keys as in resources/decoder-options.json; missing keys take the
 /// defaults; unknown keys are an error); NULL or "" for all defaults. The RF
 /// rate comes from `source` (the `input_format`/`frequency` options are
 /// ignored). Construction validates everything (≈0.1 s). Free with
@@ -538,11 +589,11 @@ pub unsafe extern "C" fn td_spec_new(
         let profile = str_arg(profile_name_or_path, "profile")?;
         let options = opt_str_arg(options_json, "options_json")?;
         let spec = Spec::new(&source.0, profile, options)?;
-        Ok(Box::into_raw(Box::new(td_spec(spec))))
+        Ok(Box::into_raw(Box::new(td_spec(Arc::new(spec)))))
     })
 }
 
-/// Release a spec. Sessions and exports opened with it must be freed first.
+/// Release a spec.
 #[no_mangle]
 pub unsafe extern "C" fn td_spec_free(spec: *mut td_spec) {
     if !spec.is_null() {
@@ -550,8 +601,7 @@ pub unsafe extern "C" fn td_spec_free(spec: *mut td_spec) {
     }
 }
 
-/// The TBC video parameters the decode will report (identical to what the
-/// CLI writes as `videoParameters`), available right after construction.
+/// The TBC video parameters of every decode with the spec.
 /// A zeroed struct for a NULL spec.
 #[no_mangle]
 pub unsafe extern "C" fn td_spec_video_params(spec: *const td_spec) -> td_video_params {
@@ -583,11 +633,10 @@ pub unsafe extern "C" fn td_spec_video_params(spec: *const td_spec) -> td_video_
 
 /// A complete `.tbc.json` document: `{"fields":<fields_json_array>,
 /// "pcmAudioParameters":{...},"videoParameters":{...}}` plus a newline, with the
-/// parameter objects exactly as the CLI writes them and
+/// parameter objects as `td_tbc_writer` writes them and
 /// `numberOfSequentialFields` = the array length. `fields_json_array` is a JSON
 /// array of `td_field_info_json` strings joined with "," inside "[...]"; it is
-/// spliced verbatim, so the document is byte-identical to the CLI's for the
-/// same fields. NULL on error.
+/// spliced verbatim. NULL on error.
 #[no_mangle]
 pub unsafe extern "C" fn td_tbc_json(
     spec: *const td_spec,
@@ -603,33 +652,25 @@ pub unsafe extern "C" fn td_tbc_json(
 
 // --- Cancellation ------------------------------------------------------------
 
-/// A new, untriggered cancellation flag. Free with `td_cancel_free` once no
-/// call uses it any more.
+/// A new, untriggered cancellation flag. Free with `td_cancel_free`.
 #[no_mangle]
 pub extern "C" fn td_cancel_new() -> *mut td_cancel {
-    Box::into_raw(Box::new(td_cancel(Arc::new(AtomicBool::new(false)))))
+    Box::into_raw(Box::new(td_cancel(Cancel::default())))
 }
 
-/// Trigger the flag (any thread). Calls observing it return early.
+/// Trigger the flag, for good (any thread): the streams opened with it stop,
+/// and a `td_stream_next` waiting on one returns. Does not wait for them.
 #[no_mangle]
 pub unsafe extern "C" fn td_cancel_trigger(cancel: *const td_cancel) {
     if let Some(cancel) = cancel.as_ref() {
-        cancel.0.store(true, Ordering::SeqCst);
-    }
-}
-
-/// Clear the flag so it can be reused.
-#[no_mangle]
-pub unsafe extern "C" fn td_cancel_reset(cancel: *const td_cancel) {
-    if let Some(cancel) = cancel.as_ref() {
-        cancel.0.store(false, Ordering::SeqCst);
+        guard_quiet((), || cancel.0.raise());
     }
 }
 
 /// Whether the flag is triggered.
 #[no_mangle]
 pub unsafe extern "C" fn td_cancel_is_triggered(cancel: *const td_cancel) -> bool {
-    cancel.as_ref().is_some_and(|c| c.0.load(Ordering::SeqCst))
+    cancel.as_ref().is_some_and(|c| c.0.is_raised())
 }
 
 /// Release a flag. NULL is ignored.
@@ -640,255 +681,97 @@ pub unsafe extern "C" fn td_cancel_free(cancel: *mut td_cancel) {
     }
 }
 
-// --- Preview sessions --------------------------------------------------------
+// --- Streams -----------------------------------------------------------------
 
-/// Open a preview session: a fresh serial decoder starting at RF sample
-/// `start_sample`, exactly like `tape-decode decode --offset start_sample`
-/// (it opens its own reader and seeks; FLAC seeks via the seek table). No
-/// decoding happens here, except with `secam_servo_passes` 2 on ME-SECAM, where
-/// the first session of a spec runs the calibration decode (~60 fields) once.
-/// Free with `td_session_free`.
+/// Decode `source` from RF sample `start` up to the last field with
+/// `file_loc < end` (`end` 0: to the end of input), in background threads:
+/// `threads` (at least 1) each for demodulating and for rendering fields. The
+/// output depends neither on their number nor on `end`. It starts with the
+/// first first field after the decoder locked on, up to about two fields after
+/// `start`, and numbers the fields `seq_no` 1, 2, ... The decode runs up to a
+/// few fields ahead of `td_stream_next`, then waits.
+///
+/// Returns at once: the input is opened by the decode, whose errors
+/// `td_stream_next` reports. `cancel` (may be NULL) stops the stream when
+/// triggered. With `secam_servo_passes` 2 on ME-SECAM the first stream of a
+/// spec begins with the calibration decode (~60 fields). Free with
+/// `td_stream_free`.
 #[no_mangle]
-pub unsafe extern "C" fn td_session_open(
+pub unsafe extern "C" fn td_stream_open(
     source: *const td_source,
     spec: *const td_spec,
-    start_sample: u64,
-    err_out: *mut *mut c_char,
-) -> *mut td_session {
-    guard(err_out, std::ptr::null_mut(), || {
-        let source = handle(source, "source")?;
-        let spec = handle(spec, "spec")?;
-        check_same_rate(source, spec)?;
-        let session = Session::open(&source.0, &spec.0, start_sample, None)?;
-        Ok(Box::into_raw(Box::new(td_session(session))))
-    })
-}
-
-/// Open a preview session for showing RF sample `target_sample` (plan §4.2
-/// seek): the decoder starts `warmup_samples` earlier (2 ×
-/// `rf_samples_per_field` is a good value: a fresh decoder only starts
-/// emitting at a first field after it locked on) and fields with
-/// `file_loc < target_sample` are dropped, so the first field returned is the
-/// first field starting at or after the target. `seq_no` counts delivered
-/// fields from 1. Otherwise like `td_session_open`.
-#[no_mangle]
-pub unsafe extern "C" fn td_session_open_seek(
-    source: *const td_source,
-    spec: *const td_spec,
-    target_sample: u64,
-    warmup_samples: u64,
-    err_out: *mut *mut c_char,
-) -> *mut td_session {
-    guard(err_out, std::ptr::null_mut(), || {
-        let source = handle(source, "source")?;
-        let spec = handle(spec, "spec")?;
-        check_same_rate(source, spec)?;
-        let session = Session::open_seek(&source.0, &spec.0, target_sample, warmup_samples, None)?;
-        Ok(Box::into_raw(Box::new(td_session(session))))
-    })
-}
-
-/// Like `td_session_open`, but the session reads its input from `tap` (shared
-/// with other sessions) instead of opening its own reader, as long as the tap
-/// still holds the samples the decoder starts at; otherwise (or with a NULL
-/// `tap`) it opens its own. `cancel` (may be NULL) is the flag later passed to
-/// `td_session_next`: it also interrupts a wait for samples the tap has not
-/// read yet and the session's own reads from the disk (the call then returns
-/// what it has, as on a cancel; opening fails when it is raised before). The
-/// tap must outlive the session.
-#[no_mangle]
-pub unsafe extern "C" fn td_session_open_tap(
-    source: *const td_source,
-    spec: *const td_spec,
-    tap: *const td_tap,
-    start_sample: u64,
+    start: u64,
+    end: u64,
+    threads: c_int,
     cancel: *const td_cancel,
     err_out: *mut *mut c_char,
-) -> *mut td_session {
+) -> *mut td_stream {
     guard(err_out, std::ptr::null_mut(), || {
         let source = handle(source, "source")?;
         let spec = handle(spec, "spec")?;
-        let tap = tap.as_ref().map(|t| &t.0);
-        check_same_rate(source, spec)?;
-        let cancel = cancel.as_ref().map(|c| Arc::clone(&c.0));
-        let session = Session::open_tap(&source.0, &spec.0, start_sample, tap, cancel)?;
-        Ok(Box::into_raw(Box::new(td_session(session))))
-    })
-}
-
-// --- Input taps ----------------------------------------------------------------
-
-/// A session opened at sample s on a tap reads from s minus this many samples:
-/// a tap holds samples from its start sample (and reserve) minus this.
-pub const TD_TAP_LEAD_SAMPLES: u64 = 65536;
-const _: () = assert!(TD_TAP_LEAD_SAMPLES == crate::tap::LEAD);
-
-/// Start an input tap: a thread that opens `source`, seeks once to
-/// `start_sample` and reads forward into memory (up to the horizon, see
-/// `td_tap_set_horizon`, or further when a session asks), holding at most
-/// `budget_bytes` of samples (16-bit codes for integer formats and FLAC up
-/// to 16 bits, else f32). Sessions opened on it (`td_session_open_tap`) take
-/// their samples from that memory; samples before the slowest session and
-/// the reserve (`td_tap_set_reserve`) are dropped. Never fails here (an
-/// input error reaches the sessions). Free with `td_tap_free`.
-#[no_mangle]
-pub unsafe extern "C" fn td_tap_new(source: *const td_source, start_sample: u64, budget_bytes: u64) -> *mut td_tap {
-    guard_quiet(std::ptr::null_mut(), || match source.as_ref() {
-        Some(source) => Box::into_raw(Box::new(td_tap(InputTap::new(&source.0, start_sample, budget_bytes)))),
-        None => std::ptr::null_mut(),
-    })
-}
-
-/// Read ahead (without a session asking) up to RF sample `horizon`.
-#[no_mangle]
-pub unsafe extern "C" fn td_tap_set_horizon(tap: *const td_tap, horizon: u64) {
-    guard_quiet((), || {
-        if let Some(tap) = tap.as_ref() {
-            tap.0.set_horizon(horizon);
+        if source.0.rf_hz != spec.0.rf_hz {
+            bail!(
+                "the spec was built for {} Hz, the source is {} Hz",
+                spec.0.rf_hz,
+                source.0.rf_hz
+            );
         }
-    })
-}
-
-/// Keep the samples from `reserve` on for sessions still to be opened
-/// (`has_reserve` false: none announced; only the open sessions keep samples).
-#[no_mangle]
-pub unsafe extern "C" fn td_tap_set_reserve(tap: *const td_tap, reserve: u64, has_reserve: bool) {
-    guard_quiet((), || {
-        if let Some(tap) = tap.as_ref() {
-            tap.0.set_reserve(has_reserve.then_some(reserve));
-        }
-    })
-}
-
-/// Stop reading at once (between blocks). Sessions waiting for samples fail.
-#[no_mangle]
-pub unsafe extern "C" fn td_tap_stop(tap: *const td_tap) {
-    guard_quiet((), || {
-        if let Some(tap) = tap.as_ref() {
-            tap.0.stop();
-        }
-    })
-}
-
-/// The buffered range `[*start, *frontier)` and its size in bytes; returns
-/// true once the input ended or the tap was stopped. Any out pointer may be NULL.
-#[no_mangle]
-pub unsafe extern "C" fn td_tap_info(
-    tap: *const td_tap,
-    start: *mut u64,
-    frontier: *mut u64,
-    buffered_bytes: *mut u64,
-) -> bool {
-    guard_quiet(true, || {
-        let Some(tap) = tap.as_ref() else {
-            return true;
+        let params = StreamParams {
+            start,
+            end: (end != 0).then_some(end),
+            threads: usize::try_from(threads).context("threads must not be negative")?,
         };
-        let (s, f, ended, bytes) = tap.0.info();
-        for (ptr, value) in [(start, s), (frontier, f), (buffered_bytes, bytes)] {
-            if let Some(out) = ptr.as_mut() {
-                *out = value;
-            }
-        }
-        ended
+        let stream = Stream::open(&source.0, &spec.0, params, cancel.as_ref().map(|c| &c.0))?;
+        Ok(Box::into_raw(Box::new(td_stream(stream))))
     })
 }
 
-/// Release a tap (stops it). Sessions opened on it must be freed first.
+/// Store the next fields, up to `max_fields`, in `out[0..n)` (caller-owned
+/// array; each field is then owned by the caller and freed with
+/// `td_field_free`). Waits until at least one is ready; the decoder has gone at
+/// least `max_samples` RF samples on without one (0: no limit; use it to
+/// notice long stretches without fields); the stream ended (`td_stream_eof`);
+/// or its cancel flag is triggered. Returns n ≥ 0, or -1 when the decode failed
+/// (`*err_out` set; the stream has then ended).
 #[no_mangle]
-pub unsafe extern "C" fn td_tap_free(tap: *mut td_tap) {
-    if !tap.is_null() {
-        guard_quiet((), || drop(Box::from_raw(tap)));
-    }
-}
-
-fn check_same_rate(source: &td_source, spec: &td_spec) -> Result<()> {
-    if source.0.rf_hz != spec.0.rf_hz {
-        bail!(
-            "the spec was built for {} Hz, the source is {} Hz",
-            spec.0.rf_hz,
-            source.0.rf_hz
-        );
-    }
-    Ok(())
-}
-
-/// Decode forward and store up to `max_fields` new fields in `out[0..n)`
-/// (caller-owned array of at least `max_fields` pointers; each field is then
-/// owned by the caller and freed with `td_field_free`). Returns n ≥ 0, or -1
-/// on error (`*err_out` set). Returns as soon as one of these holds:
-/// `max_fields` fields are ready; the decoder has consumed at least
-/// `max_samples` RF samples during this call (0 = no limit; use it to notice
-/// long stretches without fields); `cancel` (may be NULL) is triggered
-/// (checked before every input chunk, about one field of samples); or the
-/// input ended (`td_session_eof`). Fields decoded beyond `max_fields` are kept
-/// for the next call. Fields are numbered `seq_no` 1, 2, ... per session (from 2 when the
-/// first one is a second field, so first fields keep odd numbers).
-#[no_mangle]
-pub unsafe extern "C" fn td_session_next(
-    session: *mut td_session,
+pub unsafe extern "C" fn td_stream_next(
+    stream: *mut td_stream,
     out: *mut *mut td_field,
     max_fields: c_int,
     max_samples: u64,
-    cancel: *const td_cancel,
     err_out: *mut *mut c_char,
 ) -> c_int {
     guard(err_out, -1, || {
-        let session = handle_mut(session, "session")?;
+        let stream = handle_mut(stream, "stream")?;
         if max_fields <= 0 {
             return Ok(0);
         }
         if out.is_null() {
             bail!("out is NULL");
         }
-        let fields = session
-            .0
-            .next(max_fields as usize, max_samples, cancel_flag(cancel))?;
-        Ok(hand_out_fields(fields, out))
+        Ok(hand_out_fields(stream.0.next(max_fields as usize, max_samples)?, out))
     })
 }
 
-/// The RF sample the decoder has consumed up to: everything before it is done
-/// with. Starts near the session's start sample.
+/// The RF sample decoded up to: the last field's start, or where the decoder
+/// is searching when it finds none. Never decreases.
 #[no_mangle]
-pub unsafe extern "C" fn td_session_position(session: *const td_session) -> u64 {
-    guard_quiet(0, || session.as_ref().map_or(0, |s| s.0.position()))
+pub unsafe extern "C" fn td_stream_position(stream: *const td_stream) -> u64 {
+    guard_quiet(0, || stream.as_ref().map_or(0, |s| s.0.position()))
 }
 
-/// True once the input is exhausted and every decoded field has been returned.
+/// True once every field of the range has been returned (or the decode failed).
 #[no_mangle]
-pub unsafe extern "C" fn td_session_eof(session: *const td_session) -> bool {
-    guard_quiet(true, || session.as_ref().is_none_or(|s| s.0.eof()))
+pub unsafe extern "C" fn td_stream_eof(stream: *const td_stream) -> bool {
+    guard_quiet(true, || stream.as_ref().is_none_or(|s| s.0.eof()))
 }
 
-/// The video parameters as this session's decoder reports them (`DecoderMetadata`),
-/// available once it has decoded a field. Returns false (leaving `*out`
-/// untouched) before that. They equal `td_spec_video_params`.
+/// Stop the stream and release it, without waiting for its threads: they end
+/// by themselves within a field. NULL is ignored.
 #[no_mangle]
-pub unsafe extern "C" fn td_session_video_params(
-    session: *const td_session,
-    spec: *const td_spec,
-    out: *mut td_video_params,
-) -> bool {
-    guard_quiet(false, || {
-        let (Some(session), Some(spec), Some(out)) = (session.as_ref(), spec.as_ref(), out.as_mut())
-        else {
-            return false;
-        };
-        match session.0.metadata() {
-            Some(metadata) => {
-                *out = video_params(&spec.0.info, metadata);
-                true
-            }
-            None => false,
-        }
-    })
-}
-
-/// Release a session. NULL is ignored.
-#[no_mangle]
-pub unsafe extern "C" fn td_session_free(session: *mut td_session) {
-    if !session.is_null() {
-        guard_quiet((), || drop(Box::from_raw(session)));
+pub unsafe extern "C" fn td_stream_free(stream: *mut td_stream) {
+    if !stream.is_null() {
+        guard_quiet((), || drop(Box::from_raw(stream)));
     }
 }
 
@@ -897,46 +780,11 @@ pub unsafe extern "C" fn td_session_free(session: *mut td_session) {
 /// The field's metadata. A zeroed struct for NULL.
 #[no_mangle]
 pub unsafe extern "C" fn td_field_info(field: *const td_field) -> td_field_meta {
-    let zero = td_field_meta {
-        file_loc: 0,
-        seq_no: 0,
-        is_first_field: false,
-        detected_first_field: false,
-        is_duplicate_field: false,
-        sync_conf: 0,
-        field_phase_id: 0,
-        burst_start_line: 0,
-        decode_faults: 0,
-        b_psnr: f64::NAN,
-        w_snr: f64::NAN,
-        disk_loc: 0.0,
-        dropout_count: 0,
-    };
-    guard_quiet(zero, || {
-        let Some(field) = field.as_ref() else {
-            return zero;
-        };
-        let info = &field.0.inner.info;
-        td_field_meta {
-            file_loc: info.file_loc,
-            seq_no: info.seq_no as u64,
-            is_first_field: info.is_first_field,
-            detected_first_field: info.detected_first_field,
-            is_duplicate_field: info.is_duplicate_field,
-            sync_conf: info.sync_conf,
-            field_phase_id: info.field_phase_id,
-            burst_start_line: info.burst_start_line,
-            decode_faults: info.decode_faults.unwrap_or(0),
-            b_psnr: info.vits_metrics.b_psnr.unwrap_or(f64::NAN),
-            w_snr: info.vits_metrics.w_snr.unwrap_or(f64::NAN),
-            disk_loc: f64::from(info.disk_loc),
-            dropout_count: field.0.dropout_count(),
-        }
-    })
+    guard_quiet(FieldMeta::default(), || field.as_ref().map(|f| f.0.meta()).unwrap_or_default()).into()
 }
 
 /// The field's encoded 16-bit luma, `field_width × field_height` samples in
-/// line order, exactly as the CLI writes it to `.tbc` (native endianness).
+/// line order, as a `.tbc` holds it (native endianness).
 /// `*len` (if not NULL) receives the sample count. Owned by the field.
 #[no_mangle]
 pub unsafe extern "C" fn td_field_luma(field: *const td_field, len: *mut usize) -> *const u16 {
@@ -953,7 +801,7 @@ pub unsafe extern "C" fn td_field_luma(field: *const td_field, len: *mut usize) 
     })
 }
 
-/// The field's 16-bit chroma exactly as the CLI writes it to `_chroma.tbc`
+/// The field's 16-bit chroma as a `_chroma.tbc` holds it
 /// (same geometry as the luma), or NULL (with `*len` = 0) when the spec has no
 /// chroma. Owned by the field.
 #[no_mangle]
@@ -967,39 +815,25 @@ pub unsafe extern "C" fn td_field_chroma(field: *const td_field, len: *mut usize
     })
 }
 
-/// Dropout run `i` (0 ≤ i < dropout_count): 1-based field line and the
-/// [startx, endx) sample range on it, as in the `.tbc.json` `dropOuts`.
-/// Returns false when `i` is out of range.
+/// Dropout run `i` (0 ≤ i < dropout_count). Returns false when `i` is out of
+/// range.
 #[no_mangle]
-pub unsafe extern "C" fn td_field_dropouts(
-    field: *const td_field,
-    i: usize,
-    field_line: *mut u32,
-    startx: *mut u32,
-    endx: *mut u32,
-) -> bool {
+pub unsafe extern "C" fn td_field_dropout(field: *const td_field, i: usize, out: *mut td_dropout) -> bool {
     guard_quiet(false, || {
-        let Some(field) = field.as_ref() else {
+        let (Some(field), Some(out)) = (field.as_ref(), out.as_mut()) else {
             return false;
         };
-        if i >= field.0.dropout_count() {
-            return false;
+        match field.0.dropout(i) {
+            Some(Dropout { field_line, startx, endx }) => {
+                *out = td_dropout { field_line, startx, endx };
+                true
+            }
+            None => false,
         }
-        let drop_outs = field.0.inner.info.drop_outs.as_ref().expect("counted above");
-        if let Some(out) = field_line.as_mut() {
-            *out = drop_outs.field_line[i] as u32;
-        }
-        if let Some(out) = startx.as_mut() {
-            *out = drop_outs.startx[i] as u32;
-        }
-        if let Some(out) = endx.as_mut() {
-            *out = drop_outs.endx[i] as u32;
-        }
-        true
     })
 }
 
-/// The field's `.tbc.json` entry, serialized exactly as the CLI writes it.
+/// The field's `.tbc.json` entry, serialized.
 #[no_mangle]
 pub unsafe extern "C" fn td_field_info_json(field: *const td_field) -> *mut c_char {
     guard_quiet(std::ptr::null_mut(), || match field.as_ref() {
@@ -1016,93 +850,105 @@ pub unsafe extern "C" fn td_field_free(field: *mut td_field) {
     }
 }
 
-// --- Exports -----------------------------------------------------------------
+// --- TBC files ---------------------------------------------------------------
 
-/// Start a deterministic export decode in background threads: the same fields
-/// as `tape-decode decode --offset in_sample` (with `--mt-threads threads
-/// --mt-distance-size distance` when `threads` > 0; serial when 0), truncated
-/// to the fields with `file_loc < out_sample` (`out_sample` 0 = to the end of
-/// input). The decode stops at the first field at or past `out_sample`.
-/// `--secam-servo-passes 2` calibrates at `in_sample` as the CLI does at its
-/// offset. Fields are numbered `seq_no` 1, 2, ... Free with `td_export_free`.
+/// Create `<base>.tbc`, `<base>_chroma.tbc` (if the spec has chroma) and
+/// `<base>.tbc.json`, overwriting them. Close with `td_tbc_writer_free`.
 #[no_mangle]
-pub unsafe extern "C" fn td_export_open(
-    source: *const td_source,
+pub unsafe extern "C" fn td_tbc_writer_open(
+    base: *const c_char,
     spec: *const td_spec,
-    in_sample: u64,
-    out_sample: u64,
-    threads: c_int,
-    distance: c_int,
     err_out: *mut *mut c_char,
-) -> *mut td_export {
+) -> *mut td_tbc_writer {
     guard(err_out, std::ptr::null_mut(), || {
-        let source = handle(source, "source")?;
-        let spec = handle(spec, "spec")?;
-        check_same_rate(source, spec)?;
-        if threads < 0 || distance < 0 {
-            bail!("threads and distance must not be negative");
-        }
-        let export = Export::open(
-            &source.0,
-            &spec.0,
-            ExportParams {
-                in_sample,
-                out_sample: (out_sample != 0).then_some(out_sample),
-                threads: threads as usize,
-                distance: distance as u64,
-            },
-        )?;
-        Ok(Box::into_raw(Box::new(td_export(export))))
+        let base = PathBuf::from(str_arg(base, "base")?);
+        let info = &handle(spec, "spec")?.0.info;
+        let writer = TbcWriter::create(&base, info.has_chroma, info.metadata.clone())?;
+        Ok(Box::into_raw(Box::new(td_tbc_writer(writer))))
     })
 }
 
-/// Store up to `max` next fields in `out[0..n)` (caller-owned array; each field
-/// then owned by the caller). Blocks until at least one field is ready, the
-/// export ends or `cancel` (may be NULL; polled every 20 ms) is triggered.
-/// Returns n ≥ 0 (0 with `td_export_eof` true at the end, or 0 on cancel), or
-/// -1 on a decode error (`*err_out` set; the export is then over).
+/// Append a decoded field. The files are complete after every call. Returns
+/// false on error.
 #[no_mangle]
-pub unsafe extern "C" fn td_export_next(
-    exp: *mut td_export,
+pub unsafe extern "C" fn td_tbc_writer_write(
+    writer: *mut td_tbc_writer,
+    field: *const td_field,
+    err_out: *mut *mut c_char,
+) -> bool {
+    guard(err_out, false, || {
+        handle_mut(writer, "writer")?.0.write(&handle(field, "field")?.0)?;
+        Ok(true)
+    })
+}
+
+/// Close the files. NULL is ignored.
+#[no_mangle]
+pub unsafe extern "C" fn td_tbc_writer_free(writer: *mut td_tbc_writer) {
+    if !writer.is_null() {
+        guard_quiet((), || drop(Box::from_raw(writer)));
+    }
+}
+
+// --- Frame cache files ---------------------------------------------------------
+
+unsafe fn slice_arg<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+    if ptr.is_null() {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    }
+}
+
+/// Write the one or two fields of a frame to `path`. Returns the file's size,
+/// or -1 on error (nothing is left behind then).
+#[no_mangle]
+pub unsafe extern "C" fn td_cache_write(
+    path: *const c_char,
+    fields: *const td_field_view,
+    count: usize,
+    err_out: *mut *mut c_char,
+) -> i64 {
+    guard(err_out, -1, || {
+        let path = str_arg(path, "path")?;
+        let dropouts: Vec<Vec<Dropout>> = slice_arg(fields, count)
+            .iter()
+            .map(|f| {
+                slice_arg(f.dropouts, f.meta.dropout_count)
+                    .iter()
+                    .map(|&td_dropout { field_line, startx, endx }| Dropout { field_line, startx, endx })
+                    .collect()
+            })
+            .collect();
+        let views: Vec<FieldView> = slice_arg(fields, count)
+            .iter()
+            .zip(&dropouts)
+            .map(|(f, dropouts)| FieldView {
+                meta: FieldMeta { dropout_count: dropouts.len(), ..f.meta.into() },
+                luma: slice_arg(f.luma, f.luma_len),
+                chroma: slice_arg(f.chroma, f.chroma_len),
+                dropouts,
+                info_json: if f.info_json.is_null() { b"" } else { CStr::from_ptr(f.info_json).to_bytes() },
+            })
+            .collect();
+        Ok(cache::write_frame(Path::new(path), &views)? as i64)
+    })
+}
+
+/// Read a frame back into `out[0..n)` (room for two; the fields are then owned
+/// by the caller). Returns n, 1 or 2, or -1 on error.
+#[no_mangle]
+pub unsafe extern "C" fn td_cache_read(
+    path: *const c_char,
     out: *mut *mut td_field,
-    max: c_int,
-    cancel: *const td_cancel,
     err_out: *mut *mut c_char,
 ) -> c_int {
     guard(err_out, -1, || {
-        let exp = handle_mut(exp, "export")?;
-        if max <= 0 {
-            return Ok(0);
-        }
         if out.is_null() {
             bail!("out is NULL");
         }
-        let fields = exp.0.next(max as usize, cancel_flag(cancel))?;
-        Ok(hand_out_fields(fields, out))
+        Ok(hand_out_fields(cache::read_frame(Path::new(str_arg(path, "path")?))?, out))
     })
-}
-
-/// True once every field of the export has been returned (or it failed).
-#[no_mangle]
-pub unsafe extern "C" fn td_export_eof(exp: *const td_export) -> bool {
-    guard_quiet(true, || exp.as_ref().is_none_or(|e| e.0.eof()))
-}
-
-/// Progress: `file_loc` of the latest field the decode produced (may be ahead
-/// of what `td_export_next` returned so far); `in_sample` before the first.
-#[no_mangle]
-pub unsafe extern "C" fn td_export_position(exp: *const td_export) -> u64 {
-    guard_quiet(0, || exp.as_ref().map_or(0, |e| e.0.position()))
-}
-
-/// Stop the export (if still running), join its threads and release it.
-/// Mid-stream this returns once each decoder thread finishes its current
-/// input chunk (well under a second). NULL is ignored.
-#[no_mangle]
-pub unsafe extern "C" fn td_export_free(exp: *mut td_export) {
-    if !exp.is_null() {
-        guard_quiet((), || drop(Box::from_raw(exp)));
-    }
 }
 
 // --- HiFi audio (plan §4.9) -----------------------------------------------------

@@ -271,19 +271,12 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
     qint64 outFieldIndex = 0;
 
     // --- side outputs ---
-    std::unique_ptr<QFile> tbcLuma, tbcChroma;
-    QVector<QByteArray> fieldJson;
+    std::unique_ptr<td::TbcWriter> tbc;
     if (m_s.writeTbcSideOutputs) {
         const QString base = QFileInfo(m_s.outputPath).path() + QLatin1Char('/') + QFileInfo(m_s.outputPath).completeBaseName();
-        tbcLuma = std::make_unique<QFile>(base + QStringLiteral(".tbc"));
-        bool opened = tbcLuma->open(QIODevice::WriteOnly);
-        if (opened && vp.hasChroma) {
-            tbcChroma = std::make_unique<QFile>(base + QStringLiteral("_chroma.tbc"));
-            opened = tbcChroma->open(QIODevice::WriteOnly);
-        }
-        if (!opened) {
-            const QFile &bad = (tbcChroma && !tbcChroma->isOpen()) ? *tbcChroma : *tbcLuma;
-            res.error = tr("Cannot write %1: %2").arg(bad.fileName(), bad.errorString());
+        tbc = td::TbcWriter::open(base, m_spec, &err);
+        if (!tbc) {
+            res.error = err;
             res.ffmpegLog = sink ? sink->log() : QString();
             return res;
         }
@@ -299,7 +292,7 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                                                          : (vp.fieldRate > 0 ? vp.rfSampleRate / vp.fieldRate : 0);
         decodeEnd = std::min<quint64>(total ? total : std::numeric_limits<quint64>::max(), outS + quint64(perField * 2.0 * (ahead + 2)));
     }
-    std::unique_ptr<td::ExportDecode> decode = td::ExportDecode::open(m_source, m_spec, inS, decodeEnd, m_s.decodeThreads, m_s.distance, &err);
+    std::unique_ptr<td::Stream> decode = td::Stream::open(m_source, m_spec, inS, decodeEnd, m_s.decodeThreads, m_cancel, &err);
     if (!decode) {
         res.error = tr("Decoder: %1").arg(err);
         if (sink)
@@ -372,12 +365,8 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                 anyDropout |= !fp->dropouts.isEmpty();
                 res.fields++;
                 res.lastFileLoc = fp->fileLoc;
-                if (tbcLuma) {
-                    tbcLuma->write(reinterpret_cast<const char *>(fp->luma.constData()), fp->luma.size() * 2);
-                    if (tbcChroma)
-                        tbcChroma->write(reinterpret_cast<const char *>(fp->chroma.constData()), fp->chroma.size() * 2);
-                    fieldJson << fp->infoJson;
-                }
+                if (tbc && !tbc->write(fp, &res.error))
+                    return false;
             }
             res.framesWithDropouts += anyDropout ? 1 : 0;
             res.frames++;
@@ -541,7 +530,7 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
             res.cancelled = true;
             break;
         }
-        td::DecodeChunk chunk = decode->next(8, m_cancel.get());
+        td::DecodeChunk chunk = decode->next(8);
         if (chunk.error) {
             res.error = tr("Decoder: %1").arg(chunk.errorText);
             failed = true;
@@ -601,14 +590,7 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
         return res;
     }
 
-    if (tbcLuma) {
-        tbcLuma->close();
-        if (tbcChroma)
-            tbcChroma->close();
-        QFile json(QFileInfo(*tbcLuma).filePath() + QStringLiteral(".json"));
-        if (json.open(QIODevice::WriteOnly))
-            json.write(m_spec->tbcJson(fieldJson));
-    }
+    tbc.reset();
     if (debugY4m) {
         debugY4m->close();
         for (auto &f : debugPcm)

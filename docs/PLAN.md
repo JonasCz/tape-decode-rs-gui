@@ -34,7 +34,7 @@ The result is GPL-3.0-or-later.
 | R8 | Export the in/out region to video, in-process, streaming, with dropout correction | Dropout corrector pluggable |
 | R9 | Playback may be slower than real time; audio mutes when behind; "preview N seconds" | Adaptive pre-roll |
 | R10 | Handle "no valid fields here" gracefully | e.g. no sync at start of capture |
-| R11 | Easy to keep up with upstream tape-decode-rs | Minimal or no fork. **No upstreaming for now**: every divergence is documented (§9). |
+| R11 | ~~Easy to keep up with upstream tape-decode-rs~~ | Dropped: the decoder is a performance fork, vendored and changed as needed (§13). tbc-tools stays a pinned upstream. |
 | R12 | Export range trims **audio and video identically** | No "short video with the whole input audio" |
 | R13 | GitHub Actions build + packaging for all three platforms | Windows NSIS `.exe`, macOS `.pkg`, Ubuntu `.deb`; dependencies bundled (§11) |
 | L1 | Later: on-the-fly HiFi decode from HiFi RF | Keep the architecture open for it |
@@ -188,9 +188,9 @@ So we replace the orchestration and keep the algorithms (§4.8).
 │ Rust: `tdgui-core` staticlib                                                          │
 │   • rf_source   – raw + FLAC readers, seek, MISRC header fix                            │
 │   • profiles    – resolve profile + options → DecodeRequest → DecoderSpec               │
-│   • session     – seekable decode sessions, warm-up, multithread stitch for export     │
+│   • stream      – one multithreaded decode from any sample (preview and export)        │
 │   • ffi         – opaque handles, field buffers, metadata structs, progress/cancel     │
-│   depends on: tape-decode (git dependency, pinned rev, unmodified)                     │
+│   depends on: tape-decode (vendored, rust/tape-decode)                                 │
 └──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -199,9 +199,9 @@ So we replace the orchestration and keep the algorithms (§4.8).
 ```
 tape-decode-rs-gui/
   CMakeLists.txt                 # top level; Corrosion imports the Rust crate
-  rust/tdgui-core/               # our Rust crate (staticlib + rlib), cbindgen header
+  rust/tape-decode/              # the decoder, vendored (docs/UPSTREAM.md §2.1)
+  rust/tdgui-core/               # the core: all file I/O, the decode pipeline, C ABI (cbindgen header)
   third_party/
-    tape-decode-rs/              # git submodule, pinned, unmodified (or Cargo git dep)
     tbc-tools/                   # git submodule, pinned; we build selected libs only
   src/
     app/        main window, docking, actions, project file
@@ -221,23 +221,16 @@ minimised, isolated and documented, so that bumping either upstream is a
 mechanical task.
 
 - **Pinned submodules, never edited in place.**
-  - `third_party/tape-decode-rs` is consumed as the unmodified `tape-decode`
-    library crate (path dependency into the submodule).
   - `third_party/tbc-tools` is compiled from our own CMake source lists.
   - A bump is `git -C third_party/<x> checkout <rev>`, then the update
     procedure in `docs/UPSTREAM.md`.
-- **Copied code is quarantined.** CLI-only pieces of tape-decode-rs we need
-  (`reader.rs`, `flac.rs`, `profiles/` + its JSON, the request-building part
-  of `cli.rs`, `metadata.rs`, the MT stitcher in `decode.rs`) are copied into
-  `rust/tdgui-core/src/upstream/`.
+- **Copied code is quarantined.**
   - Each file starts with a provenance header: upstream path, upstream
     commit, list of local changes.
   - Local changes are kept to the minimum and marked `// LOCAL:`.
   - `scripts/upstream-diff.sh` diffs every copied file against the pinned
     submodule, so a bump shows exactly what changed upstream and what we
     changed.
-  - The profile JSON files are read straight from the submodule at build
-    time (`include_str!`), not copied.
 - **tbc-tools: adapt, don't patch.** Where possible we subclass or wrap:
   - build `SourceField`s ourselves
   - keep our own metadata store that fills `TbcMetaData::Field`/
@@ -274,17 +267,18 @@ uint64_t    td_source_len_samples(const td_source*);      // 0 = unknown
 td_spec*    td_spec_new(const char* profile_name_or_path, const td_options_json*, td_error*);
 td_meta     td_spec_video_params(const td_spec*);         // field w/h, IRE levels, system, fsc…
 
-td_session* td_session_open(td_source*, td_spec*, uint64_t start_sample);
-// decode until `max_fields` produced or `until_sample` passed; cancellable
-int         td_session_next(td_session*, td_field** out, int max_fields, const td_cancel*);
-uint64_t    td_session_position(const td_session*);       // current RF sample
+// One decode from `start_sample` to `end_sample` (0 = the end of the input), running ahead
+// in its own threads. Opening, cancelling and freeing never wait for the decoder.
+td_stream*  td_stream_open(td_source*, td_spec*, uint64_t start_sample, uint64_t end_sample,
+                           int threads, const td_cancel*, char** err);
+// waits for up to `max_fields` fields; the output does not depend on `threads`
+int         td_stream_next(td_stream*, td_field** out, int max_fields, uint64_t max_samples, char** err);
+uint64_t    td_stream_position(const td_stream*);         // current RF sample
 
 // field accessors: luma u16[], chroma u16[] (or null), info (fileLoc, isFirst, syncConf,
 // dropouts…), all owned by td_field; td_field_free()
 
-td_export*  td_export_open(td_source*, td_spec*, uint64_t in_sample, uint64_t out_sample,
-                           int threads, int distance);    // MT stitched, deterministic
-int         td_export_next(td_export*, td_field** out, int max, const td_cancel*);
+// files: .tbc/_chroma.tbc/.tbc.json (td_tbc_writer_*), the frame cache's (td_cache_*)
 ```
 
 Options cross as a JSON string, deserialised into a serde struct mirroring the
@@ -311,8 +305,7 @@ CLI flags. That keeps the ABI stable when upstream adds options.
   - Used to size the timeline (R7).
 - **Seeking:** sample-accurate. FLAC seeks via the seek table, then decodes
   forward up to one block (≤ 4096 samples).
-- **Thread safety:** one reader per session, because sessions run
-  concurrently.
+- **Thread safety:** one reader per decode (`td_stream`), in a thread of its own.
 
 ### 4.2 Preview engine (seek, play, pre-roll)
 
@@ -334,9 +327,8 @@ sample count) and decoded frame number relative to the in-point.
 
 **Playback (R9).** A producer pool decodes ahead.
 
-- *Preview*: up to `T` worker sessions, each started at a staggered offset as
-  in the CLI's multithreaded mode, or one serial session if that keeps up.
-  Exact stitching is not required here.
+- *Preview*: one `td_stream` from the playhead on; the other cores render
+  (chroma decode) its frames.
 - Measured throughput *r* (frames/s) and target rate *R* (25 or 29.97) give
   the pre-roll. For a "Preview *N* seconds" request, start playback once
   `buffered ≥ N·R·(1 − r/R)` frames. The buffer then never underruns before
@@ -553,7 +545,7 @@ All stages run in process in an `ExportJob` thread pool. Bounded queues
 between stages give back-pressure.
 
 ```
-RF reader ─► tape-decode MT (td_export; deterministic stitch, same as CLI)
+RF reader ─► td_stream (multithreaded; the serial decode's output)
          ─► FieldBuffer (holds look-behind/ahead for the corrector and 3D chroma)
          ─► DropoutCorrector  (interface; default = tbc-dropout-correct algorithm)
          ─► ChromaStage (tbc-chroma decoder pool, N threads)
@@ -561,9 +553,8 @@ RF reader ─► tape-decode MT (td_export; deterministic stitch, same as CLI)
 AlignMap + SidecarReader(s) ─► resampled PCM ─► pipe(s) ─► ffmpeg
 ```
 
-- **Decode:** use the same deterministic multithreaded stitching as the CLI
-  (`MtParams`). Export output then equals `tape-decode decode` on the same
-  range, which the golden tests check.
+- **Decode:** `td_stream`, whose output equals the serial decode of the same
+  range for any number of threads.
 - **Range:**
   - Start the decoder `warmup` samples before `in`, and drop fields until the
     first first-field at or after `in`.
@@ -674,10 +665,10 @@ It is auto-saved.
 - **UI thread:** widgets only.
 - **PreviewEngine:**
   - one controller thread
-  - a decode worker pool (size = cores − 1, user-adjustable)
-  - a chroma worker pool, shared with the preview cache
+  - the decode's own threads (default 6, user-adjustable)
+  - render (chroma) threads on the other cores
 - **Cancellation:** a shared atomic flag passed through FFI (`td_cancel`)
-  and checked between fields. A seek cancels all older work. Field buffers
+  and checked in every wait and read. A seek cancels all older work. Field buffers
   are freed by RAII wrappers.
 - **Export** runs in its own pools. When it starts, preview is paused or
   given low priority (user choice).
@@ -755,12 +746,8 @@ Divergences (§9) are logged in `docs/UPSTREAM.md` as they are made.
 These are maintained in `docs/UPSTREAM.md`. They are initial entries,
 expected to grow.
 
-- **D1 (tape-decode-rs, copy):** `flac.rs` — RF sample count derived from the
+- **D1 (core):** `flac.rs` — RF sample count derived from the
   scaled MISRC header (§2.3); reading does not stop at the header frame count.
-- **D2 (tape-decode-rs, copy):** readers, profiles, request building, metadata
-  types and MT stitcher, copied out of the CLI crate into
-  `tdgui-core/src/upstream/`. Changes are limited to visibility, error
-  plumbing and cancel hooks.
 - **D3 (tbc-tools, copy):** `tbc-dropout-correct/dropoutcorrect.{h,cpp}` —
   `correctField` usable on in-memory field windows without `CorrectorPool`.
 - **D4 (tbc-tools, build):** our own CMake lists for `library`,
@@ -775,7 +762,7 @@ expected to grow.
 | Topic | Decision |
 |---|---|
 | App structure | New Qt 6 app, reusing tbc-tools libraries and widgets |
-| tape-decode source | namazso/tape-decode-rs |
+| tape-decode source | JonasCz/tape-decode-rs-faster (a fork of namazso/tape-decode-rs), vendored in `rust/tape-decode` |
 | Upstreaming | Not for now. Documented divergences (§3.2, §9). |
 | Preview speed | Non-real-time is fine. Fast seeking is the priority. "Preview N seconds" with adaptive pre-roll. Mute audio when behind. |
 | Preview vs export | Small differences after a seek are acceptable |
@@ -862,8 +849,15 @@ These mirror the conventions of `JonasCz/MarvinCapture` (`.github/workflows/buil
 Recorded during implementation; upstream divergences themselves are in
 `docs/UPSTREAM.md` (D1–D8). Notable differences from the text above:
 
-- **Divergence numbering.** D5 (TBC video parameters derived from the request
-  before decoding), D6 (tbc-chroma-decoder's `comb.cpp` without ONNX
+- **Decoder.** The core was rebuilt on the fork tape-decode-rs-faster, whose
+  multithreading is a pipeline (locate fields serially, demodulate, measure and
+  render in parallel) with the serial decode's output. One `td_stream` replaces
+  the preview's sessions, segment helpers and shared input, and the export's
+  stitched segments with their spacing setting. All capture, TBC and frame
+  cache files are read and written by the core; sidecar audio (libsndfile),
+  project files and the pipes to ffmpeg are the application's. The compiler
+  is Rust nightly, for `std::simd`.
+- **Divergence numbering.** D6 (tbc-chroma-decoder's `comb.cpp` without ONNX
   Runtime/CUDA: the NN 3D decoders are listed but unavailable), D7 (tbc-tools
   logic re-expressed in `src/stages/`) and D8 (tbc-video-export's ffmpeg
   command building re-implemented) were added.
@@ -875,13 +869,11 @@ Recorded during implementation; upstream divergences themselves are in
   cold decoder matches a long-running one bit for bit from its first field
   with default options, `--use-saved-levels`, `--cafc`,
   `--detect-chroma-track-phase` and wow smoothing; `--ire0-adjust backporch`
-  differed in one field. The upstream `Decoder` cannot be repositioned or
+  differed in one field. The `Decoder` cannot be repositioned or
   cloned, so warm decoders are not reused across seeks; the seek cost is the
-  ~2 fields decoded (≈0.5 s on the 4-vCPU container, ~0.85 s before). `td_session_open_seek` exists in the C ABI for callers that want
-  the "first field at/after the target" semantics of §4.2 directly.
-- **Preview playback.** "Up to T worker sessions" is implemented as N−1
-  helper sessions decoding 40-field segments ahead of the playhead (setting
-  *Decode threads*, default cores − 1), stitched by `fileLoc` contiguity. The
+  ~2 fields decoded (≈0.5 s on the 4-vCPU container, ~0.85 s before).
+- **Preview playback.** One decode runs on from the seek target (setting
+  *Decode threads*, default 6, shared with the export). The
   progress ring on the play button is a status text ("starting in ~x s").
   "Preview N seconds" always buffers and plays in real time; the mode box
   applies to plain Play.

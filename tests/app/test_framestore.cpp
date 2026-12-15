@@ -19,10 +19,11 @@ FieldPtr makeField(quint64 loc, bool first, int samples)
     f->syncConf = 77;
     f->decodeFaults = 3;
     f->bPsnr = 41.5;
-    f->luma.resize(samples);
+    QVector<quint16> luma(samples);
     for (int i = 0; i < samples; ++i)
-        f->luma[i] = quint16(loc + i);
-    f->chroma.resize(samples / 2);
+        luma[i] = quint16(loc + i);
+    f->luma = luma;
+    f->chroma = QVector<quint16>(samples / 2);
     f->dropouts = {{5, 10, 20}};
     f->infoJson = QByteArrayLiteral("{\"seqNo\":1}");
     return f;

@@ -1,5 +1,5 @@
 //! RF input descriptors (plan §4.1): format guessing, length, and opening an
-//! independent reader per session/export.
+//! independent reader per decode.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{bail, Context as _, Result};
 
 use crate::flacmeta::read_flac_info;
-use crate::reader::{open_source_cancellable, DecodeReader, SampleFormat};
+use crate::reader::{open_source, DecodeReader, SampleFormat};
 
 /// Input sample rates the decoder accepts, in Hz (tape-decode `INPUT_RATE_MHZ`).
 pub const RF_HZ_RANGE: std::ops::RangeInclusive<f64> = 2.0e6..=1000.0e6;
@@ -139,7 +139,7 @@ pub fn guess_format(path: &Path) -> (Option<InputFormat>, Option<f64>) {
 }
 
 /// An RF capture: path, format and rate. Opening one validates it; readers are
-/// opened per session/export (they run concurrently on different threads).
+/// opened per decode.
 #[derive(Clone, Debug)]
 pub struct SourceDesc {
     pub path: PathBuf,
@@ -196,7 +196,7 @@ impl SourceDesc {
     pub fn open_reader_cancellable(&self, cancel: Option<Arc<AtomicBool>>) -> Result<DecodeReader> {
         let file = File::open(&self.path)
             .with_context(|| format!("failed to open input {}", self.path.display()))?;
-        Ok(DecodeReader::new(open_source_cancellable(file, self.format.sample_format(), cancel)?))
+        Ok(DecodeReader::new(open_source(file, self.format.sample_format(), cancel)?))
     }
 
     /// The rate in MHz, as `DecodeRequest::inputfreq` takes it.

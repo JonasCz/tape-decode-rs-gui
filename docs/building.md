@@ -10,7 +10,11 @@ git clone --recurse-submodules --depth 1 --shallow-submodules <repo>   # tbc-too
 git submodule update --init --recursive --depth 1
 ```
 
-The submodules (`third_party/tape-decode-rs`, `third_party/tbc-tools`) are required.
+The submodule `third_party/tbc-tools` is required.
+
+The Rust code is built with the **nightly** toolchain: the decoder uses `std::simd`. The install scripts
+install it and the build scripts select it (`RUSTUP_TOOLCHAIN`; set it to use another, e.g. a dated nightly, on
+Linux and macOS). With a stable compiler the build works too, with a warning and a decoder 15 to 20 % slower.
 
 Everything below puts its output in `build/<os>-<arch>/` (`linux-x86_64`, `linux-arm64`, `macos-arm64`,
 `macos-x86_64`, `windows-x86_64`, `windows-arm64`):
@@ -38,7 +42,7 @@ scripts/build.sh --rust-cpu native  # local-only build tuned for this CPU (defau
 
 Other distributions: install the equivalents of the packages named in `scripts/install-deps.sh`
 (Qt 6.2 or newer with Core, Gui, Widgets, Multimedia, Concurrent, Network and Sql; FFTW3 including the float
-library; libsndfile; libsamplerate; cmake 3.22+; ninja; a recent stable Rust via rustup).
+library; libsndfile; libsamplerate; cmake 3.22+; ninja; Rust nightly via rustup).
 
 `scripts/build.sh` runs the tests under `xvfb-run` when no display is set (see
 [Headless GUI checks](#headless-gui-checks)). Pass further CMake arguments after `--`:
@@ -89,7 +93,7 @@ Windows builds use [MSYS2](https://www.msys2.org) (x64: UCRT64 with gcc; arm64: 
 PowerShell. Install MSYS2 (default `C:\msys64`), then in PowerShell:
 
 ```powershell
-scripts\install-deps.ps1 -Arch x64 -Msys2 C:\msys64      # pacman packages + rustup with the GNU-ABI toolchain
+scripts\install-deps.ps1 -Arch x64 -Msys2 C:\msys64      # pacman packages + rustup with the nightly GNU-ABI toolchain
 scripts\build.ps1 -Arch x64                              # CMake + Ninja, Release, ctest
 scripts\package-windows.ps1 -Arch x64 -BuildFfmpeg       # windeployqt + DLL walk + ffmpeg.exe + NSIS
 ```
@@ -99,8 +103,8 @@ and `-Makensis <path>` are the counterparts of the options above. The installer
 (`build\windows-<arch>\installer\tape-decode-gui-<version>-windows-<arch>-setup.exe`) has a Start-menu
 entry, an optional desktop shortcut, an optional `.tdproj` file association and an uninstaller.
 
-The Rust core is built with the GNU-ABI toolchain of the MSYS2 environment (`stable-x86_64-pc-windows-gnu`,
-`stable-aarch64-pc-windows-gnullvm`) so that its static library links into the MinGW-built program;
+The Rust core is built with the GNU-ABI toolchain of the MSYS2 environment (`nightly-x86_64-pc-windows-gnu`,
+`nightly-aarch64-pc-windows-gnullvm`);
 `build.ps1` selects it with `RUSTUP_TOOLCHAIN` and `-DRust_CARGO_TARGET`.
 
 ## ffmpeg
@@ -182,12 +186,13 @@ A synthetic PAL VHS capture for these checks can be generated with `tests/tools/
 `--selftest` (plan section 11) opens `$TDGUI_SAMPLE_DIR/slice_10s_3s.s16`, seeks, steps and checks the
 rendered picture (exit code 77 = skipped when the sample is missing); add `--screenshot out.png` for a
 screenshot, so a change to the GUI can be verified without a display. ctest runs it as `gui_selftest` with
-`QT_QPA_PLATFORM=offscreen`. `test_previewengine` (read-ahead across segment helpers, latest-wins settings
+`QT_QPA_PLATFORM=offscreen`. `test_previewengine` (read-ahead, latest-wins settings
 changes, non-blocking spec/thread changes, luma-only decode) runs when `$TDGUI_SYNTH_SAMPLE` names the
 synthetic PAL VHS capture (u8, 20 MHz; skipped otherwise); `test_uiperf` prints the paint/render timings
 of the scopes, video view, timeline and chroma renderer ("PERF" lines). In CI, `build.yml` runs ctest when **Run the ctest suite** is ticked. For a screenshot of the
 virtual screen, `xvfb-run -a sh -c 'app & sleep 3; import -window root shot.png'` (ImageMagick) works too.
-On Windows, `build.ps1` runs ctest with `QT_QPA_PLATFORM=offscreen`; on macOS the runner's desktop session is used.
+On Windows, `build.ps1` runs ctest with `QT_QPA_PLATFORM=offscreen`, and each test directory has a `qt.conf`
+naming Qt's plugin folder, so no test stops at a "no Qt platform plugin" message box; on macOS the runner's desktop session is used.
 
 ## CPU flavours of the core
 
@@ -202,5 +207,5 @@ from the cbindgen header (`cmake/GenCoreApi.cmake` -> `tdgui_core_dyn.h`), so ad
 
 * `TDGUI_CORE_FLAVOR=v2|v3|native|plain` forces a flavour (testing the compatible build on a new CPU).
 * `--rust-cpu native` builds a single `tdgui_core` for this machine; arm64 builds one `tdgui_core` too.
-* The packages carry all libraries next to the program; the golden tests (bit-exactness) are per flavour,
+* The packages carry all libraries next to the program; comparisons of decoder output are per flavour,
   because FMA changes float rounding between v2 and v3.

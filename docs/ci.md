@@ -50,7 +50,7 @@ Every platform is built natively on its own GitHub-hosted runner, all in paralle
 Linux builds on 22.04 so the `.deb`'s glibc and Qt requirements stay at 22.04's (glibc 2.35, Qt 6.2).
 x86_64 builds compile the Rust core twice, for `x86-64-v3` and `x86-64-v2`, into two shared libraries that the
 app picks between at start-up by CPUID (`docs/building.md`, "CPU flavours of the core"); arm64 builds use the
-toolchain default (one library). Submodules are checked out recursively and shallow (`tbc-tools` is large).
+toolchain default (one library). The Rust toolchain is nightly (`docs/building.md`). Submodules are checked out recursively and shallow (`tbc-tools` is large).
 
 No cross-compiling: the C++/Rust code needs the platform's Qt, FFTW and libsndfile anyway, and the parallel
 native runners finish at about the same time as the slowest one.

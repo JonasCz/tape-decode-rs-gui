@@ -9,15 +9,14 @@
 use anyhow::{bail, Context as _, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::cli::{
+use crate::request::{
     CliFieldOrderAction, CliIre0AdjustMode, CliSampleFormat, CliWowInterpolation,
     DEFAULT_HYSTERESIS, DEFAULT_THRESHOLD_P_DDD,
 };
 
-/// The decode-relevant options of upstream `DecodeArgs` (cli.rs), with the same
-/// field names and types. Left out: the profile (passed separately), input and
-/// output paths, `--offset` (session/export start), `--overwrite`, `--debug`,
-/// the `--mt-*` flags (export parameters) and `--export-raw-tbc` (never used).
+/// The decoder options, named and typed as the flags of the tape-decode command
+/// line. The profile, the input, the range and the threads are passed
+/// separately.
 ///
 /// Added: `skip_chroma` (the CLI skips chroma when `--chroma-out` is absent).
 /// `input_format` and `frequency` are listed so the settings panel can be
@@ -78,7 +77,7 @@ pub struct DecodeArgs {
 }
 
 impl Default for DecodeArgs {
-    /// The CLI defaults (clap `default_value*` of upstream `DecodeArgs`).
+    /// The defaults of the tape-decode command line.
     fn default() -> Self {
         Self {
             input_format: CliSampleFormat::U8,

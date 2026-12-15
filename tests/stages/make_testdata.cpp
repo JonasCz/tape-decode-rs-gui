@@ -28,7 +28,7 @@ int main(int argc, char **argv)
         cli = QStringLiteral(TDGUI_TAPE_DECODE_DEFAULT);
     if (cli.isEmpty() || !QFileInfo(cli).isExecutable()) {
         qInfo().noquote() << "SKIP: tape-decode CLI not found; set TDGUI_TAPE_DECODE "
-                             "(build: cd third_party/tape-decode-rs && cargo build --release)";
+                             "(see docs/UPSTREAM.md 2.1)";
         return 0;
     }
 

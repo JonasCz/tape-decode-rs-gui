@@ -99,13 +99,12 @@ fn errors_are_reported() {
         assert!(td_source_open(path.as_ptr(), td_input_format::TD_FORMAT_FLAC, 40e6, &mut err).is_null());
         assert!(take_string(err).contains("FLAC"));
 
-        // Bad export ranges.
-        let mut err = ptr::null_mut();
-        assert!(td_export_open(source, spec, 500, 400, 0, 0, &mut err).is_null());
-        td_string_free(err);
-        let mut err = ptr::null_mut();
-        assert!(td_export_open(source, spec, 0, 0, 2, 0, &mut err).is_null());
-        td_string_free(err);
+        // A bad range, no threads.
+        for (start, end, threads) in [(500, 400, 1), (0, 0, 0), (0, 0, -1)] {
+            let mut err = ptr::null_mut();
+            assert!(td_stream_open(source, spec, start, end, threads, ptr::null(), &mut err).is_null());
+            td_string_free(err);
+        }
 
         // tbc json
         let fields = CString::new("not json").unwrap();
@@ -119,106 +118,79 @@ fn errors_are_reported() {
         td_spec_free(ptr::null_mut());
         td_source_free(ptr::null_mut());
         td_field_free(ptr::null_mut());
-        td_session_free(ptr::null_mut());
-        td_export_free(ptr::null_mut());
+        td_stream_free(ptr::null_mut());
+        td_tbc_writer_free(ptr::null_mut());
         td_string_free(ptr::null_mut());
         assert_eq!(td_source_len_samples(ptr::null()), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
 
-/// Sessions and exports over noise: no fields need to come out, but every call
-/// must behave (limits, cancel, EOF, teardown mid-stream).
+/// Streams over noise: no fields need to come out, but every call must behave
+/// (limits, cancel, the end, teardown mid-stream).
 #[test]
-fn sessions_and_exports_on_noise() {
+fn streams_on_noise() {
     unsafe {
         let dir = scratch_dir("ffi-noise");
         let file = dir.join("noise.s16");
-        let len = 4_000_000usize; // 5 PAL fields at 40 MHz
-        write_s16(&file, &noise_s16(len, 12, 3));
+        let len = 4_000_000u64; // 5 PAL fields at 40 MHz
+        write_s16(&file, &noise_s16(len as usize, 12, 3));
         let path = CString::new(file.to_str().unwrap()).unwrap();
         let mut err = ptr::null_mut();
         let source = td_source_open(path.as_ptr(), td_input_format::TD_FORMAT_S16LE, 40e6, &mut err);
         assert!(!source.is_null());
-        assert_eq!(td_source_len_samples(source), len as u64);
+        assert_eq!(td_source_len_samples(source), len);
         let profile = CString::new("PAL_VHS").unwrap();
         let spec = td_spec_new(source, profile.as_ptr(), ptr::null(), &mut err);
         assert!(!spec.is_null(), "{}", take_string(err));
-
-        let cancel = td_cancel_new();
         let mut out = [ptr::null_mut::<td_field>(); 8];
 
-        // A triggered cancel returns at once.
-        let session = td_session_open(source, spec, 1_000_000, &mut err);
-        assert!(!session.is_null());
-        let start = td_session_position(session);
-        assert!(start <= 1_000_000);
+        // A triggered flag stops the streams opened with it, before or after.
+        let cancel = td_cancel_new();
+        let running = td_stream_open(source, spec, 1_000_000, 0, 2, cancel, &mut err);
+        assert!(!running.is_null());
+        assert!(!td_cancel_is_triggered(cancel));
         td_cancel_trigger(cancel);
         assert!(td_cancel_is_triggered(cancel));
-        assert_eq!(td_session_next(session, out.as_mut_ptr(), 8, 0, cancel, &mut err), 0);
-        assert_eq!(td_session_position(session), start);
-        td_cancel_reset(cancel);
-
-        // The sample budget bounds one call.
-        let mut total = 0;
-        let n = td_session_next(session, out.as_mut_ptr(), 8, 500_000, cancel, &mut err);
-        assert!(n >= 0);
-        assert!(td_session_position(session) >= start + 500_000 || td_session_eof(session));
-        total += n;
-        for f in &out[..n as usize] {
-            td_field_free(*f);
+        let stopped = td_stream_open(source, spec, 0, 0, 2, cancel, &mut err);
+        for stream in [running, stopped] {
+            assert_eq!(td_stream_next(stream, out.as_mut_ptr(), 8, 0, &mut err), 0);
+            assert!(!td_stream_eof(stream));
+            td_stream_free(stream);
         }
-        // Run to the end.
-        while !td_session_eof(session) {
-            let n = td_session_next(session, out.as_mut_ptr(), 8, 0, ptr::null(), &mut err);
-            assert!(n >= 0);
-            for f in &out[..n as usize] {
-                let info = td_field_info(*f);
-                assert!(info.seq_no >= 1);
-                let mut luma_len = 0;
-                assert!(!td_field_luma(*f, &mut luma_len).is_null());
-                td_field_free(*f);
-            }
-            total += n;
-        }
-        assert!(total >= 0);
-        td_session_free(session);
+        td_cancel_free(cancel);
 
-        // Session past the end: EOF without fields.
-        let session = td_session_open(source, spec, 10 * len as u64, &mut err);
-        assert!(!session.is_null());
-        assert_eq!(td_session_next(session, out.as_mut_ptr(), 8, 0, ptr::null(), &mut err), 0);
-        assert!(td_session_eof(session));
-        td_session_free(session);
-
-        // Exports: serial and MT to the end, then one freed mid-stream.
-        for threads in [0, 2] {
-            let export = td_export_open(source, spec, 0, 0, threads, 1, &mut err);
-            assert!(!export.is_null());
-            loop {
-                let n = td_export_next(export, out.as_mut_ptr(), 8, ptr::null(), &mut err);
+        // To the end, in steps of at most about 500000 samples without a field;
+        // the handles it was opened with may be gone.
+        for threads in [1, 6] {
+            let stream = td_stream_open(source, spec, 0, 0, threads, ptr::null(), &mut err);
+            let mut position = 0;
+            while !td_stream_eof(stream) {
+                let n = td_stream_next(stream, out.as_mut_ptr(), 8, 500_000, &mut err);
                 assert!(n >= 0, "{}", take_string(err));
+                let now = td_stream_position(stream);
+                assert!(now >= position);
+                position = now;
                 for f in &out[..n as usize] {
+                    let mut luma_len = 0;
+                    assert!(!td_field_luma(*f, &mut luma_len).is_null());
                     td_field_free(*f);
                 }
-                if n == 0 && td_export_eof(export) {
-                    break;
-                }
             }
-            td_export_free(export);
+            td_stream_free(stream);
         }
-        let export = td_export_open(source, spec, 0, 0, 2, 1, &mut err);
-        td_cancel_trigger(cancel);
-        let n = td_export_next(export, out.as_mut_ptr(), 8, cancel, &mut err);
-        assert!(n >= 0);
-        for f in &out[..n as usize] {
-            td_field_free(*f);
-        }
-        td_export_free(export);
 
-        td_cancel_free(cancel);
+        // Past the end: no fields.
+        let stream = td_stream_open(source, spec, 10 * len, 0, 2, ptr::null(), &mut err);
+        assert_eq!(td_stream_next(stream, out.as_mut_ptr(), 8, 0, &mut err), 0);
+        assert!(td_stream_eof(stream));
+        td_stream_free(stream);
+
+        // Freed mid-stream, after its source and spec.
+        let stream = td_stream_open(source, spec, 0, 0, 2, ptr::null(), &mut err);
         td_spec_free(spec);
         td_source_free(source);
+        td_stream_free(stream);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -26,7 +26,7 @@ void drawField(QImage &img, const FieldData *field, int lineOffset, const VideoP
 {
     if (!field)
         return;
-    const QVector<quint16> &plane = chroma ? field->chroma : field->luma;
+    const FieldSamples &plane = chroma ? field->chroma : field->luma;
     if (plane.size() < p.fieldWidth * p.fieldHeight)
         return;
     LevelMap map(p);

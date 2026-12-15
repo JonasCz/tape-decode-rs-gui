@@ -48,3 +48,4 @@ target_link_libraries(tst_exportdialog PRIVATE tdgui-app Qt6::Test)
 add_test(NAME export_dialog COMMAND tst_exportdialog)
 set_tests_properties(export_dialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
+tdgui_test_environment()

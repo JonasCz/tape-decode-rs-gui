@@ -12,11 +12,10 @@
 
 struct td_source;
 struct td_spec;
-struct td_session;
-struct td_export;
+struct td_stream;
+struct td_tbc_writer;
 struct td_cancel;
 struct td_hifi;
-struct td_tap;
 
 namespace td {
 
@@ -56,7 +55,8 @@ QStringList profileNames();
 // Resolved option defaults of a profile, as a JSON object string (may be "{}").
 QByteArray profileDefaultsJson(const QString &profile);
 
-// Thread-safe cancellation flag shared with the Rust core.
+// Thread-safe cancellation flag shared with the Rust core. Triggering it stops
+// the streams opened with it, for good, without waiting for them.
 class Cancel
 {
 public:
@@ -65,7 +65,6 @@ public:
     Cancel(const Cancel &) = delete;
     Cancel &operator=(const Cancel &) = delete;
     void trigger();
-    void reset();
     bool isTriggered() const;
     td_cancel *handle() const { return m_handle; }
 
@@ -74,7 +73,7 @@ private:
 };
 using CancelPtr = std::shared_ptr<Cancel>;
 
-// Describes an RF input. Each session opens its own reader from it.
+// Describes an RF input. Each stream opens its own reader from it.
 class Source
 {
 public:
@@ -99,7 +98,7 @@ private:
 using SourcePtr = std::shared_ptr<Source>;
 
 // A decoder spec built from a profile + options JSON. Immutable and shared
-// between concurrently running sessions.
+// between concurrently running streams.
 class Spec
 {
 public:
@@ -122,94 +121,54 @@ private:
 };
 using SpecPtr = std::shared_ptr<Spec>;
 
-// An input tap (td_tap_*): one strictly sequential reader of a source,
-// started at a sample, that reads forward into memory (up to the horizon or
-// what its sessions ask for, at most budgetBytes buffered) and is shared by
-// the preview sessions opened on it, which then do not seek or read the file
-// themselves. For spinning disks. Thread-safe; destroying it stops it.
-class Tap
-{
-public:
-    // Reads from `startSample` minus leadSamples() (where a session opened at
-    // startSample starts reading); setReserve() likewise.
-    static std::shared_ptr<Tap> open(const SourcePtr &source, quint64 startSample, quint64 budgetBytes);
-    static quint64 leadSamples();
-    ~Tap();
-    Tap(const Tap &) = delete;
-    Tap &operator=(const Tap &) = delete;
-    // Read ahead without a session asking up to this sample.
-    void setHorizon(quint64 sample);
-    // Keep the samples from `sample` on for sessions still to be opened.
-    void setReserve(quint64 sample);
-    void clearReserve();
-    // Stop reading now (between blocks); sessions waiting for samples fail.
-    void stop();
-    struct Info
-    {
-        quint64 start = 0, frontier = 0; // [start, frontier) is buffered
-        quint64 bufferedBytes = 0;
-        bool ended = false; // end of input, or stopped
-    };
-    Info info() const;
-    td_tap *handle() const { return m_handle; }
-
-private:
-    Tap() = default;
-    td_tap *m_handle = nullptr;
-    SourcePtr m_source;
-};
-using TapPtr = std::shared_ptr<Tap>;
-
 struct DecodeChunk
 {
     QVector<FieldPtr> fields;
-    quint64 position = 0; // RF sample consumed up to after this call
+    quint64 position = 0; // RF sample decoded up to
     bool eof = false;
     bool error = false;
     QString errorText;
 };
 
-// A serial decode session started at an arbitrary RF sample (preview).
-class Session
+// A decode of an RF range (td_stream_*), running in the core's own threads
+// from the moment it is opened and a few fields ahead of next(). Opening and
+// destroying it wait for neither the disk nor the decoder.
+class Stream
 {
 public:
-    // With `tap`, the session reads from it (unless it no longer holds the
-    // start; then from a reader of its own); `cancel` (the flag later passed
-    // to next()) then also interrupts a wait for the tap.
-    static std::unique_ptr<Session> open(const SourcePtr &source, const SpecPtr &spec,
-                                         quint64 startSample, QString *error,
-                                         const std::shared_ptr<Tap> &tap = {}, const Cancel *cancel = nullptr);
-    ~Session();
-    // Decode until maxFields are produced, maxSamples RF samples have been consumed
-    // in this call, cancel is triggered, or EOF.
-    DecodeChunk next(int maxFields, quint64 maxSamples, const Cancel *cancel);
+    // Fields from `start` up to `end` (0: to the end of input), decoded with
+    // `threads` threads; `cancel` stops it. Input errors come out of next().
+    static std::unique_ptr<Stream> open(const SourcePtr &source, const SpecPtr &spec, quint64 start, quint64 end,
+                                        int threads, const CancelPtr &cancel, QString *error);
+    ~Stream();
+    // Waits for at least one field, for the decoder to go maxSamples on without
+    // one (0: no limit), for the end of the range or for the cancel flag.
+    DecodeChunk next(int maxFields, quint64 maxSamples = 0);
     quint64 position() const;
 
 private:
-    Session() = default;
-    td_session *m_handle = nullptr;
-    SourcePtr m_source;
-    SpecPtr m_spec;
-    std::shared_ptr<Tap> m_tap; // outlives the session's reads
+    Stream() = default;
+    td_stream *m_handle = nullptr;
 };
 
-// Deterministic (multithreaded, stitched) decode of an RF range (export).
-class ExportDecode
+// <base>.tbc, <base>_chroma.tbc and <base>.tbc.json (td_tbc_writer_*).
+class TbcWriter
 {
 public:
-    static std::unique_ptr<ExportDecode> open(const SourcePtr &source, const SpecPtr &spec,
-                                              quint64 inSample, quint64 outSample, int threads,
-                                              int distance, QString *error);
-    ~ExportDecode();
-    DecodeChunk next(int maxFields, const Cancel *cancel);
-    quint64 position() const;
+    static std::unique_ptr<TbcWriter> open(const QString &base, const SpecPtr &spec, QString *error);
+    ~TbcWriter();
+    // Appends a field as it came from a Stream (FieldData::decoded).
+    bool write(const FieldPtr &field, QString *error);
 
 private:
-    ExportDecode() = default;
-    td_export *m_handle = nullptr;
-    SourcePtr m_source;
-    SpecPtr m_spec;
+    TbcWriter() = default;
+    td_tbc_writer *m_handle = nullptr;
 };
+
+// The files of the decoded-frame cache (DiskFrameStore): one or two fields.
+bool writeFrameFile(const QString &path, const FieldPtr &first, const FieldPtr &second, qint64 *bytes);
+// *second is null when the file holds one field. False if unreadable.
+bool readFrameFile(const QString &path, FieldPtr *first, FieldPtr *second);
 
 // HiFi RF decoder (td_hifi_*): stereo audio with random access, on the RF
 // clock (output frame n = RF time n / sampleRate()). Thread-safe.

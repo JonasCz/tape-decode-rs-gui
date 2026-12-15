@@ -16,10 +16,10 @@
   ONNX Runtime (the NN Transform 3D chroma decoder) is Microsoft's prebuilt release pinned in
   cmake\OnnxRuntime.cmake, fetched into build\onnxruntime.
 
-  Rust (stable) comes from rustup (installed when missing) with the GNU-ABI toolchain that
+  Rust (nightly) comes from rustup (installed when missing) with the GNU-ABI toolchain that
   matches the MSYS2 environment, so Cargo links like the C++ code does:
-    x64     stable-x86_64-pc-windows-gnu
-    arm64   stable-aarch64-pc-windows-gnullvm
+    x64     nightly-x86_64-pc-windows-gnu
+    arm64   nightly-aarch64-pc-windows-gnullvm
 
 .PARAMETER Arch     x64 or arm64 (default: this machine's).
 .PARAMETER Msys2    MSYS2 root (default C:\msys64).
@@ -67,7 +67,7 @@ if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
     & $init -y --default-toolchain none --profile minimal
     if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit code $LASTEXITCODE" }
 }
-$toolchain = if ($Arch -eq 'arm64') { 'stable-aarch64-pc-windows-gnullvm' } else { 'stable-x86_64-pc-windows-gnu' }
+$toolchain = if ($Arch -eq 'arm64') { 'nightly-aarch64-pc-windows-gnullvm' } else { 'nightly-x86_64-pc-windows-gnu' }
 Write-Host "rustup toolchain install $toolchain"
 & rustup toolchain install $toolchain --profile minimal
 if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install $toolchain failed with exit code $LASTEXITCODE" }

@@ -1,11 +1,9 @@
 //! Crate tests that need the readers, the C ABI or sample data. They live in
 //! the library's test binary (one LTO link instead of one per test file).
 //!
-//! Golden tests run only when `TDGUI_SAMPLE_DIR` names a directory holding
-//! `slice_10s_3s.s16` (and `video_rf_12-bit_40msps.flac` for the MISRC seek
-//! test); see `golden.rs` for the requirements on the upstream CLI binary.
+//! The decode tests need a capture; see `decode.rs`.
+mod decode;
 mod ffi_smoke;
-mod golden;
 mod readers;
 
 use std::path::PathBuf;

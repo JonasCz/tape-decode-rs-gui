@@ -59,10 +59,12 @@ esac
 [[ "${OS}" != windows ]] || die "on Windows use scripts\\build.ps1"
 [[ -n "${BUILD_DIR}" ]] || BUILD_DIR="${ROOT}/build/${PLATFORM}/cmake"
 
+# The decoder's SIMD code needs a nightly compiler (cmake/TdguiRust.cmake).
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-nightly}"
 for tool in cmake ninja cargo; do
     command -v "${tool}" >/dev/null 2>&1 || die "'${tool}' not found (scripts/install-deps.sh; docs/building.md)"
 done
-[[ -f "${ROOT}/third_party/tape-decode-rs/Cargo.toml" && -d "${ROOT}/third_party/tbc-tools/src" ]] ||
+[[ -d "${ROOT}/third_party/tbc-tools/src" ]] ||
     die "the submodules are missing: git submodule update --init --recursive --depth 1"
 
 if [[ "${CLEAN}" -eq 1 && -d "${BUILD_DIR}" ]]; then
