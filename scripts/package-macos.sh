@@ -123,6 +123,15 @@ plutil -lint "${PLIST}" >/dev/null
 # Next to the main executable, where codesign treats it as code like the app itself.
 install -m 755 "${FFMPEG_BIN}" "${APP}/Contents/MacOS/ffmpeg"
 strip -x "${APP}/Contents/MacOS/ffmpeg" 2>/dev/null || true
+
+# The Rust core (libtdgui_core*.dylib, one per CPU level on x86_64; the app loads it from
+# Contents/Frameworks, src/engine/tdcoreloader.cpp)
+mkdir -p "${APP}/Contents/Frameworks"
+for f in "${BUILD_DIR}"/core/libtdgui_core*.dylib; do
+    [[ -f "${f}" ]] || die "no libtdgui_core*.dylib in ${BUILD_DIR}/core (run scripts/build.sh)"
+    install -m 755 "${f}" "${APP}/Contents/Frameworks/${f##*/}"
+    strip -x "${APP}/Contents/Frameworks/${f##*/}" 2>/dev/null || true
+done
 # ffmpeg's libx264 / libx265 (GPL build) and any other non-system library it links are copied into
 # the bundle by macdeployqt below (-executable), like the app's own dependencies.
 ff_libs="$(otool -L "${APP}/Contents/MacOS/ffmpeg" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/)' || true)"

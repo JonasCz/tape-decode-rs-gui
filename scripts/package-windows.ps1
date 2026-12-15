@@ -10,7 +10,7 @@
      when build\ffmpeg-windows-<arch> is current). Otherwise ffmpeg.exe comes from -Ffmpeg <path>,
      or the build\ffmpeg-windows-<arch> output of an earlier run, or ffmpeg.exe on PATH.
   3. Stages build\windows-<arch>\stage:
-       tape-decode-gui.exe, ffmpeg.exe (next to it: the app looks for "<app dir>\ffmpeg.exe"),
+       tape-decode-gui.exe, tdgui_core_*.dll (the Rust core per CPU level), ffmpeg.exe (next to it: the app looks for "<app dir>\ffmpeg.exe"),
        onnxruntime.dll (NN Transform 3D chroma decoder; when the build has it, the build put it
        next to the .exe) with its licence and notices in licenses\onnxruntime,
        windeployqt's Qt DLLs and plugins, and every MSYS2 runtime DLL they import (a dependency
@@ -147,6 +147,12 @@ Step 'Staging'
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $appExe.FullName $stage
+# The Rust core, one DLL per CPU level (x86_64: tdgui_core_v3 + _v2; the app loads the fastest one
+# the CPU can run, src/engine/tdcoreloader.cpp): next to the .exe.
+$coreDlls = @(Get-ChildItem (Join-Path $BuildDir 'core') -Filter 'tdgui_core*.dll' -File -ErrorAction SilentlyContinue)
+if ($coreDlls.Count -eq 0) { throw "no tdgui_core*.dll under $BuildDir\core (run without -SkipBuild)" }
+if ($Arch -eq 'x64' -and $coreDlls.Count -ne 2) { throw "expected tdgui_core_v2.dll and tdgui_core_v3.dll in $BuildDir\core, found: $($coreDlls.Name -join ', ')" }
+$coreDlls | ForEach-Object { Copy-Item $_.FullName $stage; Write-Host "core: $($_.Name)" }
 Copy-Item $ffmpegExe (Join-Path $stage 'ffmpeg.exe')
 
 # ONNX Runtime (Microsoft's prebuilt DLL, cmake/OnnxRuntime.cmake): next to the .exe, where it is

@@ -33,7 +33,7 @@ scripts/install-deps.sh --tests     # apt: compiler, cmake, ninja, Qt 6, FFTW, l
 scripts/build.sh                    # CMake + Ninja, Release, then ctest
 scripts/build.sh --skip-tests       # no ctest
 scripts/build.sh --config Debug --build-dir build-debug
-scripts/build.sh --rust-cpu native  # local-only build tuned for this CPU (default: x86-64-v3 on x86_64)
+scripts/build.sh --rust-cpu native  # local-only build tuned for this CPU (default on x86_64: the v2 + v3 pair)
 ```
 
 Other distributions: install the equivalents of the packages named in `scripts/install-deps.sh`
@@ -188,3 +188,19 @@ synthetic PAL VHS capture (u8, 20 MHz; skipped otherwise); `test_uiperf` prints 
 of the scopes, video view, timeline and chroma renderer ("PERF" lines). In CI, `build.yml` runs ctest when **Run the ctest suite** is ticked. For a screenshot of the
 virtual screen, `xvfb-run -a sh -c 'app & sleep 3; import -window root shot.png'` (ImageMagick) works too.
 On Windows, `build.ps1` runs ctest with `QT_QPA_PLATFORM=offscreen`; on macOS the runner's desktop session is used.
+
+## CPU flavours of the core
+
+The Rust core (`rust/tdgui-core`) is built as shared libraries, not linked into the program. On x86_64
+`cmake/TdguiRust.cmake` runs cargo twice with `CARGO_ENCODED_RUSTFLAGS=-Ctarget-cpu=x86-64-v2|v3` (separate
+target directories, so the flags reach the whole dependency tree) and copies the results to
+`<build>/core/tdgui_core_v2` and `tdgui_core_v3` (`.dll` / `lib*.so` / `lib*.dylib`). The program itself is built
+for the baseline CPU; at start-up `src/engine/tdcoreloader.cpp` checks CPUID (AVX2, FMA, BMI1/2, F16C, LZCNT,
+MOVBE, OS-enabled YMM) and loads v3 when possible, else v2. The C calls go through a function table generated
+from the cbindgen header (`cmake/GenCoreApi.cmake` -> `tdgui_core_dyn.h`), so adding an `extern "C"` function in
+`ffi.rs` needs no other plumbing.
+
+* `TDGUI_CORE_FLAVOR=v2|v3|native|plain` forces a flavour (testing the compatible build on a new CPU).
+* `--rust-cpu native` builds a single `tdgui_core` for this machine; arm64 builds one `tdgui_core` too.
+* The packages carry all libraries next to the program; the golden tests (bit-exactness) are per flavour,
+  because FMA changes float rounding between v2 and v3.

@@ -32,6 +32,7 @@ qt_add_library(tdgui-app STATIC
     engine/previewengine.cpp engine/previewengine.h
     engine/storageinfo.cpp engine/storageinfo.h
     engine/tdcore.cpp engine/tdcore.h
+    engine/tdcoreloader.cpp engine/tdcoreloader.h
     jobs/jobqueue.cpp jobs/jobqueue.h
     jobs/jobrunner.cpp jobs/jobrunner.h
     jobs/jobspec.cpp jobs/jobspec.h
@@ -54,8 +55,13 @@ target_include_directories(tdgui-app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(tdgui-app PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Multimedia Qt6::Concurrent Qt6::Svg Qt6::Network
     PkgConfig::SNDFILE PkgConfig::SAMPLERATE
-    tdgui-stages
-    tdgui_core)
+    tdgui-stages)
+# The Rust core is loaded at run time (engine/tdcoreloader.cpp, cmake/TdguiRust.cmake): the flavour
+# libraries are built next to the program's build directory, the table header is generated.
+add_dependencies(tdgui-app tdgui_core_all tdgui_core_dyn)
+target_include_directories(tdgui-app PUBLIC
+    "${CMAKE_SOURCE_DIR}/rust/tdgui-core/include" "${CMAKE_BINARY_DIR}/generated")
+target_compile_definitions(tdgui-app PUBLIC TDGUI_CORE_BUILD_DIR="${TDGUI_CORE_OUTPUT_DIR}")
 qt_add_resources(tdgui-app "resources"
     PREFIX "/"
     BASE ${CMAKE_SOURCE_DIR}/resources

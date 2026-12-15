@@ -17,7 +17,7 @@
 #   --skip-tests            don't run ctest
 #   --clean                 delete the build directory first
 #   --build-dir DIR         default build/<os>-<arch>/cmake
-#   --rust-cpu CPU          -DTDGUI_RUST_TARGET_CPU=CPU (default: x86-64-v3 on x86_64, empty on
+#   --rust-cpu CPU          -DTDGUI_RUST_TARGET_CPU=CPU (default: the v2 + v3 pair on x86_64, empty on
 #                           arm64; "native" for local-only builds)
 
 set -euo pipefail
@@ -71,13 +71,9 @@ if [[ "${CLEAN}" -eq 1 && -d "${BUILD_DIR}" ]]; then
 fi
 
 CMAKE_ARGS=(-G Ninja -S "${ROOT}" -B "${BUILD_DIR}" "-DCMAKE_BUILD_TYPE=${CONFIG}")
-# tape-decode's baseline is x86-64-v3 on x86_64 (plan section 10); arm64 builds leave it empty.
+# x86_64 builds the x86-64-v2 + v3 core pair (cmake/TdguiRust.cmake); --rust-cpu builds one core.
 if [[ -n "${RUST_CPU}" ]]; then
     CMAKE_ARGS+=("-DTDGUI_RUST_TARGET_CPU=${RUST_CPU}")
-elif [[ "${ARCH}" == x86_64 ]]; then
-    CMAKE_ARGS+=("-DTDGUI_RUST_TARGET_CPU=x86-64-v3")
-else
-    CMAKE_ARGS+=("-DTDGUI_RUST_TARGET_CPU=")
 fi
 if [[ "${OS}" == macos ]] && command -v brew >/dev/null 2>&1; then
     # Homebrew's Qt, FFTW etc. are outside the default search path. Not $(brew --prefix qtbase):

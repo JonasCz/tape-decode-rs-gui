@@ -232,8 +232,8 @@ jobs:
         run: scripts/install-deps.ps1 -Arch ${{ matrix.arch }} -Msys2 '${{ steps.msys2.outputs.msys2-location }}' -Refresh
 
       # --- Compiler caches --------------------------------------------------------------------
-      # The Corrosion target directory (the dependencies are reused; the app's own crate is
-      # rebuilt). Keyed on the rustc version too: a cache from an older compiler is useless (Cargo
+      # The cargo target directories of the Rust core (cargo_v2 + cargo_v3 on x86_64: one build per
+      # CPU level; the dependencies are reused, the app's own crate is rebuilt). Keyed on the rustc version too: a cache from an older compiler is useless (Cargo
       # rebuilds everything), and a hit is never saved again, so it would stay stale.
       - name: Rust version
         id: rust
@@ -252,7 +252,7 @@ jobs:
       - name: Cache Cargo target
         uses: actions/cache@v5
         with:
-          path: build/${{ matrix.platform }}/cmake/cargo
+          path: build/${{ matrix.platform }}/cmake/cargo*
           key: cargo-target-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('rust/**/Cargo.lock', 'rust/**/Cargo.toml') }}
           restore-keys: cargo-target-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
 

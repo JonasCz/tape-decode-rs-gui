@@ -743,7 +743,7 @@ Divergences (§9) are logged in `docs/UPSTREAM.md` as they are made.
 | tbc-tools internals change (chroma/dropout APIs) | Breakage on bump | Pin a submodule rev. Adapt rather than patch; a few copied files with `// LOCAL:` markers; `upstream-diff.sh`; `docs/UPSTREAM.md`. |
 | tape-decode `DecodeRequest`/profile changes | Breakage on bump | Compiler catches field changes. Schema update. Golden tests. Copied CLI code diffed by `upstream-diff.sh`. |
 | MISRC FLAC scaled header | Seek/length broken if taken literally | Real count from the stream; only ordinary and MISRC-GUI shapes accepted (§2.3). Tests. |
-| Rust nightly SIMD vs stable; x86-64-v3 baseline; macOS untested upstream | Perf/portability | Build stable by default with a nightly-optimised CI flavour. Runtime CPU-feature dispatch is not available upstream, so x86_64 installers target x86-64-v3 (as decided); arm64 builds are separate. Add macOS CI early (M0). |
+| Rust nightly SIMD vs stable; x86-64-v3 baseline; macOS untested upstream | Perf/portability | Build stable by default with a nightly-optimised CI flavour. Runtime CPU-feature dispatch is not available upstream, so x86_64 installers carry two cores, x86-64-v3 and x86-64-v2, chosen at start-up (superseding the earlier v3-only decision); arm64 builds are separate. Add macOS CI early (M0). |
 | QtMultimedia availability/quality on all platforms | Audio playback | Fall back to miniaudio (single header, permissive licence). |
 | ffmpeg runtime dependency | Export needs ffmpeg | Bundled in every installer, with a system ffmpeg used if configured or found on PATH. A configurable path. |
 | 3D chroma look-ahead and dropout windows in streaming | Latency/memory | `FieldBuffer` sized from the stages' declared windows. |
@@ -789,7 +789,7 @@ expected to grow.
 | Audio waveform | Simple version in v1 |
 | MISRC capture log | Not read |
 | MISRC FLAC header | Expected convention (MISRC-GUI's, exactly). Checked against the stream; inconsistent files are refused. |
-| Platforms | As MarvinCapture: Windows x64 + arm64, macOS arm64 + x86_64, Linux x64 + arm64 (.deb). x86_64 builds use tape-decode's x86-64-v3 baseline. |
+| Platforms | As MarvinCapture: Windows x64 + arm64, macOS arm64 + x86_64, Linux x64 + arm64 (.deb). x86_64 builds ship the core for x86-64-v3 and x86-64-v2 and pick one at run time. |
 | CI / packaging | GitHub Actions in the MarvinCapture style (§11) |
 
 ---

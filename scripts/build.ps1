@@ -33,11 +33,11 @@ $root = Split-Path -Parent $PSScriptRoot
 if ($Arch -eq 'arm64') {
     $platform = 'windows-arm64'; $msysEnv = 'clangarm64'; $msystem = 'CLANGARM64'; $cc = 'clang'; $cxx = 'clang++'
     $rustToolchain = 'stable-aarch64-pc-windows-gnullvm'; $rustTarget = 'aarch64-pc-windows-gnullvm'
-    $rustCpu = ''       # arm64: the toolchain default
+    $rustCpu = ''       # empty: x86_64 builds the v2 + v3 core pair (cmake/TdguiRust.cmake), arm64 the default
 } else {
     $platform = 'windows-x86_64'; $msysEnv = 'ucrt64'; $msystem = 'UCRT64'; $cc = 'gcc'; $cxx = 'g++'
     $rustToolchain = 'stable-x86_64-pc-windows-gnu'; $rustTarget = 'x86_64-pc-windows-gnu'
-    $rustCpu = 'x86-64-v3'   # tape-decode's baseline (plan section 10)
+    $rustCpu = ''
 }
 if (-not $BuildDir) { $BuildDir = Join-Path $root "build\$platform\cmake" }
 

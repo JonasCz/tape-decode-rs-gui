@@ -8,7 +8,8 @@
 
 #include <cmath>
 
-#include "tdgui_core.h"
+#include "engine/tdcoreloader.h"
+#include "tdgui_core_dyn.h"
 
 namespace td {
 
@@ -169,7 +170,9 @@ FlacCheck probeFlac(const QString &path, double rfHz, FlacInfo *info, QString *e
 
 QString coreVersion()
 {
-    return QString::fromUtf8(td_core_version());
+    const QString flavor = tdcore_dyn::loadedFlavor();
+    return QString::fromUtf8(td_core_version())
+        + (flavor.isEmpty() ? QString() : QStringLiteral(", ") + flavor + QStringLiteral(" CPU build"));
 }
 
 QStringList profileNames()

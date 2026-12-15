@@ -8,6 +8,7 @@
 # Runs scripts/build.sh first (unless --skip-build), then stages:
 #
 #   /usr/lib/tape-decode-gui/tape-decode-gui   the program
+#   /usr/lib/tape-decode-gui/libtdgui_core_{v3,v2}.so  the Rust core per CPU level (runtime-selected)
 #   /usr/lib/tape-decode-gui/ffmpeg            the bundled ffmpeg (found as "<app dir>/ffmpeg")
 #   /usr/lib/tape-decode-gui/libonnxruntime.so.1  ONNX Runtime (NN Transform 3D chroma decoder),
 #                                              when the build has it; the program's RUNPATH is
@@ -113,7 +114,15 @@ install -d -m 755 "${LIBDIR}" "${STAGE}/usr/bin" "${DOCDIR}" "${STAGE}/DEBIAN" \
 
 install -m 755 "${APP_BIN}" "${LIBDIR}/${PKG}"
 install -m 755 "${FFMPEG_BIN}" "${LIBDIR}/ffmpeg"
-strip --strip-unneeded "${LIBDIR}/${PKG}" "${LIBDIR}/ffmpeg"
+# The Rust core, one library per CPU level (x86_64: v3 + v2; the program loads the fastest one the
+# CPU can run, src/engine/tdcoreloader.cpp), next to the program.
+CORE_LIBS=("${BUILD_DIR}"/core/libtdgui_core*.so)
+[[ -f "${CORE_LIBS[0]}" ]] || die "no libtdgui_core*.so in ${BUILD_DIR}/core (run scripts/build.sh)"
+if [[ "${ARCH}" == x86_64 ]]; then
+    [[ ${#CORE_LIBS[@]} -eq 2 ]] || die "expected libtdgui_core_v2.so and _v3.so in ${BUILD_DIR}/core, found: ${CORE_LIBS[*]}"
+fi
+for f in "${CORE_LIBS[@]}"; do install -m 644 "${f}" "${LIBDIR}/${f##*/}"; done
+strip --strip-unneeded "${LIBDIR}/${PKG}" "${LIBDIR}/ffmpeg" "${LIBDIR}"/libtdgui_core*.so
 ln -s "../lib/${PKG}/${PKG}" "${STAGE}/usr/bin/${PKG}"
 
 # ONNX Runtime: the build put it next to the program under its SONAME (cmake/OnnxRuntime.cmake)
@@ -146,6 +155,7 @@ SHL="$(mktemp -d)"
 mkdir -p "${SHL}/debian"
 printf 'Source: %s\n\nPackage: %s\nArchitecture: any\n' "${PKG}" "${PKG}" > "${SHL}/debian/control"
 SHL_BINS=(-e"${LIBDIR}/${PKG}" -e"${LIBDIR}/ffmpeg")
+for f in "${CORE_LIBS[@]}"; do SHL_BINS+=(-e"${LIBDIR}/${f##*/}"); done
 # the bundled ONNX Runtime: its own dependencies count; the library itself is private (found
 # with -l, and no package provides dependency information for it)
 [[ -z "${ORT_LIB}" ]] || SHL_BINS+=(-l"${LIBDIR}" --ignore-missing-info -e"${ORT_LIB}")
@@ -153,7 +163,7 @@ SHLIBS="$(cd "${SHL}" && dpkg-shlibdeps -O "${SHL_BINS[@]}" | sed -n 's/^shlibs:
 rm -rf "${SHL:?}"
 [[ -n "${SHLIBS}" ]] || die "dpkg-shlibdeps found no dependencies for ${PKG}"
 # glibc: the highest versioned symbol the binaries import (dpkg-shlibdeps usually agrees).
-GLIBC="$(objdump -T "${LIBDIR}/${PKG}" "${LIBDIR}/ffmpeg" ${ORT_LIB:+"${ORT_LIB}"} | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' \
+GLIBC="$(objdump -T "${LIBDIR}/${PKG}" "${LIBDIR}/ffmpeg" "${LIBDIR}"/libtdgui_core*.so ${ORT_LIB:+"${ORT_LIB}"} | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' \
     | sort -uV | tail -n1 || true)"
 [[ -n "${GLIBC}" ]] || GLIBC="2.31"
 SHL_GLIBC="$(grep -o 'libc6 (>= [^)]*)' <<<"${SHLIBS}" | head -n1 | sed 's/libc6 (>= \(.*\))/\1/' || true)"

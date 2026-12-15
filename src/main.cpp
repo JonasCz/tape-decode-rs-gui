@@ -6,7 +6,9 @@
 
 #include "app/mainwindow.h"
 #include "app/script.h"
+#include "engine/tdcoreloader.h"
 #include "jobs/jobrunner.h"
+#include <QMessageBox>
 
 #include <QElapsedTimer>
 #include <cstdio>
@@ -98,6 +100,12 @@ int main(int argc, char *argv[])
     // use the organization and application names above, which stay as they are).
     QApplication::setApplicationDisplayName(QStringLiteral("Jonas's Tape Decode"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
+    // The Rust core is a run-time loaded library built for several CPU levels (v3 or v2 here).
+    if (QString err; !tdcore_dyn::ensureLoaded(&err)) {
+        fprintf(stderr, "%s\n", qPrintable(err));
+        QMessageBox::critical(nullptr, QStringLiteral("Jonas's Tape Decode"), err);
+        return 1;
+    }
     // Title bars, taskbar, About box: PNGs from resources/icons/make_icons.py; 16-32 px are the
     // simplified small design, QIcon picks the closest size for the device pixels it needs. On
     // macOS the window icon is also the Dock icon, so it is the macOS one (on its cream tile, like

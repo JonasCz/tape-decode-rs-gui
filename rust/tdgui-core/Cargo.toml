@@ -7,7 +7,7 @@ description = "Rust core of tape-decode-gui: RF readers, profiles, decode sessio
 publish = false
 
 [lib]
-crate-type = ["staticlib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 tape-decode = { path = "../../third_party/tape-decode-rs/crates/tape-decode" }
