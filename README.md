@@ -2,7 +2,7 @@
 
 <h1 align="center">Jonas's Tape-decode GUI</h1>
 
-A more useful GUI for videotape decoding, based on [a my own performance optimized fork](https://github.com/JonasCz/tape-decode-rs-faster) of [Namazso's tape-decode-rs](https://github.com/namazso/tape-decode-rs) + some bits taken from tbc-analyze, HiFi decode, [VhsDecodeAutoAudioAlign](https://gitlab.com/wolfre/vhs-decode-auto-audio-align) (partly LLM-ported to rust); with direct opening of RF captures, live settings preview, and playback.
+A more useful GUI for videotape decoding, based on [a my own performance optimized fork](https://github.com/JonasCz/tape-decode-rs-faster) of [Namazso's tape-decode-rs](https://github.com/namazso/tape-decode-rs) + some bits taken from tbc-analyze, HiFi decode, [VhsDecodeAutoAudioAlign](https://gitlab.com/wolfre/vhs-decode-auto-audio-align) (partly LLM-ported to rust); with direct opening of RF captures, live settings preview, and playback. Note: a bit of an experiment (you could also say "vibe-coded", moreso than other things I share. Some things may not work, more below.)
 
 ![Main window](docs/images/main-window.avif)
 
