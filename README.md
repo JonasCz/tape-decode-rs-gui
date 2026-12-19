@@ -21,7 +21,7 @@ A more useful GUI for videotape decoding, based on [a my own performance optimiz
 
 ## Install:
 
-Download the installer for your platform from the **[releases page](github.com/jonasCz/tape-decode-rs-gui/releases)**. Everything required is included. Note the installers are not code-signed, Windows or MacOS might prompt you to trash, not install, etc. Search the web, or see [here](https://github.com/JonasCz/MarvinCapture#installation--usage) (the process is similar).
+Download the installer for your platform from the **[releases page](https://github.com/JonasCz/tape-decode-rs-gui/releases)**. Everything required is included. Note the installers are not code-signed, Windows or MacOS might prompt you to trash, not install, etc. Search the web, or see [here](https://github.com/JonasCz/MarvinCapture#installation--usage) (the process is similar).
 
 ## Testing:
 
