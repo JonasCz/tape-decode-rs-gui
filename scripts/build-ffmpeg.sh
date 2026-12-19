@@ -183,12 +183,20 @@ GPL_ARGS=(--enable-gpl --enable-libx264 --enable-libx265 --enable-encoder=libx26
 # Ubuntu 22.04; other releases ship other sonames, so the package cannot be installed there).
 # A directory holding only the static archives, searched first, makes -lx264/-lx265/-lnuma
 # resolve to them.
+# macOS: Homebrew ships libx265.<n>.dylib next to libx265.a; linking the dylib ties the cached ffmpeg
+# to the Homebrew version it was built against (a later x265 bump broke the bundle), so link the
+# archives there too.
 LINUX_STATIC_LIBS=(x264 x265 numa)
-if [[ "${OS}" == linux && "${LICENSE_MODE}" != lgpl && "${have_x26x}" -eq 1 ]]; then
+if [[ ( "${OS}" == linux || "${OS}" == macos ) && "${LICENSE_MODE}" != lgpl && "${have_x26x}" -eq 1 ]]; then
     W_STATIC="${WORK_ROOT}/build/ffmpeg-${PLATFORM}-staticlibs"
     rm -rf "${W_STATIC:?}"; mkdir -p "${W_STATIC}"
     for lib in "${LINUX_STATIC_LIBS[@]}"; do
-        a="$(${CC:-cc} -print-file-name="lib${lib}.a")"
+        if [[ "${OS}" == macos ]]; then
+            [[ "${lib}" == numa ]] && continue
+            a="$(pkg-config --variable=libdir "${lib}")/lib${lib}.a"
+        else
+            a="$(${CC:-cc} -print-file-name="lib${lib}.a")"
+        fi
         if [[ "${a}" == /* && -f "${a}" ]]; then
             ln -s "${a}" "${W_STATIC}/lib${lib}.a"
         elif [[ "${lib}" != numa ]]; then
