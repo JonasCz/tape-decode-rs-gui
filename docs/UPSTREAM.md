@@ -40,6 +40,8 @@ Changes to the crate (marked `// LOCAL:`):
 | `src/decode/mod.rs` | `DecoderSpec::metadata()` (was part of `FieldOrder::metadata()`, after the first field) | The TBC video parameters are known when the spec is built. |
 | `src/decode/field.rs` | uses the helpers `output_scale`, `output_line_count` of the above | One definition. |
 | `src/decode/demodpool.rs` | a stopped pool ends the decoder's wait for a block, and can be stopped after a thread panicked | A seek ends a decode at once. |
+| `src/request.rs`, `src/spec.rs`, `src/decode/mod.rs`, `src/decode/sync.rs`, `src/decode/field.rs` | `rf_free_run`: until a field is found by its sync (`InterFieldState::free_run_unlocked`), a field without a vertical interval is placed on a grid of nominal frames counted from sample 0 (`FreeRunGrid`), in nominal lines, and a field without pulses is not skipped | Free-runs from the start of a capture or a seek without sync, as it does after a dropout (option `free_run`), and every decode places such fields alike, so a seek's refining decode shows the same frame. |
+| `src/decode/sync.rs`, `src/decode/field.rs`, `src/decode/mod.rs` | `estimated_sync` on `DecodedField` and `FieldInfoEntry` (not serialized): the first hsync was estimated off the previous field | The timeline shows free-running fields. |
 
 `rust/tdgui-core` took over the parts of the CLI crate that the application
 needs, as its own code: the pipeline (`pipeline.rs`, `tape.rs`,
@@ -52,7 +54,7 @@ with a stable one it builds its scalar code, which gives the same output 15 to
 20 % slower.
 
 To take a newer decoder: copy `crates/tape-decode` over `rust/tape-decode`,
-re-apply the three changes above, compare the CLI files named above since the
+re-apply the changes above, compare the CLI files named above since the
 commit stated here, update that commit, and run the decode tests (§5).
 
 ### 2.2 tbc-tools (`src/thirdparty_patched/tbc-tools/`)

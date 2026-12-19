@@ -5,18 +5,62 @@
 #include "audio/audioengine.h"
 #include "engine/previewengine.h"
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dwmapi.h>
+#include <timeapi.h>
+#endif
+
 namespace {
 // No new frame ready for this long while buffering: decoding is stuck (see tickBuffering()).
 constexpr qint64 kStallMs = 2000;
 // The smallest buffer to start with, in seconds of frames: absorbs the
 // jitter of decoding and rendering even when they are faster than real time.
 constexpr double kMinStartSeconds = 0.2;
+
+// How long ago (ns) the compositor's latest refresh was, from DWM's timing
+// info (as MarvinCapture's D3D preview paces its frames); false without a
+// compositor or with implausible timing. QpcVBlank can be a past or the next
+// refresh and goes stale while nothing changes on screen; the period is
+// exact, so the grid is extrapolated to now.
+bool lastRefreshAgo(qint64 *agoNs, qint64 *periodNs)
+{
+#ifdef Q_OS_WIN
+    DWM_TIMING_INFO info{};
+    info.cbSize = sizeof(info);
+    if (FAILED(DwmGetCompositionTimingInfo(nullptr, &info)) || info.qpcRefreshPeriod == 0 || info.qpcVBlank == 0)
+        return false;
+    LARGE_INTEGER freq, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    const double toNs = 1e9 / double(freq.QuadPart);
+    const qint64 period = qint64(double(info.qpcRefreshPeriod) * toNs);
+    if (period < 2'000'000 || period > 100'000'000)
+        return false;
+    const qint64 sinceVBlank = qint64(double(qint64(now.QuadPart) - qint64(info.qpcVBlank)) * toNs);
+    qint64 ago = sinceVBlank % period;
+    if (ago < 0)
+        ago += period;
+    *agoNs = ago;
+    *periodNs = period;
+    return true;
+#else
+    Q_UNUSED(agoNs);
+    Q_UNUSED(periodNs);
+    return false;
+#endif
+}
 } // namespace
 
 PlaybackController::PlaybackController(PreviewEngine *engine, AudioEngine *audio, QObject *parent)
     : QObject(parent), m_engine(engine), m_audio(audio)
 {
-    m_timer.setInterval(5);
+    // Ticks often enough to act within a couple of ms of a display refresh
+    // (tick() does little when nothing is due).
+    m_timer.setInterval(2);
     m_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_timer, &QTimer::timeout, this, &PlaybackController::tick);
 }
@@ -91,6 +135,7 @@ void PlaybackController::play()
         return;
     m_rebuffering = false;
     m_wrapping = false;
+    setHighTimerResolution(true);
     m_timer.start();
     enterBuffering();
 }
@@ -124,9 +169,25 @@ void PlaybackController::enterBuffering()
     setState(State::Buffering);
 }
 
+void PlaybackController::setHighTimerResolution(bool on)
+{
+#ifdef Q_OS_WIN
+    // Windows timers tick every ~15.6 ms by default, which no QTimer can beat:
+    // frames would be shown up to a tick late, unevenly. 1 ms while playing.
+    if (on == m_highTimerRes)
+        return;
+    if (on)
+        timeBeginPeriod(1);
+    else
+        timeEndPeriod(1);
+#endif
+    m_highTimerRes = on;
+}
+
 void PlaybackController::stop()
 {
     m_timer.stop();
+    setHighTimerResolution(false);
     m_wrapping = false;
     m_rebuffering = false;
     if (m_audio) {
@@ -262,6 +323,20 @@ void PlaybackController::tick()
     const qint64 now = m_clock.nsecsElapsed();
     if (now < m_nextDueNs)
         return; // not yet time for the next frame
+    // Show each frame right after the first display refresh at or after its
+    // due time, not whenever a tick happens to see it due: it then has a
+    // whole refresh to be painted and composed, and every frame lands the
+    // same number of refreshes after its due time, so the hold times follow
+    // the refresh grid evenly (25 fps at 50 Hz: every frame 2 refreshes)
+    // instead of jittering by a refresh.
+    qint64 shownAt = now;
+    qint64 refreshAgo = 0, refreshPeriod = 0;
+    if (lastRefreshAgo(&refreshAgo, &refreshPeriod)) {
+        const qint64 lastRefresh = now - refreshAgo;
+        if (lastRefresh < m_nextDueNs)
+            return; // due before the next refresh: show right after it
+        shownAt = lastRefresh;
+    }
     if (m_loop && m_loopEnd) {
         // The frame ending at (or past) the out point was the last one in the loop.
         auto cur = m_engine->currentFrame();
@@ -272,11 +347,12 @@ void PlaybackController::tick()
     }
     if (m_engine->advanceIfReady()) {
         // Real time, never faster: the next frame is due one period after
-        // this one was. A frame shown late lets the next one follow at most
-        // half a period sooner; after a longer hold-up (a busy UI thread) the
-        // schedule restarts from now instead of catching up with a burst.
+        // this one was due (the refresh snapping above makes every frame a
+        // little late by up to a refresh; that must not accumulate). After a
+        // hold-up of more than a period (a busy UI thread) the schedule
+        // restarts from now instead of catching up with a burst.
         const qint64 period = qint64(1e9 / frameRate());
-        m_nextDueNs = std::max(m_nextDueNs + period, now + period / 2);
+        m_nextDueNs = shownAt - m_nextDueNs > period ? shownAt + period : m_nextDueNs + period;
         if (m_audioOn)
             m_audio->pushFrame(m_engine->currentFrame());
         return;

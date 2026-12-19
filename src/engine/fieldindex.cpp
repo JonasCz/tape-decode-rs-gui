@@ -153,7 +153,10 @@ QVector<FieldIndex::Span> FieldIndex::coverage(quint64 begin, quint64 end) const
     for (; it != m_fields.end() && it->first < end; ++it) {
         const quint64 b = std::max(begin, it->first);
         const quint64 e = std::min(end, it->first + spf);
-        push(b, e, isFaulty(it->second) ? Coverage::Faulty : Coverage::Decoded);
+        const Coverage kind = it->second.estimatedSync ? Coverage::FreeRun
+                              : isFaulty(it->second) ? Coverage::Faulty
+                                                     : Coverage::Decoded;
+        push(b, e, kind);
     }
     QVector<Span> out = spans;
     spans.clear();
@@ -209,6 +212,8 @@ QByteArray FieldIndex::toJson() const
         const FieldSummary &s = f.second;
         QJsonArray a{double(s.fileLoc), s.isFirstField ? 1 : 0, s.syncConf, double(s.decodeFaults),
                      s.dropoutCount, std::isnan(s.bPsnr) ? QJsonValue() : QJsonValue(s.bPsnr)};
+        if (s.estimatedSync)
+            a.append(1);
         fields.append(a);
     }
     QJsonArray ns;
@@ -236,6 +241,7 @@ void FieldIndex::fromJson(const QByteArray &json)
             s.decodeFaults = qint64(a[3].toDouble());
             s.dropoutCount = a[4].toInt();
             s.bPsnr = a[5].isNull() ? qQNaN() : float(a[5].toDouble());
+            s.estimatedSync = a.size() > 6 && a[6].toInt() != 0;
             m_fields[s.fileLoc] = s;
         }
         for (const auto &v : o.value("noSignal").toArray()) {

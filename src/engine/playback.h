@@ -26,6 +26,7 @@ public:
     enum class State { Stopped, Buffering, Playing };
 
     PlaybackController(PreviewEngine *engine, AudioEngine *audio, QObject *parent = nullptr);
+    ~PlaybackController() override { setHighTimerResolution(false); }
 
     State state() const { return m_state; }
     // Fallback frame rate; the decoder spec's (the tape format's: 25 for PAL,
@@ -83,6 +84,9 @@ private:
     // the seconds of playback they stand for (buffer, capped by the loop).
     int neededFrames(double *targetSeconds) const;
     void resetStallWatch();
+    // Windows: 1 ms timer resolution while playing (timeBeginPeriod).
+    void setHighTimerResolution(bool on);
+    bool m_highTimerRes = false;
     PreviewEngine *m_engine;
     AudioEngine *m_audio;
     QTimer m_timer;

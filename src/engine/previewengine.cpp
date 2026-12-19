@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QMetaObject>
 #include <QThread>
 
@@ -856,6 +857,8 @@ void PreviewEngine::insertFrameLocked(const FramePtr &frame, bool countRate)
     e.lastUse = ++m_useTick;
     if (!samePictures) {
         e.image = QImage();
+        e.display = QImage();
+        e.displaySerial = 0;
         e.renderVersion = -1;
         e.renderToken = 0; // a render of the old pictures is discarded on completion
         e.renderingVersion = -1;
@@ -866,7 +869,7 @@ void PreviewEngine::insertFrameLocked(const FramePtr &frame, bool countRate)
 
 qint64 PreviewEngine::entryBytes(const Entry &e)
 {
-    qint64 bytes = e.image.sizeInBytes();
+    qint64 bytes = e.image.sizeInBytes() + e.display.sizeInBytes();
     for (const FieldPtr &f : {e.frame->first, e.frame->second})
         if (f)
             bytes += qint64(f->luma.size() + f->chroma.size()) * qint64(sizeof(quint16));
@@ -1042,6 +1045,8 @@ QImage PreviewEngine::runRenderLocked(std::unique_lock<std::mutex> &lock, const 
     if (it != m_cache.end() && samePictures(it->second.frame, job.frame)) {
         if (job.settings.version == m_settings.version) {
             it->second.image = img;
+            it->second.display = QImage(); // of the old render
+            it->second.displaySerial = 0;
             it->second.renderVersion = job.settings.version;
             if (job.token != 0) {
                 if (!m_clock.isValid())
@@ -1058,6 +1063,102 @@ QImage PreviewEngine::runRenderLocked(std::unique_lock<std::mutex> &lock, const 
     }
     m_cv.notify_all(); // a thread may wait for this render
     return img;
+}
+
+void PreviewEngine::setDisplayTransform(DisplayTransform transform, quint64 serial)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_displayTransform = std::move(transform);
+    m_displaySerial = m_displayTransform ? serial : 0;
+    // Images of the old transform are of no use (and may be large).
+    for (auto &kv : m_cache) {
+        kv.second.display = QImage();
+        kv.second.displaySerial = 0;
+    }
+    m_displayBytes = 0;
+    m_cv.notify_all();
+}
+
+QImage PreviewEngine::displayImage(const FramePtr &frame, quint64 *serial) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    *serial = 0;
+    if (!frame)
+        return {};
+    auto it = m_cache.find(frame->begin);
+    if (it == m_cache.end() || it->second.frame != frame || it->second.displaySerial == 0
+        || it->second.renderVersion != m_settings.version)
+        return {};
+    *serial = it->second.displaySerial;
+    return it->second.display;
+}
+
+int PreviewEngine::prescaleFramesLocked() const
+{
+    // About half a second of frames, at most ~256 MB of scaled images (a
+    // full-screen picture on a 4K display is ~30 MB), at least 3.
+    constexpr qint64 kBudget = qint64(256) << 20;
+    const int byBytes = m_displayBytes > 0 ? int(kBudget / m_displayBytes) : 12;
+    return std::clamp(byBytes, 3, 12);
+}
+
+bool PreviewEngine::prescaleAheadLocked(std::unique_lock<std::mutex> &lock)
+{
+    if (!m_displayTransform || !m_current || m_deliveredSerial != m_wantSerial)
+        return false;
+    const int window = prescaleFramesLocked();
+    if (m_prescaledFor != m_current->begin) {
+        // The shown frame moved: drop the scaled images outside
+        // [current, current + window] (memory; once per shown frame).
+        m_prescaledFor = m_current->begin;
+        QSet<quint64> keep;
+        FramePtr k = m_current;
+        for (int i = 0; i <= window && k; ++i, k = nextContiguousLocked(k))
+            keep.insert(k->begin);
+        for (auto &kv : m_cache)
+            if (!kv.second.display.isNull() && !kv.second.displayBusy && !keep.contains(kv.first)) {
+                kv.second.display = QImage();
+                kv.second.displaySerial = 0;
+            }
+    }
+    FramePtr f = m_current;
+    for (int i = 0; i <= window && f; ++i, f = nextContiguousLocked(f)) {
+        auto it = m_cache.find(f->begin);
+        if (it == m_cache.end())
+            break;
+        Entry &e = it->second;
+        if (e.image.isNull() || e.renderVersion != m_settings.version)
+            break; // not rendered yet: rendering comes first
+        if (e.displaySerial == m_displaySerial || e.displayBusy)
+            continue;
+        const DisplayTransform fn = m_displayTransform;
+        const quint64 serial = m_displaySerial;
+        const int version = e.renderVersion;
+        const QImage src = e.image;
+        e.displayBusy = true;
+        lock.unlock();
+        QImage out = fn(src);
+        lock.lock();
+        auto again = m_cache.find(f->begin);
+        if (again != m_cache.end()) {
+            Entry &e2 = again->second;
+            e2.displayBusy = false;
+            // Still the same render and transform?
+            if (!out.isNull() && e2.frame == f && e2.renderVersion == version && serial == m_displaySerial
+                && e2.image.cacheKey() == src.cacheKey()) {
+                e2.display = out;
+                e2.displaySerial = serial;
+                m_displayBytes = out.sizeInBytes();
+            } else if (out.isNull() && serial == m_displaySerial) {
+                // The transform declined (e.g. zoomed past the view): stop
+                // trying until it changes.
+                e2.displaySerial = serial;
+            }
+        }
+        m_cv.notify_all();
+        return true;
+    }
+    return false;
 }
 
 void PreviewEngine::deliverLocked(const FramePtr &frame, const QImage &image)
@@ -1471,6 +1572,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
             s.isFirstField = field->isFirstField;
             s.syncConf = field->syncConf;
             s.decodeFaults = field->decodeFaults;
+            s.estimatedSync = field->estimatedSync;
             s.dropoutCount = field->dropouts.size();
             s.bPsnr = float(field->bPsnr);
             m_index.addField(s);
@@ -1580,7 +1682,9 @@ void PreviewEngine::renderLoop(quint64 poolGen)
     // one are probably not wanted any more.
     std::unique_lock<std::mutex> lock(m_mutex);
     while (!m_stop && !m_renderersStop && m_poolGen == poolGen) {
-        if (!m_paused && m_deliveredSerial == m_wantSerial && renderAheadLocked(lock, 1))
+        // The next few frames' screen scaling first (cheap, and due soonest),
+        // then rendering further ahead.
+        if (!m_paused && m_deliveredSerial == m_wantSerial && (prescaleAheadLocked(lock) || renderAheadLocked(lock, 1)))
             continue;
         m_cv.wait(lock);
     }

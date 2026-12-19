@@ -195,6 +195,81 @@ fn streams_on_noise() {
     }
 }
 
+/// With `free_run` the decoder free-runs over noise from the start, one field
+/// per field's worth of samples, each flagged `estimated_sync`, on the same
+/// grid wherever it starts (a seek and its refining decode agree); without it,
+/// noise gives no fields.
+#[test]
+fn free_runs_on_noise() {
+    unsafe {
+        let dir = scratch_dir("ffi-free-run");
+        let file = dir.join("noise.s16");
+        let len = 12_000_000u64; // 15 PAL fields at 40 MHz
+        write_s16(&file, &noise_s16(len as usize, 12, 5));
+        let path = CString::new(file.to_str().unwrap()).unwrap();
+        let mut err = ptr::null_mut();
+        let source = td_source_open(path.as_ptr(), td_input_format::TD_FORMAT_S16LE, 40e6, &mut err);
+        assert!(!source.is_null());
+        let profile = CString::new("PAL_VHS").unwrap();
+        let mut out = [ptr::null_mut::<td_field>(); 8];
+        let mut decode = |options: &str, start: u64| {
+            let options = CString::new(options).unwrap();
+            let spec = td_spec_new(source, profile.as_ptr(), options.as_ptr(), &mut err);
+            assert!(!spec.is_null(), "{}", take_string(err));
+            let stream = td_stream_open(source, spec, start, 0, 3, ptr::null(), &mut err);
+            let mut metas = Vec::new();
+            while !td_stream_eof(stream) {
+                let n = td_stream_next(stream, out.as_mut_ptr(), 8, 0, &mut err);
+                assert!(n >= 0, "{}", take_string(err));
+                for f in &out[..n as usize] {
+                    let mut luma_len = 0;
+                    let luma = td_field_luma(*f, &mut luma_len);
+                    metas.push((td_field_info(*f), std::slice::from_raw_parts(luma, luma_len).to_vec()));
+                    td_field_free(*f);
+                }
+            }
+            td_stream_free(stream);
+            td_spec_free(spec);
+            metas
+        };
+        let mut decodes = Vec::new();
+        for start in [0, 1_234_567] {
+            let with_luma = decode(r#"{"free_run": true}"#, start);
+            let fields: Vec<td_field_meta> = with_luma.iter().map(|(m, _)| *m).collect();
+            let expected = (len - start) / 800_000;
+            eprintln!("free run from {start}: {} fields", fields.len());
+            assert!(fields.len() as u64 + 3 >= expected, "{} fields of about {expected}", fields.len());
+            assert!(fields.iter().all(|m| m.estimated_sync));
+            // The output starts on a first field.
+            assert!(fields[0].is_first_field && fields[0].file_loc < start + 1_700_000);
+            // Evenly spaced, alternating.
+            for pair in fields.windows(2) {
+                let step = pair[1].file_loc - pair[0].file_loc;
+                assert!((790_000..=810_000).contains(&step), "step {step}");
+                assert_ne!(pair[0].is_first_field, pair[1].is_first_field);
+            }
+            decodes.push(with_luma);
+            let fields = decode(r#"{"free_run": false}"#, start);
+            eprintln!("no free run from {start}: {} fields", fields.len());
+            assert!(fields.is_empty());
+        }
+        // The later start's fields are the earlier's, after its first one
+        // (whose input began elsewhere).
+        let (early, late) = (&decodes[0], &decodes[1]);
+        let mut compared = 0;
+        for (meta, luma) in &late[1..] {
+            let same = early.iter().find(|(m, _)| m.file_loc == meta.file_loc);
+            let (other, other_luma) = same.unwrap_or_else(|| panic!("no field at {} from 0", meta.file_loc));
+            assert_eq!(other.is_first_field, meta.is_first_field);
+            assert!(other_luma == luma, "field at {} differs", meta.file_loc);
+            compared += 1;
+        }
+        assert!(compared >= 10);
+        td_source_free(source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 #[test]
 fn header_compiles_as_c_and_cpp() {
     let header = concat!(env!("CARGO_MANIFEST_DIR"), "/include/tdgui_core.h");

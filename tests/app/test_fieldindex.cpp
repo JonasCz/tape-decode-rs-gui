@@ -38,11 +38,17 @@ private slots:
         b.syncConf = 10; // faulty
         idx.addField(b);
         idx.addNoSignal(2000000, 3000000);
+        FieldSummary c;
+        c.fileLoc = 4000000;
+        c.syncConf = 10; // free-running wins over faulty
+        c.estimatedSync = true;
+        idx.addField(c);
         const auto spans = idx.coverage(0, 10000000);
-        QCOMPARE(spans.size(), 3);
+        QCOMPARE(spans.size(), 4);
         QCOMPARE(int(spans[0].kind), int(FieldIndex::Coverage::Decoded));
         QCOMPARE(int(spans[1].kind), int(FieldIndex::Coverage::Faulty));
         QCOMPARE(int(spans[2].kind), int(FieldIndex::Coverage::NoSignal));
+        QCOMPARE(int(spans[3].kind), int(FieldIndex::Coverage::FreeRun));
     }
     void jsonRoundTrip()
     {
@@ -54,6 +60,10 @@ private slots:
         a.syncConf = 45;
         a.bPsnr = 40.5f;
         idx.addField(a);
+        FieldSummary b;
+        b.fileLoc = 900000;
+        b.estimatedSync = true;
+        idx.addField(b);
         idx.addNoSignal(5000000, 6000000);
         FieldIndex idx2;
         idx2.clear(10000000, 800000);
@@ -62,6 +72,9 @@ private slots:
         QVERIFY(idx2.fieldAtOrAfter(0, &out));
         QCOMPARE(out.fileLoc, quint64(1234));
         QCOMPARE(out.bPsnr, 40.5f);
+        QVERIFY(!out.estimatedSync);
+        QVERIFY(idx2.fieldAtOrAfter(2000, &out));
+        QVERIFY(out.estimatedSync);
         QVERIFY(idx2.isNoSignal(5500000));
     }
 };

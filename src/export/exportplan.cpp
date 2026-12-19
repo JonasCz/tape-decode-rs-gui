@@ -81,7 +81,9 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
     s->audioRate = st.value("audio_rate").toInt();
     s->audioBits = exportAudioBits(st);
     s->writeTbcSideOutputs = st.flag("export_side_tbc");
-    s->fillNoSignal = st.value("export_no_signal").toString() != QLatin1String("skip");
+    const QString noSignal = st.value("export_no_signal").toString();
+    s->fillNoSignal = noSignal != QLatin1String("skip");
+    s->freeRun = noSignal == QLatin1String("noise");
     s->ffmpeg = findFfmpeg(st.value("export_ffmpeg_path").toString());
     if (s->ffmpeg.isEmpty()) {
         if (error)

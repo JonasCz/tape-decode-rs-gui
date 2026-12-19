@@ -1134,6 +1134,17 @@
     "profile_default": true
   },
   {
+    "key": "free_run",
+    "label": "Free run if no valid fields found",
+    "cli_flag": null,
+    "type": "bool",
+    "default": true,
+    "nullable": false,
+    "help": "Where no vertical sync is found (the start of a capture, blank tape, a seek into a stretch without signal), keep decoding fields at the nominal spacing, as after a dropout, instead of searching ahead until sync is found. These fields are drawn striped blue on the timeline. Off: such stretches are skipped and shown as no signal (hatched red), as the tape-decode command line does.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
     "key": "relaxed_line0",
     "label": "Relaxed line 0 checks",
     "cli_flag": "--relaxed-line0",

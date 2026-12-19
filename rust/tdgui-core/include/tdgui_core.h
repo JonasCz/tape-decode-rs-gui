@@ -222,6 +222,11 @@ typedef struct td_field_meta {
    * Number of dropout runs (see `td_field_dropout`).
    */
   size_t dropout_count;
+  /**
+   * No vertical interval was found: the field was placed by the estimate
+   * off the previous one (free-running).
+   */
+  bool estimated_sync;
 } td_field_meta;
 
 /**

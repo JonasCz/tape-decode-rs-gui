@@ -174,6 +174,9 @@ pub struct td_field_meta {
     pub disk_loc: f64,
     /// Number of dropout runs (see `td_field_dropout`).
     pub dropout_count: usize,
+    /// No vertical interval was found: the field was placed by the estimate
+    /// off the previous one (free-running).
+    pub estimated_sync: bool,
 }
 
 impl From<FieldMeta> for td_field_meta {
@@ -192,6 +195,7 @@ impl From<FieldMeta> for td_field_meta {
             w_snr: m.w_snr,
             disk_loc: m.disk_loc,
             dropout_count: m.dropout_count,
+            estimated_sync: m.estimated_sync,
         }
     }
 }
@@ -212,6 +216,7 @@ impl From<td_field_meta> for FieldMeta {
             w_snr: m.w_snr,
             disk_loc: m.disk_loc,
             dropout_count: m.dropout_count,
+            estimated_sync: m.estimated_sync,
         }
     }
 }

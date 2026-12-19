@@ -14,7 +14,7 @@ right end of the transport bar or *View ▸ Show Decode Settings / Show Scopes /
 (`Ctrl+Alt+1` / `2` / `3`, also in the *Window* menu). Their sizes are remembered.
 
 Menus: *File* (open, save, close, *Quick Export…*, *Export…*), *Edit* (*Copy Frame*, *Save Frame as PNG…*),
-*Playback*, *Mark* (in/out points, markers), *Audio* (audio tracks, *Mute*), *View* (picture options, zoom,
+*Playback*, *Mark* (in/out points, markers), *Audio* (audio tracks, waveform zoom, *Mute*), *View* (picture options, zoom,
 panels, full screen), *Window* (*Minimize*, *Zoom*/*Maximize*, *Jobs…*, panels) and *Help*.
 
 With no capture open, the picture shows an **Open RF Capture…** button and the recent files: click one to open
@@ -329,7 +329,10 @@ hidden while no capture is open; the capture itself (format, rate, profile) is s
 the window title (*capture — profile*).
 
 The line under the picture shows the frame number (relative to the in point when one is set, otherwise
-approximate), the sync confidence and the bPSNR of the first field.
+approximate); whether sync was found (*Sync OK*, or *No sync* where the decoder free-runs); a field
+order fault or repeated field, if any; the number of dropouts; and the lower bPSNR of the two fields, when
+measured. Its tooltip gives the same for each field, with the colour burst and the VITS white SNR, and notes
+uneven line timing (a jump of over 4 samples between lines).
 
 Under the timeline: set in / set out / clear, the in/out readout (*In*, *Out*, *Duration* and the frame
 count), the marker buttons and, at the right, the legend of the timeline colours (ⓘ).
@@ -351,7 +354,7 @@ and the coverage strip. With no capture open it is empty.
 |---|---|
 | Click or drag in the timeline | Seek (scrubbing is coalesced: the latest position wins) |
 | Drag the in/out handle (ruler area) | Move the in or out point |
-| Hover | Time and sample number; the coverage there (decoded, faulty, no signal, not decoded yet) and the bPSNR, dropout count and sync confidence of the nearest decoded field |
+| Hover | Time and sample number; the coverage there (decoded, faulty, no signal, not decoded yet) and the bPSNR, dropout count and sync (OK or none) of the nearest decoded field |
 | Right-click | Go here, set in/out here, add or remove markers, go to in/out, export (with the same icons and keys as the toolbar and menus) |
 
 Click the audio waveform strip to seek to that position.
@@ -386,11 +389,12 @@ removes the marker nearest to the click. Markers are kept in the project.
 | Look | Meaning |
 |---|---|
 | Solid green | Fields decoded here |
-| Bright amber, dotted | Decoded, but faulty (decode faults reported, or sync confidence below 25) |
+| Bright amber, dotted | Decoded, but with a field order fault |
+| Blue, striped | Free-running: no vertical sync found, the fields are placed at the nominal spacing ([No-signal handling](#no-signal-handling)) |
 | Dark red, hatched | No valid fields found (no signal) |
 | Flat dark grey | Not decoded yet |
 
-The four differ in brightness and texture as well as in colour. The `?` button under the timeline shows this
+The five differ in brightness and texture as well as in colour. The `?` button under the timeline shows this
 legend.
 
 The strip fills in as parts of the file are decoded by seeking and playing; it is not a full-file scan. The
@@ -480,16 +484,17 @@ skipped.
 - **Multiple tracks**: all enabled tracks are exported as separate audio streams with their title and
   language. Playback uses the first enabled track.
 - The **audio waveform** above the timeline shows the aligned audio of the monitored track around the playhead
-  (4 s window, one lane per channel) with in/out markers. Its header names the track, its sample rate and
+  (4 s window by default, one lane per channel) with in/out markers. Its header names the track, its sample rate and
   (when not zero) its offset. The level meters on its left (L and R, segmented, scale 0 to −60 dBFS with ticks
   at 0, −12, −24 and −48; green, amber above −12, red above −3) show the current frame's peak, or the playback
   peaks while playing; hover them for the values.
-  The **−**, **+** and reset buttons under the meters set the shared *top level*: "+" lowers it by 6 dB
-  per click (down to −48 dBFS) so weak audio fills the waveform height and the meters (whose 60 dB range
-  and tick labels then run from the top level downward), "−" raises it again (never above 0 dBFS) and reset
-  returns to 0 dBFS. In the waveform, audio beyond the top level is limited and drawn red; the meter bars'
-  green/amber/red zones and the red clip cap stay tied to real dBFS. Hover a button for the current top
-  level. The setting is remembered.
+  *Audio ▸ Zoom In / Zoom Out / Reset Vertical* set the shared *top level*: zooming in lowers it by 6 dB
+  per step (down to −48 dBFS) so weak audio fills the waveform height and the meters (whose 60 dB range
+  and tick labels then run from the top level downward), zooming out raises it again (never above 0 dBFS)
+  and reset returns to 0 dBFS. In the waveform, audio beyond the top level is limited and drawn red; the
+  meter bars' green/amber/red zones and the red clip cap stay tied to real dBFS. Hover the meters for the
+  current top level. *Audio ▸ Zoom In / Zoom Out / Reset Horizontal* (`Ctrl++` / `Ctrl+-`) halve or double
+  the window (0.25 to 64 s) or return it to 4 s. Both settings are remembered.
 - Audio mutes while video is behind and while paused; the output device is the system default.
 
 ### HiFi RF tracks
@@ -515,7 +520,14 @@ that starts at RF sample 0.
 
 ## No-signal handling
 
-If the decoder produces no field for about 8 fields' worth of samples (no sync at the start of a capture,
+By default (decoder option *Free run if no valid fields found*, Sync/TBC group) the decoder free-runs
+wherever it finds no vertical sync, also at the start of a capture or after a seek into a stretch without
+signal: it keeps producing fields at the nominal spacing, as after a dropout, and the preview shows them
+(noise on blank tape; a slanted, rolling or torn picture with a wrong tape profile or sample rate). These
+fields are drawn striped blue on the timeline. A field with sync ends the free run.
+
+With the option off, or where the input has no pulses at all, the following applies. If the decoder
+produces no field for about 8 fields' worth of samples (no sync at the start of a capture,
 blank tape, a dropout of seconds), the picture area shows *No valid fields found at hh:mm:ss.mmm in file -
 searching...* and then, once fields resume, *No valid fields found from X until Y*. The range is stored in the
 index and drawn red and hatched on the timeline. The preview does not hang: you can seek elsewhere at any time.
@@ -591,11 +603,19 @@ a single-threaded decode), dropout correction, chroma decoding, then yuv4mpeg to
 audio of each exported field is generated from that field's position and piped to ffmpeg, so the audio covers
 exactly the exported frames: same start, same length as the video.
 
-**No-signal stretches** (setting *No-signal stretches*, default *black frames*): where the range has no fields
-— before the decoder first locks on, or a gap of 1.5 frames or more — black frames are inserted at nominal
-spacing, with the sidecar audio of that time, so the export keeps its length and stays in sync. Once it has
-locked, tape-decode free-runs through dropouts and outputs (noisy) fields, so this mostly affects the start of a
-capture. *skip* leaves such stretches out. Side outputs (`.tbc`) contain only decoded fields.
+**No-signal stretches** (setting *No-signal stretches*, default *free-run*): what the export does where no sync
+is found (blank tape, the start of a capture before the signal, a long dropout), whatever the decoder option
+*Free run if no valid fields found* says, which applies to the preview.
+- *Free-run (noise, as the preview)*: the decoder keeps producing fields at the nominal spacing, also before it
+  first locks, so the export shows the noise as the preview does. A stretch with no pulses at all still becomes
+  black frames.
+- *Black frames*: the decoder does not free-run before it first locks. Where the range has no fields (before
+  the decoder first locks on, or a gap of 1.5 frames or more) black frames are inserted at nominal spacing, with
+  the sidecar audio of that time, so the export keeps its length and stays in sync.
+- *Skip*: such stretches are left out.
+
+Once it has locked, the decoder always free-runs through dropouts and outputs (noisy) fields. Side outputs
+(`.tbc`) contain only decoded fields.
 
 **Export now / job queue.** *Export* runs the export in this window. *Add to Job Queue* appends the
 export as a job to the job queue file instead (see below); that is the way to queue several exports. *View Job
@@ -706,6 +726,7 @@ with a filter box, plus the mouse actions. The main ones:
 | `M` / `Shift+M` | Add marker / remove the marker nearest to the playhead |
 | `Shift+Up` / `Shift+Down` | Previous / next marker |
 | `Ctrl+0` / `Ctrl+1` | Zoom picture to fit / 1:1 |
+| `Ctrl++` / `Ctrl+-` | Zoom the audio waveform in / out horizontally |
 | `Ctrl+C` | Copy frame (when no text field has the focus) |
 | `Ctrl+Shift+F` | Save frame as PNG |
 | `F11` | Full screen (picture only); `Esc` or `F11` leaves |

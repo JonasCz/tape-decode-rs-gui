@@ -115,6 +115,7 @@ pub fn build_request(cli: &DecodeArgs, profile: DecodeProfile, inputfreq: f64) -
             .fallback_vsync
             .unwrap_or(profile.decode_options.fallback_vsync),
         rf_relaxed_line0: cli.relaxed_line0,
+        rf_free_run: cli.free_run,
         rf_field_order_confidence: cli.field_order_confidence.clamp(0, 100),
         rf_saved_levels: cli.use_saved_levels,
         rf_skip_hsync_refine: cli.skip_hsync_refine,
@@ -167,6 +168,8 @@ pub fn calibrate_secam(
 ) -> Result<Arc<DecoderSpec>> {
     let calibration = Arc::new(DecoderSpec::new(&DecodeRequest {
         do_dod: false,
+        // Fields placed without sync would only blur the measurement.
+        rf_free_run: false,
         ..request.clone()
     })?);
     let mut decoder = Decoder::new(Arc::clone(&calibration), start);

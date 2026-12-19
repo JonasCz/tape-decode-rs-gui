@@ -20,6 +20,9 @@ pub struct FieldMeta {
     pub w_snr: f64,
     pub disk_loc: f64,
     pub dropout_count: usize,
+    /// Placed by the estimate off the previous field, without a vertical
+    /// interval (free-running).
+    pub estimated_sync: bool,
 }
 
 impl Default for FieldMeta {
@@ -31,7 +34,12 @@ impl Default for FieldMeta {
 impl FieldMeta {
     /// The metadata as [`crate::cache`] stores it.
     pub(crate) fn to_words(self) -> [u64; 11] {
-        let flags = [self.is_first_field, self.detected_first_field, self.is_duplicate_field];
+        let flags = [
+            self.is_first_field,
+            self.detected_first_field,
+            self.is_duplicate_field,
+            self.estimated_sync,
+        ];
         [
             self.file_loc,
             self.seq_no,
@@ -54,6 +62,7 @@ impl FieldMeta {
             is_first_field: w[2] & 1 != 0,
             detected_first_field: w[2] & 2 != 0,
             is_duplicate_field: w[2] & 4 != 0,
+            estimated_sync: w[2] & 8 != 0,
             sync_conf: w[3] as i64,
             field_phase_id: w[4] as i64,
             burst_start_line: w[5] as i64,
@@ -155,6 +164,7 @@ impl Field {
             w_snr: info.vits_metrics.w_snr.unwrap_or(f64::NAN),
             disk_loc: f64::from(info.disk_loc),
             dropout_count: info.drop_outs.as_ref().map_or(0, |d| d.field_line.len()),
+            estimated_sync: info.estimated_sync,
         }
     }
 

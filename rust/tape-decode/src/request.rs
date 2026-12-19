@@ -325,6 +325,10 @@ pub struct DecodeRequest {
     pub rf_disable_right_hsync: bool,
     pub fallback_vsync: bool,
     pub rf_relaxed_line0: bool,
+    /// LOCAL: start as if a field had just been decoded, so a decode that
+    /// starts without sync free-runs (estimated line positions) at once
+    /// instead of skipping ahead until it first locks.
+    pub rf_free_run: bool,
     pub rf_field_order_confidence: i64,
     pub rf_saved_levels: bool,
     pub rf_skip_hsync_refine: bool,

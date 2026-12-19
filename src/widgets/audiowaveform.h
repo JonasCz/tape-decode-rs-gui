@@ -5,7 +5,6 @@
 #include <QWidget>
 
 class AudioEngine;
-class QToolButton;
 
 class AudioWaveform : public QWidget
 {
@@ -13,7 +12,15 @@ class AudioWaveform : public QWidget
 public:
     explicit AudioWaveform(AudioEngine *audio, QWidget *parent = nullptr);
     void setPosition(quint64 rfSample, quint64 frameBegin, quint64 frameEnd);
-    void setWindowSeconds(double s) { m_window = s; update(); }
+    // Horizontal zoom: the seconds shown around the playhead, kWindowDefault
+    // by default, halved/doubled between kWindowMin and kWindowMax.
+    static constexpr double kWindowDefault = 4.0;
+    static constexpr double kWindowMin = 0.25;
+    static constexpr double kWindowMax = 64.0;
+    double windowSeconds() const { return m_window; }
+    void setWindowSeconds(double s); // clamped to [kWindowMin, kWindowMax]
+    void zoomInTime() { setWindowSeconds(m_window / 2); }
+    void zoomOutTime() { setWindowSeconds(m_window * 2); }
     // Whether a capture is open (the empty text and click differ without one).
     void setHasVideo(bool on) { m_hasVideo = on; update(); }
     void setInOut(bool hasIn, quint64 in, bool hasOut, quint64 out);
@@ -31,6 +38,7 @@ public:
 
 signals:
     void topDbChanged(double db);
+    void windowSecondsChanged(double seconds);
     void seekRequested(quint64 rfSample);
     // Clicked while there is no audio track: offer to add one.
     void addTrackRequested(const QPoint &globalPos);
@@ -39,7 +47,6 @@ protected:
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
     bool event(QEvent *) override; // tooltips: meters, waveform
-    void resizeEvent(QResizeEvent *) override;
 
 private:
     AudioEngine *m_audio;
@@ -47,17 +54,13 @@ private:
     bool m_hasIn = false, m_hasOut = false;
     quint64 m_in = 0, m_out = 0;
     bool m_hasVideo = false;
-    double m_window = 4.0; // seconds shown
+    double m_window = kWindowDefault; // seconds shown
     QVector<float> m_frameLevels;
     // Repaints while an on-demand source (HiFi) is still decoding the window:
     // painting never blocks, it shows what is decoded so far.
     QTimer m_poll;
     QVector<float> m_meterPeaks; // last shown on the meters (for the tooltip)
-    static constexpr int kBtn = 14; // zoom button size (px)
     double m_topDb = 0;
-    QToolButton *m_zoomOutBtn = nullptr, *m_zoomInBtn = nullptr, *m_resetBtn = nullptr;
-    void updateTopButtons();
-    int footerHeight() const; // zoom buttons below the meters
     double rfRate() const;
     // Layout: level meters on the left, a header row (L/R captions, track
     // label) above the waveform lanes.

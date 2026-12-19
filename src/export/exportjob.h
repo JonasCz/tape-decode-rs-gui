@@ -45,6 +45,9 @@ struct ExportSettings
     // Stretches without fields (no signal) as black frames (with the sidecar
     // audio of that time) instead of skipping them.
     bool fillNoSignal = true;
+    // Decode with free_run (fields without sync at nominal spacing, also
+    // before the decoder first locks) whatever the spec's decoder options say.
+    bool freeRun = false;
     bool writeTbcSideOutputs = false; // <output>.tbc / _chroma.tbc / .tbc.json for the range
     // Size estimate of the output, filled by prepareExport().
     qint64 estimatedBytes = 0;

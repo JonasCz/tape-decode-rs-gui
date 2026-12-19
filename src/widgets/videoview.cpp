@@ -22,7 +22,175 @@ void activeLines(const VideoParams &p, int *first, int *last)
     *last = is525 ? 525 : 620;
     *last = std::min(*last, p.fieldHeight * 2);
 }
+
+// The parts of VideoParams the picture's layout and shape depend on.
+bool sameLayoutParams(const VideoParams &a, const VideoParams &b)
+{
+    return a.fieldHeight == b.fieldHeight && a.fieldWidth == b.fieldWidth && a.activeVideoStart == b.activeVideoStart
+        && a.activeVideoEnd == b.activeVideoEnd && a.isWidescreen == b.isWidescreen;
+}
+
+// Device pixels a target rectangle covers (snapped, as painted).
+QRect deviceRect(const QRectF &target, qreal dpr)
+{
+    return QRect(qRound(target.left() * dpr), qRound(target.top() * dpr), std::max(1, qRound(target.width() * dpr)),
+                 std::max(1, qRound(target.height() * dpr)));
+}
 } // namespace
+
+// Layout and geometry as pure functions of a snapshot of the view's state:
+// paintEvent() uses them on the GUI thread, displayTransform() on the
+// engine's render threads.
+QRect VideoView::sourceRectFor(const QImage &image, Range range, const VideoParams &params)
+{
+    if (image.isNull())
+        return {};
+    if (range == Range::Full || !params.isValid())
+        return image.rect();
+    int first, last;
+    activeLines(params, &first, &last);
+    const int x0 = std::clamp(params.activeVideoStart, 0, image.width() - 1);
+    const int x1 = std::clamp(params.activeVideoEnd, x0 + 1, image.width());
+    return QRect(x0, first, x1 - x0, std::max(1, last - first));
+}
+
+QImage VideoView::composeLayout(const QImage &image, const LayoutState &st)
+{
+    if (image.isNull())
+        return {};
+    const QRect src = sourceRectFor(image, st.range, st.params);
+    QImage woven = image.copy(src);
+    if (st.blackLevel > 0) {
+        // colorlevels=rimin=N/255 (…): out = (in - N) / (255 - N) * 255.
+        if (woven.format() != QImage::Format_RGB888 && woven.format() != QImage::Format_Grayscale8)
+            woven = woven.convertToFormat(QImage::Format_RGB888);
+        uchar lut[256];
+        const double scale = 255.0 / (255 - st.blackLevel);
+        for (int v = 0; v < 256; ++v)
+            lut[v] = uchar(std::clamp(int(std::lround((v - st.blackLevel) * scale)), 0, 255));
+        const int bytes = woven.width() * (woven.format() == QImage::Format_RGB888 ? 3 : 1);
+        for (int y = 0; y < woven.height(); ++y) {
+            uchar *line = woven.scanLine(y);
+            for (int x = 0; x < bytes; ++x)
+                line[x] = lut[line[x]];
+        }
+    }
+    if (st.picture == Picture::Frame)
+        return woven;
+    // Lines of the first field are the even frame lines of the full frame.
+    const int parityFirst = src.top() % 2 == 0 ? 0 : 1;
+    const int h = woven.height();
+    auto fieldImage = [&](int parity) {
+        const int lines = (h - parity + 1) / 2;
+        QImage out(woven.width(), std::max(1, lines), woven.format());
+        for (int y = 0; y < lines; ++y) {
+            const int srcLine = y * 2 + parity;
+            if (srcLine < h)
+                memcpy(out.scanLine(y), woven.constScanLine(srcLine), size_t(std::min(out.bytesPerLine(), woven.bytesPerLine())));
+        }
+        return out;
+    };
+    const QImage f1 = fieldImage(parityFirst);
+    const QImage f2 = fieldImage(1 - parityFirst);
+    switch (st.picture) {
+    case Picture::SplitFields: {
+        QImage out(woven.width(), f1.height() + f2.height() + 4, woven.format());
+        out.fill(Qt::darkGray);
+        QPainter p(&out);
+        p.drawImage(0, 0, f1);
+        p.drawImage(0, f1.height() + 4, f2);
+        return out;
+    }
+    case Picture::FirstField:
+        return f1;
+    case Picture::SecondField:
+        return f2;
+    case Picture::StretchedField:
+        return f1.scaled(f1.width(), f1.height() * 2, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+    default:
+        return woven;
+    }
+}
+
+QRectF VideoView::targetRectFor(const QSize &imageSize, const LayoutState &st)
+{
+    if (imageSize.isEmpty())
+        return {};
+    double w = imageSize.width(), h = imageSize.height();
+    if (st.aspect && st.params.isValid()) {
+        int first, last;
+        activeLines(st.params, &first, &last);
+        const double activeW = std::max(1, st.params.activeVideoEnd - st.params.activeVideoStart);
+        const double activeH = last - first;
+        const double dar = st.widescreen || st.params.isWidescreen ? 16.0 / 9.0 : 4.0 / 3.0;
+        const double par = (dar * activeH) / activeW; // pixel aspect ratio of the frame
+        double lineScale = 1.0;
+        if (st.picture == Picture::FirstField || st.picture == Picture::SecondField)
+            lineScale = 2.0;
+        w = w * par;
+        h = h * lineScale;
+    }
+    const double vw = st.viewSize.width(), vh = st.viewSize.height();
+    double scale;
+    if (st.zoom > 0)
+        scale = st.zoom;
+    else
+        scale = std::min(vw / w, vh / h);
+    const double tw = w * scale, th = h * scale;
+    return QRectF((vw - tw) / 2, (vh - th) / 2, tw, th);
+}
+
+VideoView::LayoutState VideoView::layoutState() const
+{
+    LayoutState st;
+    st.picture = m_picture;
+    st.range = m_range;
+    st.blackLevel = m_blackLevel;
+    st.aspect = m_aspect;
+    st.widescreen = m_widescreen;
+    st.zoom = m_zoom;
+    st.params = m_params;
+    st.viewSize = size();
+    st.dpr = devicePixelRatioF();
+    return st;
+}
+
+VideoView::DisplayTransform VideoView::displayTransform() const
+{
+    const LayoutState st = layoutState();
+    if (st.viewSize.isEmpty())
+        return {};
+    return [st](const QImage &image) -> QImage {
+        const QImage laid = composeLayout(image, st);
+        if (laid.isNull())
+            return {};
+        const QRect dev = deviceRect(targetRectFor(laid.size(), st), st.dpr);
+        // Zoomed past the view: only part would be shown; leave it to the
+        // painter rather than keep huge images.
+        if (dev.width() > qRound(st.viewSize.width() * st.dpr) + 2 || dev.height() > qRound(st.viewSize.height() * st.dpr) + 2)
+            return {};
+        const QImage src = laid.format() == QImage::Format_RGB32 ? laid : laid.convertToFormat(QImage::Format_RGB32);
+        QImage out = src.size() == dev.size() ? src : src.scaled(dev.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        out.setDevicePixelRatio(st.dpr);
+        return out;
+    };
+}
+
+void VideoView::layoutChanged()
+{
+    ++m_transformSerial;
+    m_display = QImage();
+    emit displayTransformChanged();
+}
+
+void VideoView::setDisplayImage(const QImage &image, quint64 serial)
+{
+    m_display = image;
+    m_displaySerial = serial;
+    m_displayFor = m_image.cacheKey();
+    if (!image.isNull())
+        update();
+}
 
 VideoView::VideoView(QWidget *parent) : QWidget(parent)
 {
@@ -155,6 +323,7 @@ void VideoView::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
     updateEmptyPanel();
+    layoutChanged();
 }
 
 VideoView::~VideoView()
@@ -203,10 +372,26 @@ void VideoView::setFrame(const FramePtr &frame, const QImage &image, const Video
 {
     m_frame = frame;
     m_image = image;
+    const bool paramsChanged = !sameLayoutParams(m_params, params);
     m_params = params;
     m_layoutDirty = true;
+    m_display = QImage(); // setDisplayImage() follows when there is one
+    if (paramsChanged)
+        layoutChanged();
     updateEmptyPanel();
     update();
+}
+
+void VideoView::setPlaying(bool playing)
+{
+    if (m_playing == playing)
+        return;
+    m_playing = playing;
+    if (!playing) {
+        m_fast = QImage();
+        m_fastKey = 0;
+    }
+    update(); // paused: the smoothed picture
 }
 
 void VideoView::clearFrame()
@@ -222,6 +407,7 @@ void VideoView::setPicture(Picture p)
 {
     m_picture = p;
     m_layoutDirty = true;
+    layoutChanged();
     update();
 }
 
@@ -229,18 +415,21 @@ void VideoView::setRange(Range r)
 {
     m_range = r;
     m_layoutDirty = true;
+    layoutChanged();
     update();
 }
 
 void VideoView::setAspectCorrection(bool on)
 {
     m_aspect = on;
+    layoutChanged();
     update();
 }
 
 void VideoView::setWidescreen(bool on)
 {
     m_widescreen = on;
+    layoutChanged();
     update();
 }
 
@@ -251,6 +440,7 @@ void VideoView::setBlackLevel(int level)
         return;
     m_blackLevel = level;
     m_layoutDirty = true;
+    layoutChanged();
     update();
 }
 
@@ -277,6 +467,7 @@ void VideoView::setLineMarkerVisible(bool visible)
 void VideoView::setZoom(double zoom)
 {
     m_zoom = zoom;
+    layoutChanged();
     update();
 }
 
@@ -296,15 +487,7 @@ void VideoView::setMessage(const QString &message, const QString &action)
 
 QRect VideoView::sourceRect() const
 {
-    if (m_image.isNull())
-        return {};
-    if (m_range == Range::Full || !m_params.isValid())
-        return m_image.rect();
-    int first, last;
-    activeLines(m_params, &first, &last);
-    const int x0 = std::clamp(m_params.activeVideoStart, 0, m_image.width() - 1);
-    const int x1 = std::clamp(m_params.activeVideoEnd, x0 + 1, m_image.width());
-    return QRect(x0, first, x1 - x0, std::max(1, last - first));
+    return sourceRectFor(m_image, m_range, m_params);
 }
 
 QImage VideoView::layout() const
@@ -312,67 +495,7 @@ QImage VideoView::layout() const
     if (!m_layoutDirty)
         return m_layoutCache;
     m_layoutDirty = false;
-    m_layoutCache = QImage();
-    if (m_image.isNull())
-        return m_layoutCache;
-    const QRect src = sourceRect();
-    QImage woven = m_image.copy(src);
-    if (m_blackLevel > 0) {
-        // colorlevels=rimin=N/255 (…): out = (in - N) / (255 - N) * 255.
-        if (woven.format() != QImage::Format_RGB888 && woven.format() != QImage::Format_Grayscale8)
-            woven = woven.convertToFormat(QImage::Format_RGB888);
-        uchar lut[256];
-        const double scale = 255.0 / (255 - m_blackLevel);
-        for (int v = 0; v < 256; ++v)
-            lut[v] = uchar(std::clamp(int(std::lround((v - m_blackLevel) * scale)), 0, 255));
-        const int bytes = woven.width() * (woven.format() == QImage::Format_RGB888 ? 3 : 1);
-        for (int y = 0; y < woven.height(); ++y) {
-            uchar *line = woven.scanLine(y);
-            for (int x = 0; x < bytes; ++x)
-                line[x] = lut[line[x]];
-        }
-    }
-    if (m_picture == Picture::Frame) {
-        m_layoutCache = woven;
-        return m_layoutCache;
-    }
-    // Lines of the first field are the even frame lines of the full frame.
-    const int parityFirst = src.top() % 2 == 0 ? 0 : 1;
-    const int h = woven.height();
-    auto fieldImage = [&](int parity) {
-        const int lines = (h - parity + 1) / 2;
-        QImage out(woven.width(), std::max(1, lines), woven.format());
-        for (int y = 0; y < lines; ++y) {
-            const int srcLine = y * 2 + parity;
-            if (srcLine < h)
-                memcpy(out.scanLine(y), woven.constScanLine(srcLine), size_t(std::min(out.bytesPerLine(), woven.bytesPerLine())));
-        }
-        return out;
-    };
-    const QImage f1 = fieldImage(parityFirst);
-    const QImage f2 = fieldImage(1 - parityFirst);
-    switch (m_picture) {
-    case Picture::SplitFields: {
-        QImage out(woven.width(), f1.height() + f2.height() + 4, woven.format());
-        out.fill(Qt::darkGray);
-        QPainter p(&out);
-        p.drawImage(0, 0, f1);
-        p.drawImage(0, f1.height() + 4, f2);
-        m_layoutCache = out;
-        break;
-    }
-    case Picture::FirstField:
-        m_layoutCache = f1;
-        break;
-    case Picture::SecondField:
-        m_layoutCache = f2;
-        break;
-    case Picture::StretchedField:
-        m_layoutCache = f1.scaled(f1.width(), f1.height() * 2, Qt::IgnoreAspectRatio, Qt::FastTransformation);
-        break;
-    default:
-        m_layoutCache = woven;
-    }
+    m_layoutCache = composeLayout(m_image, layoutState());
     return m_layoutCache;
 }
 
@@ -383,29 +506,7 @@ QImage VideoView::composedImage() const
 
 QRectF VideoView::targetRect(const QSize &imageSize) const
 {
-    if (imageSize.isEmpty())
-        return {};
-    double w = imageSize.width(), h = imageSize.height();
-    if (m_aspect && m_params.isValid()) {
-        int first, last;
-        activeLines(m_params, &first, &last);
-        const double activeW = std::max(1, m_params.activeVideoEnd - m_params.activeVideoStart);
-        const double activeH = last - first;
-        const double dar = m_widescreen || m_params.isWidescreen ? 16.0 / 9.0 : 4.0 / 3.0;
-        const double par = (dar * activeH) / activeW; // pixel aspect ratio of the frame
-        double lineScale = 1.0;
-        if (m_picture == Picture::FirstField || m_picture == Picture::SecondField)
-            lineScale = 2.0;
-        w = w * par;
-        h = h * lineScale;
-    }
-    double scale;
-    if (m_zoom > 0)
-        scale = m_zoom;
-    else
-        scale = std::min(width() / w, height() / h);
-    const double tw = w * scale, th = h * scale;
-    return QRectF((width() - tw) / 2, (height() - th) / 2, tw, th);
+    return targetRectFor(imageSize, layoutState());
 }
 
 void VideoView::paintEvent(QPaintEvent *)
@@ -427,11 +528,28 @@ void VideoView::paintEvent(QPaintEvent *)
         // picture and size, on a worker thread (newest request wins), and
         // cached: repaints (window activation, overlays, hover) only blit it.
         const qreal dpr = devicePixelRatioF();
-        const QRect dev(qRound(target.left() * dpr), qRound(target.top() * dpr), std::max(1, qRound(target.width() * dpr)),
-                        std::max(1, qRound(target.height() * dpr)));
+        const QRect dev = deviceRect(target, dpr);
         target = QRectF(dev.left() / dpr, dev.top() / dpr, dev.width() / dpr, dev.height() / dpr);
-        if (m_scaledKey == img.cacheKey() && m_scaled.size() == dev.size() && qFuzzyCompare(m_scaled.devicePixelRatio(), dpr)) {
+        if (!m_display.isNull() && m_displaySerial == m_transformSerial && m_displayFor == m_image.cacheKey()
+            && m_display.size() == dev.size() && qFuzzyCompare(m_display.devicePixelRatio(), dpr)) {
+            // Scaled ahead by the engine's render threads (displayTransform()).
+            p.drawImage(target.topLeft(), m_display);
+        } else if (m_scaledKey == img.cacheKey() && m_scaled.size() == dev.size() && qFuzzyCompare(m_scaled.devicePixelRatio(), dpr)) {
             p.drawImage(target.topLeft(), m_scaled);
+        } else if (m_playing) {
+            // Playing, not scaled ahead (yet: just after a resize or a
+            // seek): the frame now, when the playback clock shows it, not
+            // when a worker's scaled copy is done (that came a variable few
+            // ms later, or a frame late: uneven frame times). Bilinear in
+            // the painter is fast enough per frame; RGB32 is its fast path.
+            if (m_fastKey != img.cacheKey()) {
+                m_fastKey = img.cacheKey();
+                m_fast = img.format() == QImage::Format_RGB32 ? img : img.convertToFormat(QImage::Format_RGB32);
+            }
+            p.save();
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.drawImage(target, m_fast);
+            p.restore();
         } else {
             requestScaled(img, dev.size(), dpr);
             // Meanwhile: the previous picture if it fits (one picture late for
@@ -490,17 +608,6 @@ void VideoView::paintEvent(QPaintEvent *)
                 p.drawLine(QPointF(target.left(), target.top() + (y + 0.5) * sy),
                            QPointF(target.right(), target.top() + (y + 0.5) * sy));
             }
-        }
-        // Low-confidence badge.
-        if (m_frame && m_frame->lowConfidence()) {
-            const QString badge = tr("⚠ low sync confidence / decode faults");
-            QFont f = font();
-            f.setBold(true);
-            p.setFont(f);
-            const QRectF r(target.left() + 8, target.top() + 8, p.fontMetrics().horizontalAdvance(badge) + 16, 24);
-            p.fillRect(r, QColor(200, 120, 20, 210));
-            p.setPen(Qt::white);
-            p.drawText(r, Qt::AlignCenter, badge);
         }
     }
 

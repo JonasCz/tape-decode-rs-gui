@@ -4,6 +4,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <condition_variable>
 #include <deque>
@@ -162,6 +164,18 @@ ExportResult ExportJob::run()
     return res;
 }
 
+namespace {
+// `spec` with the decoder option free_run (default on) set to `freeRun`.
+td::SpecPtr withFreeRun(const td::SourcePtr &source, const td::SpecPtr &spec, bool freeRun, QString *error)
+{
+    QJsonObject o = QJsonDocument::fromJson(spec->optionsJson()).object();
+    if (o.value(QStringLiteral("free_run")).toBool(true) == freeRun)
+        return spec;
+    o.insert(QStringLiteral("free_run"), freeRun);
+    return td::Spec::create(source, spec->profile(), QJsonDocument(o).toJson(QJsonDocument::Compact), error);
+}
+} // namespace
+
 ExportResult ExportJob::runExport(LowSpaceGuard &guard)
 {
     ExportResult res;
@@ -292,7 +306,15 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                                                          : (vp.fieldRate > 0 ? vp.rfSampleRate / vp.fieldRate : 0);
         decodeEnd = std::min<quint64>(total ? total : std::numeric_limits<quint64>::max(), outS + quint64(perField * 2.0 * (ahead + 2)));
     }
-    std::unique_ptr<td::Stream> decode = td::Stream::open(m_source, m_spec, inS, decodeEnd, m_s.decodeThreads, m_cancel, &err);
+    // The export's No-signal stretches choice decides whether it free-runs.
+    const td::SpecPtr decodeSpec = withFreeRun(m_source, m_spec, m_s.freeRun, &err);
+    if (!decodeSpec) {
+        res.error = tr("Decoder: %1").arg(err);
+        if (sink)
+            sink->kill();
+        return res;
+    }
+    std::unique_ptr<td::Stream> decode = td::Stream::open(m_source, decodeSpec, inS, decodeEnd, m_s.decodeThreads, m_cancel, &err);
     if (!decode) {
         res.error = tr("Decoder: %1").arg(err);
         if (sink)

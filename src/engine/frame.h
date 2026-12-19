@@ -18,11 +18,6 @@ struct Frame
     quint64 end = 0;          // fileLoc of the field after this frame (or estimate)
     quint64 runId = 0;        // decode run that produced it: same run = contiguous
     int indexInRun = 0;       // 0-based frame number within its run
-    bool lowConfidence() const
-    {
-        auto bad = [](const FieldPtr &f) { return f && (f->decodeFaults != 0 || f->syncConf < 25); };
-        return bad(first) || bad(second);
-    }
 };
 using FramePtr = std::shared_ptr<const Frame>;
 

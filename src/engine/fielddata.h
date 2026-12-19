@@ -96,6 +96,7 @@ struct FieldData
     int fieldPhaseId = 0;
     int burstStartLine = 0;
     qint64 decodeFaults = 0;
+    bool estimatedSync = false; // no vertical sync: placed by the estimate (free-running)
     double bPsnr = qQNaN();
     double wSnr = qQNaN();
     FieldSamples luma;         // fieldWidth * fieldHeight

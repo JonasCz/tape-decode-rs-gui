@@ -6,6 +6,8 @@
 #include <QImage>
 #include <QWidget>
 
+#include <functional>
+
 #include "engine/frame.h"
 
 class VideoView : public QWidget
@@ -31,6 +33,23 @@ public:
     void setShowDropouts(bool on);
     void setShowGuides(bool on);
     void setZoom(double zoom); // 0 = fit
+    // How a frame is drawn, best first: the picture the engine scaled ahead
+    // for the current layout and size (setDisplayImage()); else one scaled
+    // with smoothing on a worker thread: paused, shown when that finishes;
+    // playing, the frame is drawn scaled in paintEvent (bilinear) meanwhile,
+    // so it is on screen when the playback clock shows it.
+    void setPlaying(bool playing);
+    // The layout (picture, range, black level) and scaling to the view's
+    // device pixels as a thread-safe function of a rendered frame, for the
+    // engine to scale frames ahead (PreviewEngine::setDisplayTransform()).
+    // Null while the view has no size. displayTransformChanged() when it
+    // changes; transformSerial() identifies it.
+    using DisplayTransform = std::function<QImage(const QImage &)>;
+    DisplayTransform displayTransform() const;
+    quint64 transformSerial() const { return m_transformSerial; }
+    // The engine's pre-scaled picture of the frame just set (setFrame()) and
+    // its transform serial; used when that is still the current one.
+    void setDisplayImage(const QImage &image, quint64 serial);
     // The marker for the line picked for the line scope (hidden while the scopes are).
     void setLineMarkerVisible(bool visible);
     // Move the marker to `frameLine` (0-based in the full frame; -1: none),
@@ -55,6 +74,7 @@ public:
     int hoveredFrameLine() const { return m_hoverLine; }
 
 signals:
+    void displayTransformChanged();
     void frameLineHovered(int frameLine); // 0-based frame line in the full frame
     void frameLineClicked(int frameLine);
     // Clicked while nothing is shown (no capture open): offer to open one.
@@ -70,6 +90,25 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    // A snapshot of what layout and geometry depend on (see displayTransform()).
+    struct LayoutState
+    {
+        Picture picture = Picture::Frame;
+        Range range = Range::Active;
+        int blackLevel = 0;
+        bool aspect = true;
+        bool widescreen = false;
+        double zoom = 0;
+        VideoParams params;
+        QSize viewSize;
+        qreal dpr = 1;
+    };
+    LayoutState layoutState() const;
+    static QRect sourceRectFor(const QImage &image, Range range, const VideoParams &params);
+    static QImage composeLayout(const QImage &image, const LayoutState &st);
+    static QRectF targetRectFor(const QSize &imageSize, const LayoutState &st);
+    // The layout or geometry changed: a new transform serial.
+    void layoutChanged();
     QRect sourceRect() const;          // part of the woven frame shown (range)
     QImage layout() const;             // woven/split/single etc. of the shown range
     QRectF targetRect(const QSize &imageSize) const;
@@ -118,4 +157,12 @@ private:
     bool m_scaling = false;
     ScaleRequest m_scaleRunning, m_scalePending;
     bool m_hasScalePending = false;
+    bool m_playing = false;
+    quint64 m_transformSerial = 1;
+    QImage m_display;           // see setDisplayImage()
+    quint64 m_displaySerial = 0;
+    qint64 m_displayFor = 0;    // cacheKey() of the frame image m_display is of
+    // The laid-out picture in a format QPainter scales fast (while playing).
+    QImage m_fast;
+    qint64 m_fastKey = 0;
 };

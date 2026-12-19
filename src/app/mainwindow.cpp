@@ -260,6 +260,10 @@ void MainWindow::closeEvent(QCloseEvent *event)
 void MainWindow::buildUi()
 {
     m_view = new VideoView;
+    // Frames are scaled for the view ahead of being shown (render threads).
+    auto pushDisplayTransform = [this] { m_engine->setDisplayTransform(m_view->displayTransform(), m_view->transformSerial()); };
+    connect(m_view, &VideoView::displayTransformChanged, this, pushDisplayTransform);
+    pushDisplayTransform();
     auto *central = new QWidget;
     auto *centralLayout = new QVBoxLayout(central);
     centralLayout->setContentsMargins(0, 0, 0, 0);
@@ -381,6 +385,9 @@ void MainWindow::buildUi()
     m_wave->setTopDb(QSettings().value(QStringLiteral("view/audioTopDb"), 0.0).toDouble());
     connect(m_wave, &AudioWaveform::topDbChanged, this,
             [](double db) { QSettings().setValue(QStringLiteral("view/audioTopDb"), db); });
+    m_wave->setWindowSeconds(QSettings().value(QStringLiteral("view/audioWindowSeconds"), AudioWaveform::kWindowDefault).toDouble());
+    connect(m_wave, &AudioWaveform::windowSecondsChanged, this,
+            [](double s) { QSettings().setValue(QStringLiteral("view/audioWindowSeconds"), s); });
     m_wave->setMinimumHeight(64);
     m_wave->setMaximumHeight(110);
     tlLayout->addWidget(m_wave);
@@ -448,7 +455,7 @@ void MainWindow::buildUi()
     {
         const QFontMetrics fm(m_playState->font());
         const int w = std::max({fm.horizontalAdvance(tr("Playing · 99.9 fps · Buffer 999 frames · decoding 999.9 fps")),
-                                fm.horizontalAdvance(tr("Frame ≈9999999  ·  Sync confidence 100  ·  bPSNR 99.9 dB")),
+                                fm.horizontalAdvance(tr("Frame ≈9999999  ·  No sync  ·  Field order fault  ·  99 dropouts  ·  bPSNR 99.9 dB")),
                                 fm.horizontalAdvance(tr("Buffering 99.9 of 120 s"))});
         m_playState->setFixedWidth(w + 16);
     }
@@ -753,9 +760,41 @@ void MainWindow::buildMenus()
         m_wave->update();
     }));
     audioMenu->addSeparator();
+    // Vertical zoom: the waveform's and meters' top level (dBFS).
+    QAction *vIn = act(none, tr("Zoom In Vertical"), {}, tr("Lower the top level, so weak audio fills the waveform and meters"),
+                       false, [this] { m_wave->zoomIn(); });
+    QAction *vOut = act(none, tr("Zoom Out Vertical"), {}, tr("Raise the top level of the waveform and meters"), false,
+                        [this] { m_wave->zoomOut(); });
+    QAction *vReset = act(none, tr("Reset Vertical"), {}, tr("Reset the waveform and meters to a 0 dBFS top level"), false,
+                          [this] { m_wave->setTopDb(0); });
+    audioMenu->addActions({vIn, vOut, vReset});
+    audioMenu->addSeparator();
+    // Horizontal zoom: the seconds of audio shown around the playhead.
+    QAction *hIn = act(none, tr("Zoom In Horizontal"),
+                       {QKeySequence(Qt::CTRL | Qt::Key_Plus), QKeySequence(Qt::CTRL | Qt::Key_Equal)},
+                       tr("Show less time around the playhead"), false, [this] { m_wave->zoomInTime(); });
+    QAction *hOut = act(none, tr("Zoom Out Horizontal"), {QKeySequence(Qt::CTRL | Qt::Key_Minus)},
+                        tr("Show more time around the playhead"), false, [this] { m_wave->zoomOutTime(); });
+    QAction *hReset = act(none, tr("Reset Horizontal"), {}, tr("Show %1 s around the playhead").arg(AudioWaveform::kWindowDefault), false,
+                          [this] { m_wave->setWindowSeconds(AudioWaveform::kWindowDefault); });
+    audioMenu->addActions({hIn, hOut, hReset});
+    auto updateZoomActions = [this, vIn, vOut, vReset, hIn, hOut, hReset] {
+        const double db = m_wave->topDb(), w = m_wave->windowSeconds();
+        vIn->setEnabled(db > AudioWaveform::kTopFloorDb);
+        vOut->setEnabled(db < 0);
+        vReset->setEnabled(db < 0);
+        hIn->setEnabled(w > AudioWaveform::kWindowMin);
+        hOut->setEnabled(w < AudioWaveform::kWindowMax);
+        hReset->setEnabled(w != AudioWaveform::kWindowDefault);
+    };
+    connect(m_wave, &AudioWaveform::topDbChanged, this, updateZoomActions);
+    connect(m_wave, &AudioWaveform::windowSecondsChanged, this, updateZoomActions);
+    updateZoomActions();
+    audioMenu->addSeparator();
     audioMenu->addAction(m_muteAction);
 
     connect(m_playback, &PlaybackController::stateChanged, this, [this](PlaybackController::State st) {
+        m_view->setPlaying(st == PlaybackController::State::Playing);
         updatePlayAction();
         m_playFrameTimes.clear();
         m_playClock.restart();
@@ -1814,13 +1853,13 @@ void MainWindow::updatePlayRate()
             m_playState->setToolTip(tr("Play rate · frames decoded ahead of the shown one · the preview's decode speed"));
         }
     }
-    // Paused: the shown frame's number, sync confidence and bPSNR; while a
+    // Paused: the shown frame's number, sync, faults, dropouts and bPSNR; while a
     // seek or the shown frame with new settings is decoded / rendered (the
     // old picture stays until then), "Decoding…" with the spinner.
     const bool decoding = st == PlaybackController::State::Stopped && m_engine->seekPending();
     if (st == PlaybackController::State::Stopped) {
         text = decoding ? tr("Decoding…") : m_frameText;
-        m_playState->setToolTip(decoding ? tr("Decoding the frame to show; the picture updates when it is ready") : QString());
+        m_playState->setToolTip(decoding ? tr("Decoding the frame to show; the picture updates when it is ready") : m_frameTip);
     }
     const bool open = m_engine->source() != nullptr;
     m_playState->setText(open ? text : QString());
@@ -2129,6 +2168,13 @@ void MainWindow::onFrame(const FramePtr &frame, const QImage &image)
 {
     m_frame = frame;
     m_view->setFrame(frame, image, previewParams());
+    {
+        // Pre-scaled for the view by the engine's render threads, if ready.
+        quint64 serial = 0;
+        const QImage display = m_engine->displayImage(frame, &serial);
+        if (!display.isNull())
+            m_view->setDisplayImage(display, serial);
+    }
     m_image = image;
     for (QAction *a : std::as_const(m_frameActions))
         a->setEnabled(!image.isNull());
@@ -2214,6 +2260,7 @@ void MainWindow::updateTimeLabel()
         m_timeLabel->setText(QStringLiteral("--:--:--.---"));
         m_timeLabel->setToolTip(goTo);
         m_frameText.clear();
+        m_frameTip.clear();
         updatePlayRate();
         return;
     }
@@ -2227,11 +2274,58 @@ void MainWindow::updateTimeLabel()
     } else if (spf > 0) {
         frameText = tr("Frame ≈%1").arg(qRound64(double(m_frame->begin) / (2 * spf)));
     }
-    if (m_frame->first)
-        frameText += tr("  ·  Sync confidence %1").arg(m_frame->first->syncConf);
-    if (m_frame->first && !std::isnan(m_frame->first->bPsnr))
-        frameText += tr("  ·  bPSNR %1 dB").arg(m_frame->first->bPsnr, 0, 'f', 1);
+    // Sync, field-order faults, dropouts and bPSNR of the frame; each field's
+    // details in the tooltip.
+    const FieldPtr fields[] = {m_frame->first, m_frame->second};
+    bool noSync = false, faults = false, repeated = false;
+    int dropouts = 0;
+    double bPsnr = qQNaN();
+    QStringList tip;
+    for (const FieldPtr &f : fields) {
+        if (!f)
+            continue;
+        noSync |= f->estimatedSync;
+        faults |= f->decodeFaults != 0;
+        repeated |= f->isDuplicateField;
+        dropouts += f->dropouts.size();
+        if (!std::isnan(f->bPsnr))
+            bPsnr = std::isnan(bPsnr) ? f->bPsnr : std::min(bPsnr, f->bPsnr);
+        QStringList lines;
+        lines << tr("<b>%1 field</b> at %2 (RF sample %3)")
+                     .arg(f->isFirstField ? tr("First") : tr("Second"), Timeline::formatTime(f->fileLoc, m_open.rfHz))
+                     .arg(f->fileLoc);
+        lines << (f->estimatedSync ? tr("No sync detected: free-running, line positions estimated")
+                  : f->syncConf >= 100 ? tr("Sync OK")
+                                       : tr("Sync OK, uneven line timing (a jump of over 4 samples between lines)"));
+        if (f->decodeFaults & 1)
+            lines << tr("Progressive content: field order flipped");
+        if (f->decodeFaults & 4)
+            lines << tr("Two fields of the same order in a row: a field was skipped");
+        if (f->isDuplicateField)
+            lines << tr("Repeated field (fills in a skipped one)");
+        lines << tr("%n dropout(s)", nullptr, int(f->dropouts.size()));
+        if (f->burstStartLine < 0)
+            lines << tr("No colour burst: colour killer on");
+        else if (f->burstStartLine > 0)
+            lines << tr("Colour from field line %1").arg(f->burstStartLine);
+        if (!std::isnan(f->bPsnr))
+            lines << tr("VITS black PSNR %1 dB").arg(f->bPsnr, 0, 'f', 1);
+        if (!std::isnan(f->wSnr))
+            lines << tr("VITS white SNR %1 dB").arg(f->wSnr, 0, 'f', 1);
+        tip << lines.join(QStringLiteral("<br>"));
+    }
+    if (m_frame->first && !m_frame->second)
+        tip << tr("Single field: no second field followed it");
+    frameText += QStringLiteral("  ·  ") + (noSync ? tr("No sync") : tr("Sync OK"));
+    if (faults)
+        frameText += QStringLiteral("  ·  ") + tr("Field order fault");
+    else if (repeated)
+        frameText += QStringLiteral("  ·  ") + tr("Repeated field");
+    frameText += QStringLiteral("  ·  ") + tr("%n dropout(s)", nullptr, dropouts);
+    if (!std::isnan(bPsnr))
+        frameText += QStringLiteral("  ·  ") + tr("bPSNR %1 dB").arg(bPsnr, 0, 'f', 1);
     m_frameText = frameText;
+    m_frameTip = QStringLiteral("<p style='white-space:pre'>") + tip.join(QStringLiteral("<br><br>")) + QStringLiteral("</p>");
     updatePlayRate();
 }
 

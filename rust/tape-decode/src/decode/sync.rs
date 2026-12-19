@@ -208,6 +208,53 @@ struct GetFirstHsyncLocResult {
     next_field: Option<f64>,
     first_field: bool,
     prev_hsync_diff: f64,
+    /// LOCAL: the first hsync was estimated from the previous field's (no
+    /// vertical interval found): the field is free-running.
+    estimated: bool,
+    /// LOCAL: placed on the free-run grid (see [`FreeRunGrid`]).
+    grid: bool,
+}
+
+/// LOCAL: where a field without a vertical interval goes while the decoder
+/// free-runs from its start and has not found sync yet: on a grid of nominal
+/// frames counted from sample 0, so every decode of a stretch without sync
+/// places its fields alike, wherever it started.
+#[derive(Clone, Copy)]
+struct FreeRunGrid {
+    /// The first hsync of the next first and second field on the grid, as
+    /// positions in the field's input.
+    first_hsync: [f64; 2],
+    /// The nominal line length the grid is laid out in.
+    linelen: f64,
+}
+
+impl FreeRunGrid {
+    /// Line 0 at least this many lines into the input.
+    const MIN_LINE0_LINES: f64 = 2.0;
+
+    fn new(spec: &DecoderSpec, readloc: u64, is_ntsc: bool, num_eq_pulses: f64) -> Self {
+        let linelen = spec.linelen() as f64;
+        let [lines_first, lines_second] = spec.sys_field_lines.map(|lines| lines as f64);
+        let frame = (lines_first + lines_second) * linelen;
+        // From a first field's first hsync to the second field's, as the
+        // estimate off the previous field counts it.
+        let to_second = if is_ntsc { lines_first } else { lines_second } * linelen;
+        let readloc = readloc as f64;
+        // A first field's line 0 is the minimum into the input at sample 0.
+        let phase = (Self::MIN_LINE0_LINES + hsync_start_line(is_ntsc, true, num_eq_pulses)) * linelen;
+        let first_hsync = [true, false].map(|first_field| {
+            let offset = phase + if first_field { 0.0 } else { to_second };
+            let earliest = readloc
+                + (Self::MIN_LINE0_LINES + hsync_start_line(is_ntsc, first_field, num_eq_pulses)) * linelen;
+            ((earliest - offset) / frame).ceil() * frame + offset - readloc
+        });
+        Self { first_hsync, linelen }
+    }
+
+    /// The order of the earlier of the two fields.
+    fn first_field(&self) -> bool {
+        self.first_hsync[0] <= self.first_hsync[1]
+    }
 }
 
 /// Scan the valid pulse train and, for the leading and trailing vblank sections,
@@ -394,6 +441,7 @@ fn get_first_hsync_loc(
     last_field_offset_lines: f64,
     field_order_confidence: i64,
     fallback: Option<Line0FallbackResult>,
+    free_run_grid: Option<FreeRunGrid>,
 ) -> GetFirstHsyncLocResult {
     // Only the fallback line-0 location is consulted below; the field-order hints
     // are consumed inside `decide_field_order`. -1.0 means "no fallback".
@@ -426,7 +474,18 @@ fn get_first_hsync_loc(
     // hsync to this field's vertical interval, else to its fallback line 0,
     // else to its first pulse; without any pulse the estimate below places
     // this field one on.
-    let seed = (inter_field_state.prev_first_field != -1).then(|| {
+    // LOCAL: free-running before sync was found, the previous fields were
+    // placed, not found: a field without any vertical interval pulse takes
+    // its order from the grid, one with some is judged as without a previous
+    // field.
+    let unlocked_seed = free_run_grid.map(|grid| {
+        (vblank_pulses[..8].iter().all(|&pulse| pulse == -1.0) && fallback.is_none())
+            .then(|| grid.first_field())
+    });
+    let seed = if let Some(seed) = unlocked_seed {
+        seed
+    } else {
+        (inter_field_state.prev_first_field != -1).then(|| {
         let reference = vblank_pulses[..4]
             .iter()
             .copied()
@@ -441,7 +500,8 @@ fn get_first_hsync_loc(
                 .round_ties_even() as i64
         });
         (inter_field_state.prev_first_field == 1) == (elapsed.rem_euclid(2) == 0)
-    });
+        })
+    };
 
     let first_field = decide_field_order(
         field_order_lengths,
@@ -571,7 +631,7 @@ fn get_first_hsync_loc(
         first_hsync_loc = fallback_line0loc + meanlinelen * hsync_start_line;
         valid_location_count = 1;
     } else if first_vblank_valid_location_count == 6
-        || (inter_field_state.prev_first_hsync_loc <= 0.0
+        || ((inter_field_state.prev_first_hsync_loc <= 0.0 || inter_field_state.free_run_unlocked)
             && first_vblank_valid_location_count != 0
             && first_vblank_valid_location_count > last_vblank_valid_location_count)
     {
@@ -579,7 +639,7 @@ fn get_first_hsync_loc(
         valid_location_count = first_vblank_valid_location_count;
         offset = first_vblank_offset;
     } else if last_vblank_valid_location_count == 6
-        || (inter_field_state.prev_first_hsync_loc <= 0.0
+        || ((inter_field_state.prev_first_hsync_loc <= 0.0 || inter_field_state.free_run_unlocked)
             && last_vblank_valid_location_count != 0
             && last_vblank_valid_location_count > first_vblank_valid_location_count)
     {
@@ -601,7 +661,13 @@ fn get_first_hsync_loc(
         .round_ties_even();
 
     let mut used_estimated_hsync = false;
-    if valid_location_count == 0 && inter_field_state.prev_first_hsync_loc > 0.0 {
+    // LOCAL: free-running before sync was found: on the grid, in nominal lines.
+    let grid = free_run_grid.filter(|_| valid_location_count == 0);
+    if let Some(grid) = grid {
+        first_hsync_loc = grid.first_hsync[usize::from(!first_field)];
+        valid_location_count = 1;
+        used_estimated_hsync = true;
+    } else if valid_location_count == 0 && inter_field_state.prev_first_hsync_loc > 0.0 {
         let mut estimated_hsync_with_offset = if (-0.5..=0.5).contains(&prev_hsync_diff) {
             estimated_hsync_loc + meanlinelen * prev_hsync_diff
         } else {
@@ -621,10 +687,14 @@ fn get_first_hsync_loc(
         used_estimated_hsync = true;
     }
 
+    let meanlinelen = grid.map_or(meanlinelen, |grid| grid.linelen);
     if valid_location_count > 0 {
         offset /= valid_location_count as f64;
-        first_hsync_loc =
-            ((first_hsync_loc + offset) / valid_location_count as f64).round_ties_even();
+        first_hsync_loc = if grid.is_some() {
+            first_hsync_loc
+        } else {
+            ((first_hsync_loc + offset) / valid_location_count as f64).round_ties_even()
+        };
 
         if !used_estimated_hsync {
             prev_hsync_diff = (first_hsync_loc - estimated_hsync_loc) / meanlinelen;
@@ -651,7 +721,7 @@ fn get_first_hsync_loc(
             }
         }
 
-        if hsync_count > 0 {
+        if hsync_count > 0 && grid.is_none() {
             hsync_offset /= hsync_count as f64;
             first_hsync_loc -= hsync_offset;
         }
@@ -667,6 +737,8 @@ fn get_first_hsync_loc(
             next_field: Some(next_field),
             first_field,
             prev_hsync_diff,
+            estimated: used_estimated_hsync,
+            grid: grid.is_some(),
         };
     }
 
@@ -677,6 +749,8 @@ fn get_first_hsync_loc(
         next_field: None,
         first_field,
         prev_hsync_diff,
+        estimated: false,
+        grid: false,
     }
 }
 
@@ -710,6 +784,8 @@ struct PulseClassificationResult {
     vblank_next: Option<f64>,
     is_first_field: bool,
     prev_hsync_diff: f64,
+    estimated_sync: bool,
+    free_run_grid: bool,
 }
 
 #[inline(always)]
@@ -1567,7 +1643,8 @@ fn try_get_pulses_core(
     if spec.rf_fallback_vsync {
         let mut expected_line0 = None;
         let mut expected_first_field = None;
-        if inter_field_state.prev_first_hsync_readloc != -1 {
+        // LOCAL: not off fields placed before sync was found.
+        if inter_field_state.prev_first_hsync_readloc != -1 && !inter_field_state.free_run_unlocked {
             let prev_first_field = match inter_field_state.prev_first_field {
                 0 => false,
                 1 => true,
@@ -1619,17 +1696,23 @@ fn try_get_pulses_core(
         prev_first_hsync_offset_lines,
         spec.rf_field_order_confidence,
         fallback,
+        inter_field_state
+            .free_run_unlocked
+            .then(|| FreeRunGrid::new(spec, field.readloc, is_ntsc, num_pulses)),
     );
 
     PulseClassificationResult {
         valid_pulses: valid_samples,
-        meanlinelen,
+        // LOCAL: a field on the free-run grid is laid out in nominal lines.
+        meanlinelen: if first_hsync.grid { spec.linelen() as f64 } else { meanlinelen },
         line0loc: first_hsync.line0loc,
         first_hsync_loc: first_hsync.first_hsync_loc,
         first_hsync_loc_line: first_hsync.hsync_start_line,
         vblank_next: first_hsync.next_field,
         is_first_field: first_hsync.first_field,
         prev_hsync_diff: first_hsync.prev_hsync_diff,
+        estimated_sync: first_hsync.estimated,
+        free_run_grid: first_hsync.grid,
     }
 }
 
@@ -1645,6 +1728,10 @@ pub(crate) struct FirstHsync {
     /// Lines from the estimate off the previous field's first hsync to the
     /// pulse (the previous field's own value when the estimate was used).
     pub(crate) diff: f64,
+    /// LOCAL: estimated from the previous field's first hsync.
+    pub(crate) estimated: bool,
+    /// LOCAL: placed on the free-run grid, in nominal lines.
+    pub(crate) grid: bool,
 }
 
 pub(crate) struct PulseResult {
@@ -1985,8 +2072,10 @@ pub(crate) fn try_get_pulses(
         levels.hz_ire = (found.blank_level - found.sync_level) / -spec.sys_vsync_ire;
     }
 
+    // LOCAL: free-running before any field goes on without pulses too.
     if found.pulses.is_empty()
-        && (inter_field_state.prev_first_hsync_loc == -1.0 || spec.rf_fallback_vsync)
+        && ((inter_field_state.prev_first_hsync_loc == -1.0 && !inter_field_state.free_run_unlocked)
+            || spec.rf_fallback_vsync)
     {
         return None;
     }
@@ -2004,6 +2093,8 @@ pub(crate) fn try_get_pulses(
                 .line0loc
                 .expect("line 0 is located together with the first hsync"),
             diff: result.prev_hsync_diff,
+            estimated: result.estimated_sync,
+            grid: result.free_run_grid,
         }),
         meanlinelen: result.meanlinelen,
         sync_level: found.sync_level,

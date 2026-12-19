@@ -583,6 +583,10 @@ pub struct FieldInfoEntry {
     pub drop_outs: Option<DropOuts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decode_faults: Option<i64>,
+    /// LOCAL: the field was placed by the estimate off the previous one, as
+    /// no vertical interval was found (free-running). Not in the `.tbc.json`.
+    #[serde(skip)]
+    pub estimated_sync: bool,
 }
 
 #[derive(Clone)]
@@ -770,6 +774,9 @@ struct InterFieldState {
     /// The working video levels; with `--use-saved-levels` the next field is
     /// sliced between them instead of re-detecting its levels.
     levels: VideoLevels,
+    /// LOCAL: free-running from the start and no field accepted yet (see
+    /// [`InterFieldState::free_running`]).
+    free_run_unlocked: bool,
 }
 
 impl InterFieldState {
@@ -781,6 +788,18 @@ impl InterFieldState {
             prev_first_field: -1,
             compute_linelocs_issues: false,
             levels: VideoLevels::nominal(spec),
+            free_run_unlocked: false,
+        }
+    }
+
+    /// LOCAL: free-running from the start (`DecodeRequest::rf_free_run`):
+    /// until a field is accepted, a field without a vertical interval is
+    /// placed a few lines into its input (as a first field) instead of being
+    /// dropped. A field with sync overrides that as it does after a dropout.
+    fn free_running(spec: &DecoderSpec) -> Self {
+        Self {
+            free_run_unlocked: true,
+            ..Self::new(spec)
         }
     }
 }
@@ -817,6 +836,9 @@ struct DecodedField {
     /// depend only on the line-location spline, so they are identical for every
     /// channel; `downscale_raw_vec` fills this on the first call and reuses it.
     wow_analysis: Option<(f64, f64)>,
+    /// LOCAL: no vertical interval was found: the field was placed by the
+    /// estimate off the previous one (free-running).
+    estimated_sync: bool,
 }
 
 impl DecodedField {
@@ -1567,6 +1589,7 @@ impl FieldOrder {
                 },
                 drop_outs: None,
                 decode_faults: (decode_faults != 0).then_some(decode_faults),
+                estimated_sync: field_obj.estimated_sync,
             };
 
             if write_field {
@@ -1752,7 +1775,12 @@ impl Decoder {
     /// A decoder taking its demodulated blocks from `blocks`, which other
     /// threads fill ahead of it when they are [`DemodBlocks::shared`].
     pub fn with_demod_blocks(spec: Arc<DecoderSpec>, fdoffset: u64, blocks: Arc<DemodBlocks>) -> Self {
-        let inter_field_state = InterFieldState::new(&spec);
+        // LOCAL: free-running from the start (`DecodeRequest::rf_free_run`).
+        let inter_field_state = if spec.rf_free_run {
+            InterFieldState::free_running(&spec)
+        } else {
+            InterFieldState::new(&spec)
+        };
         let conversion_lo = spec
             .chroma_phase_continuous()
             .then(|| ConversionLoState::new(&spec));

@@ -832,6 +832,7 @@ pub(crate) fn predecode_field_from_rawdecode(
         chroma_carrier: spec.decoder_color_under_carrier,
         chroma_heterodyne: None,
         wow_analysis: None,
+        estimated_sync: false,
     };
     let do_level_detect = !spec.rf_saved_levels || inter_field_state.compute_linelocs_issues;
     let mut res = try_get_pulses(
@@ -876,8 +877,10 @@ pub(crate) fn predecode_field_from_rawdecode(
                 }
                 NextField::At((line0loc - (res.meanlinelen * 20.0)).max(pending_field.inlinelen))
             } else {
+                // LOCAL: a field on the free-run grid takes the nominal
+                // lines, not the noise's pulses.
                 let linelocs_vec = valid_pulses_to_linelocs(
-                    &pending_field.validpulses,
+                    if first_hsync.grid { &[] } else { &pending_field.validpulses },
                     (first_hsync.loc as i64) as f64,
                     first_hsync.line as i64,
                     res.meanlinelen,
@@ -907,7 +910,7 @@ pub(crate) fn predecode_field_from_rawdecode(
                 }
 
                 let mut linebad_vec = vec![0u8; linelocs_vec.len()];
-                let linelocs2_vec = if !spec.rf_skip_hsync_refine {
+                let linelocs2_vec = if !spec.rf_skip_hsync_refine && !first_hsync.grid {
                     let normal_hsync_length = usectoinpx(spec, spec.sys_hsync_pulse_us) as usize;
                     refine_linelocs_hsync(
                         spec,
@@ -930,6 +933,8 @@ pub(crate) fn predecode_field_from_rawdecode(
                 }
                 pending_field.valid = true;
                 pending_field.levels = levels;
+                // LOCAL: free-running: placed by the estimate, not by sync.
+                pending_field.estimated_sync = first_hsync.estimated;
                 // The field is accepted: the next field's sync search starts
                 // from its first hsync, order and levels.
                 inter_field_state.prev_first_hsync_readloc = pending_field.readloc as i64;
@@ -938,6 +943,9 @@ pub(crate) fn predecode_field_from_rawdecode(
                 inter_field_state.prev_first_field = i64::from(is_first_field);
                 inter_field_state.compute_linelocs_issues = bad_lines >= 30;
                 inter_field_state.levels = levels;
+                // LOCAL: until a field is found by its sync, free-running
+                // fields keep to the grid.
+                inter_field_state.free_run_unlocked &= first_hsync.estimated;
 
                 pending_field.linelocs = Some(linelocs2_vec);
                 NextField::At(nextfield)

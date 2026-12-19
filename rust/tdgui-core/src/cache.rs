@@ -125,6 +125,7 @@ mod tests {
             sync_conf: -2,
             b_psnr: 41.5,
             dropout_count: 1,
+            estimated_sync: true,
             ..Default::default()
         };
         let luma: Vec<u16> = (0..5000).collect();
@@ -142,6 +143,7 @@ mod tests {
             assert!(field.dropout(1).is_none());
             let m = field.meta();
             assert_eq!((m.file_loc, m.seq_no, m.is_first_field, m.sync_conf, m.b_psnr), (7, 3, true, -2, 41.5));
+            assert!(m.estimated_sync && !m.is_duplicate_field);
             assert!(m.w_snr.is_nan());
         }
         let bytes = std::fs::read(&path).unwrap();

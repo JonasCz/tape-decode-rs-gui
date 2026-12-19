@@ -4,14 +4,12 @@
 #include <QHelpEvent>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QToolButton>
 #include <QToolTip>
 
 #include <cmath>
 
 #include "audio/alignmap.h"
 #include "audio/audioengine.h"
-#include "widgets/icons.h"
 
 AudioWaveform::AudioWaveform(AudioEngine *audio, QWidget *parent) : QWidget(parent), m_audio(audio)
 {
@@ -20,34 +18,6 @@ AudioWaveform::AudioWaveform(AudioEngine *audio, QWidget *parent) : QWidget(pare
     m_poll.setInterval(80);
     connect(&m_poll, &QTimer::timeout, this, qOverload<>(&QWidget::update));
     connect(audio, &AudioEngine::tracksChanged, this, qOverload<>(&QWidget::update));
-
-    // Zoom buttons under the meters: "+" lowers the top level, "-" raises it, reset -> 0 dB.
-    auto make = [this](const QString &text, const QIcon &icon) {
-        auto *b = new QToolButton(this);
-        b->setAutoRaise(true);
-        b->setFocusPolicy(Qt::TabFocus);
-        b->setFixedSize(kBtn, kBtn);
-        b->setIconSize(QSize(kBtn - 4, kBtn - 4));
-        if (icon.isNull()) {
-            QFont f = b->font();
-            f.setBold(true);
-            b->setFont(f);
-            b->setText(text);
-        } else {
-            b->setIcon(icon);
-        }
-        return b;
-    };
-    m_zoomOutBtn = make(QStringLiteral("−"), QIcon());
-    m_zoomInBtn = make(QStringLiteral("+"), QIcon());
-    m_resetBtn = make(QString(), icons::revert());
-    m_zoomOutBtn->setAccessibleName(tr("Zoom out audio level"));
-    m_zoomInBtn->setAccessibleName(tr("Zoom in audio level"));
-    m_resetBtn->setAccessibleName(tr("Reset audio level zoom"));
-    connect(m_zoomOutBtn, &QToolButton::clicked, this, [this] { zoomOut(); });
-    connect(m_zoomInBtn, &QToolButton::clicked, this, [this] { zoomIn(); });
-    connect(m_resetBtn, &QToolButton::clicked, this, [this] { setTopDb(0); });
-    updateTopButtons();
 }
 
 void AudioWaveform::setTopDb(double db)
@@ -56,39 +26,18 @@ void AudioWaveform::setTopDb(double db)
     if (db == m_topDb)
         return;
     m_topDb = db;
-    updateTopButtons();
     update();
     emit topDbChanged(m_topDb);
 }
 
-void AudioWaveform::updateTopButtons()
+void AudioWaveform::setWindowSeconds(double s)
 {
-    const QString now = tr("Top level: %1 dBFS").arg(m_topDb, 0, 'f', 0);
-    m_zoomOutBtn->setEnabled(m_topDb < 0);
-    m_zoomInBtn->setEnabled(m_topDb > kTopFloorDb);
-    m_resetBtn->setEnabled(m_topDb < 0);
-    m_zoomOutBtn->setToolTip(m_topDb < 0 ? tr("Zoom out: raise the top level by %1 dB\n%2").arg(kTopStepDb, 0, 'f', 0).arg(now)
-                                         : tr("Zoom out (the top level is already 0 dBFS)"));
-    m_zoomInBtn->setToolTip(m_topDb > kTopFloorDb
-                                ? tr("Zoom in: lower the top level by %1 dB, so weak audio fills the waveform and meters\n%2")
-                                      .arg(kTopStepDb, 0, 'f', 0).arg(now)
-                                : tr("Zoom in (the top level is at its limit, %1 dBFS)").arg(kTopFloorDb, 0, 'f', 0));
-    m_resetBtn->setToolTip(tr("Reset the waveform and meters to a 0 dBFS top level\n%1").arg(now));
-}
-
-int AudioWaveform::footerHeight() const
-{
-    return kBtn + 1;
-}
-
-void AudioWaveform::resizeEvent(QResizeEvent *)
-{
-    const int total = 3 * kBtn;
-    const int x0 = std::max(0, (meterWidth() + 3 - total) / 2);
-    const int y = height() - kBtn - 1;
-    m_zoomOutBtn->move(x0, y);
-    m_zoomInBtn->move(x0 + kBtn, y);
-    m_resetBtn->move(x0 + 2 * kBtn, y);
+    s = std::clamp(s, kWindowMin, kWindowMax);
+    if (s == m_window)
+        return;
+    m_window = s;
+    update();
+    emit windowSecondsChanged(m_window);
 }
 
 double AudioWaveform::rfRate() const
@@ -141,7 +90,7 @@ QString sampleRateText(int hz)
 int AudioWaveform::meterWidth() const
 {
     const int labels = int(QFontMetricsF(smallFont(font())).horizontalAdvance(dbText(-96))) + 6 + 2 * kBarW + 3 + 4;
-    return std::max(labels, 3 * kBtn + 3);
+    return labels;
 }
 
 int AudioWaveform::headerHeight() const
@@ -171,11 +120,11 @@ bool AudioWaveform::event(QEvent *e)
                 }
                 tip = tr("Peak level (dBFS) of the current frame, or of the audio playing.\n"
                          "Green up to \u221212 dB, amber up to \u22123 dB, red above: near clipping.\n"
-                         "Top of the meters: %1 dBFS (zoom buttons below).").arg(m_topDb, 0, 'f', 0);
+                         "Top of the meters: %1 dBFS (Audio menu: Zoom In/Out Vertical).").arg(m_topDb, 0, 'f', 0);
                 if (!levels.isEmpty())
                     tip += QLatin1Char('\n') + levels.join(QStringLiteral(" · "));
             } else {
-                tip = tr("Audio around the playhead (%1 s). Click to go there.").arg(m_window, 0, 'f', 0);
+                tip = tr("Audio around the playhead (%1 s). Click to go there.").arg(m_window, 0, 'g', 3);
                 if (m_topDb < 0)
                     tip += tr("\nFull height = %1 dBFS; red where the audio exceeds it.").arg(m_topDb, 0, 'f', 0);
             }
@@ -355,7 +304,7 @@ void AudioWaveform::paintEvent(QPaintEvent *)
     const QFontMetricsF fm(p.font());
     const int bars = std::min(ch, 2);
     const int barsLeft = meterW - 2 - bars * kBarW - (bars - 1) * 3;
-    const QRect meter(barsLeft, area.top(), bars * kBarW + (bars - 1) * 3, std::max(8, area.height() - footerHeight()));
+    const QRect meter(barsLeft, area.top(), bars * kBarW + (bars - 1) * 3, std::max(8, area.height()));
     // The meter spans kMeterSpanDb below the top level (0 dBFS by default).
     const double floorDb = m_topDb - kMeterSpanDb;
     auto yForDb = [&](double db) { return meter.bottom() + 1 - (db - floorDb) / kMeterSpanDb * meter.height(); };

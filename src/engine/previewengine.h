@@ -156,6 +156,19 @@ public:
     // The disk store's session directory (empty in RAM mode).
     QString diskCacheDirectory() const;
 
+    // Display pre-scaling: the view's layout + scaling to screen pixels
+    // (VideoView::displayTransform()), run by the render threads on the next
+    // few rendered frames after the shown one, so playback shows a frame
+    // already scaled for the screen when it is due instead of scaling it
+    // then. Called on render threads: must be thread-safe (a snapshot).
+    // `serial` identifies the transform; frames scaled by an older one are
+    // scaled again. A null transform turns pre-scaling off.
+    using DisplayTransform = std::function<QImage(const QImage &)>;
+    void setDisplayTransform(DisplayTransform transform, quint64 serial);
+    // The pre-scaled picture of `frame` (its current render), with the serial
+    // of the transform that made it; null if there is none yet.
+    QImage displayImage(const FramePtr &frame, quint64 *serial) const;
+
     // Synchronously wait (pumping nothing) until the wanted frame is shown or
     // timeoutMs passes. For scripted/self-test mode only.
     bool waitForFrame(int timeoutMs);
@@ -186,6 +199,11 @@ private:
         quint64 renderToken = 0;
         int renderingVersion = -1;
         quint64 lastUse = 0; // m_useTick when inserted or last shown (LRU)
+        // Pre-scaled `image` (setDisplayTransform()) and the transform serial
+        // that made it (0 = none); displayBusy: a render thread is scaling it.
+        QImage display;
+        quint64 displaySerial = 0;
+        bool displayBusy = false;
     };
     // A render prepared under m_mutex and run without it.
     struct RenderJob
@@ -250,6 +268,12 @@ private:
     // Render up to maxCount not-yet-rendered frames ahead of the current one
     // (skipping frames another thread is rendering).
     bool renderAheadLocked(std::unique_lock<std::mutex> &lock, int maxCount);
+    // Pre-scale the first of the next few rendered frames after the current
+    // one that has no display image of the current transform (render
+    // threads; see setDisplayTransform()). Returns false if there is none.
+    bool prescaleAheadLocked(std::unique_lock<std::mutex> &lock);
+    // Frames ahead of the current one to keep pre-scaled (memory bound).
+    int prescaleFramesLocked() const;
     // First frame ahead of the current one that needs rendering and is not
     // being rendered, or null.
     FramePtr nextToRenderLocked() const;
@@ -358,6 +382,10 @@ private:
     RateMeter m_decodeMeter, m_renderMeter;
     QElapsedTimer m_clock;
     RenderSettings m_settings;
+    DisplayTransform m_displayTransform;
+    quint64 m_displaySerial = 0;
+    qint64 m_displayBytes = 0; // size of the last pre-scaled image (for the frame count)
+    quint64 m_prescaledFor = ~0ull; // m_current->begin at the last sweep of old scaled images
     double m_bufferSeconds = 10;
     int m_readAhead = 50;   // frames, from m_bufferSeconds (updateReadAheadLocked())
     int m_maxCache = 160;   // working-set frames (never evicted for the limits below)

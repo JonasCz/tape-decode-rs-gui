@@ -269,7 +269,8 @@ void Timeline::contextMenuEvent(QContextMenuEvent *event)
 void Timeline::paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage kind, const QPalette &pal)
 {
     // Told apart by brightness and texture too, not only by hue: solid mid
-    // green, bright dotted amber, dark red with a hatch, flat dark grey.
+    // green, bright dotted amber, blue with a forward hatch, dark red with a
+    // backward hatch, flat dark grey.
     switch (kind) {
     case FieldIndex::Coverage::Decoded:
         p.fillRect(r, QColor(60, 170, 90));
@@ -277,6 +278,10 @@ void Timeline::paintCoverage(QPainter &p, const QRectF &r, FieldIndex::Coverage 
     case FieldIndex::Coverage::Faulty:
         p.fillRect(r, QColor(245, 180, 50));
         p.fillRect(r, QBrush(QColor(90, 50, 0), Qt::Dense6Pattern));
+        break;
+    case FieldIndex::Coverage::FreeRun:
+        p.fillRect(r, QColor(50, 100, 180));
+        p.fillRect(r, QBrush(QColor(170, 205, 250), Qt::FDiagPattern));
         break;
     case FieldIndex::Coverage::NoSignal:
         p.fillRect(r, QColor(105, 25, 25));
@@ -306,7 +311,8 @@ QWidget *Timeline::createLegend(QWidget *parent)
         QString text;
     } rows[] = {
         {FieldIndex::Coverage::Decoded, tr("Decoded fields (solid green)")},
-        {FieldIndex::Coverage::Faulty, tr("Decoded with faults or low sync confidence (dotted amber)")},
+        {FieldIndex::Coverage::Faulty, tr("Decoded with a field order fault (dotted amber)")},
+        {FieldIndex::Coverage::FreeRun, tr("Free-running: no vertical sync, fields placed at the nominal spacing (striped blue)")},
         {FieldIndex::Coverage::NoSignal, tr("No valid fields found: no signal (hatched dark red)")},
         {FieldIndex::Coverage::Unknown, tr("Not decoded yet (flat grey)")},
     };
@@ -611,7 +617,10 @@ QString Timeline::hoverText(double x, double y) const
             tip += QLatin1Char('\n') + tr("Decoded");
             break;
         case FieldIndex::Coverage::Faulty:
-            tip += QLatin1Char('\n') + tr("Decoded with faults or low sync confidence");
+            tip += QLatin1Char('\n') + tr("Decoded with a field order fault");
+            break;
+        case FieldIndex::Coverage::FreeRun:
+            tip += QLatin1Char('\n') + tr("Free-running (no vertical sync: line positions estimated)");
             break;
         case FieldIndex::Coverage::NoSignal:
             tip += QLatin1Char('\n') + tr("No signal (no valid fields found)");
@@ -637,12 +646,12 @@ QString Timeline::hoverText(double x, double y) const
             if (!std::isnan(nearest.bPsnr) && nearest.bPsnr > 0)
                 parts << tr("bPSNR %1 dB").arg(nearest.bPsnr, 0, 'f', 1);
             parts << tr("%n dropout(s)", nullptr, nearest.dropoutCount);
-            parts << tr("sync %1").arg(nearest.syncConf);
+            parts << (nearest.estimatedSync ? tr("no sync") : tr("sync OK"));
             tip += QLatin1Char('\n') + parts.join(QStringLiteral(" · "));
         }
     }
     if (y >= kRulerH && y < kRulerH + kStripH)
-        tip += QLatin1Char('\n') + tr("Strip: green decoded · dotted amber faulty · hatched red no signal · grey not decoded");
+        tip += QLatin1Char('\n') + tr("Strip: green decoded · dotted amber faulty · striped blue free-running · hatched red no signal · grey not decoded");
     return tip;
 }
 

@@ -47,6 +47,7 @@ FieldPtr convertField(td_field *f)
     d->fieldPhaseId = int(info.field_phase_id);
     d->burstStartLine = int(info.burst_start_line);
     d->decodeFaults = info.decode_faults;
+    d->estimatedSync = info.estimated_sync;
     d->bPsnr = info.b_psnr;
     d->wSnr = info.w_snr;
     size_t len = 0;
@@ -389,6 +390,7 @@ bool writeFrameFile(const QString &path, const FieldPtr &first, const FieldPtr &
         v.meta.field_phase_id = f->fieldPhaseId;
         v.meta.burst_start_line = f->burstStartLine;
         v.meta.decode_faults = f->decodeFaults;
+        v.meta.estimated_sync = f->estimatedSync;
         v.meta.b_psnr = f->bPsnr;
         v.meta.w_snr = f->wSnr;
         v.meta.dropout_count = runs[count].size();

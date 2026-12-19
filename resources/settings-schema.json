@@ -629,17 +629,19 @@
   "label": "No-signal stretches",
   "group": "export",
   "type": "enum",
-  "default": "black",
+  "default": "noise",
   "consumer": "export",
   "choices": [
+   "noise",
    "black",
    "skip"
   ],
   "choice_labels": {
+   "noise": "Free-run (noise, as the preview)",
    "black": "Black frames (keep length and audio)",
    "skip": "Skip"
   },
-  "help": "Where the range has no fields (before the decoder first locks on, or a gap), insert black frames at nominal spacing with the sidecar audio of that time, or leave the stretch out. Once it has locked, tape-decode free-runs through dropouts, so this mostly affects the start of a capture."
+  "help": "What the export does where no sync is found (blank tape, the start of a capture before the signal, a long dropout). Free-run: the decoder keeps producing fields at the nominal spacing, as the preview does with Free run if no valid fields found, so the export shows the noise (stretches with no pulses at all still become black frames). Black frames: the decoder does not free-run before it first locks, and stretches without fields become black frames at nominal spacing with the sidecar audio of that time, keeping the length. Skip: such stretches are left out. Once locked, the decoder always free-runs through dropouts. Applies to the export only, whatever the decoder option."
  },
  {
   "key": "export_side_tbc",

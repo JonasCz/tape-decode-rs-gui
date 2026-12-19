@@ -51,6 +51,10 @@ qt_add_library(tdgui-app STATIC
     widgets/videoview.cpp widgets/videoview.h
 )
 target_include_directories(tdgui-app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(WIN32)
+    # Playback pacing (engine/playback.cpp): DWM refresh timing, timer resolution.
+    target_link_libraries(tdgui-app PUBLIC dwmapi winmm)
+endif()
 target_link_libraries(tdgui-app PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Multimedia Qt6::Concurrent Qt6::Svg Qt6::Network
     PkgConfig::SNDFILE PkgConfig::SAMPLERATE

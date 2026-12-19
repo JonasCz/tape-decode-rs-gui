@@ -18,7 +18,8 @@ use crate::request::{
 /// line. The profile, the input, the range and the threads are passed
 /// separately.
 ///
-/// Added: `skip_chroma` (the CLI skips chroma when `--chroma-out` is absent).
+/// Added: `skip_chroma` (the CLI skips chroma when `--chroma-out` is absent)
+/// and `free_run` (the CLI never free-runs before it first locks).
 /// `input_format` and `frequency` are listed so the settings panel can be
 /// generated from one schema; the decoder takes both from the opened
 /// `td_source`, and `td_spec_new` ignores them.
@@ -57,6 +58,9 @@ pub struct DecodeArgs {
     pub disable_right_hsync: bool,
     pub fallback_vsync: Option<bool>,
     pub relaxed_line0: bool,
+    /// Added (no CLI flag): free-run from the start of a decode, see
+    /// `DecodeRequest::rf_free_run`.
+    pub free_run: bool,
     pub field_order_confidence: i64,
     pub field_order_action: Option<CliFieldOrderAction>,
     pub use_saved_levels: bool,
@@ -110,6 +114,7 @@ impl Default for DecodeArgs {
             disable_right_hsync: false,
             fallback_vsync: None,
             relaxed_line0: false,
+            free_run: true,
             field_order_confidence: 100,
             field_order_action: None,
             use_saved_levels: false,

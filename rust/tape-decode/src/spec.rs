@@ -153,6 +153,8 @@ pub struct DecoderSpec {
     pub(crate) rf_ire0_adjust: Ire0Adjust,
     pub(crate) ire0_adjust_windows: Ire0AdjustWindows,
     pub(crate) rf_relaxed_line0: bool,
+    /// LOCAL: see `DecodeRequest::rf_free_run`.
+    pub(crate) rf_free_run: bool,
     pub(crate) rf_detect_chroma_track_phase: bool,
     pub(crate) rf_enable_color_killer: bool,
     pub(crate) rf_disable_burst_hsync: bool,
@@ -872,6 +874,7 @@ impl DecoderSpec {
             rf_ire0_adjust: request.rf_ire0_adjust,
             ire0_adjust_windows: ire0_adjust_windows(sys_params, tbc_sample_rate)?,
             rf_relaxed_line0: request.rf_relaxed_line0,
+            rf_free_run: request.rf_free_run,
             rf_detect_chroma_track_phase: request.rf_detect_chroma_track_phase,
             rf_enable_color_killer: request.rf_enable_color_killer,
             rf_disable_burst_hsync,

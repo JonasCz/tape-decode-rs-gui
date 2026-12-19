@@ -14,6 +14,7 @@ struct FieldSummary
     bool isFirstField = false;
     int syncConf = 0;
     qint64 decodeFaults = 0;
+    bool estimatedSync = false; // free-running: placed without vertical sync
     int dropoutCount = 0;
     float bPsnr = 0; // NaN when unknown
 };
@@ -28,7 +29,7 @@ class FieldIndex : public QObject
 {
     Q_OBJECT
 public:
-    enum class Coverage { Unknown, Decoded, Faulty, NoSignal };
+    enum class Coverage { Unknown, Decoded, Faulty, FreeRun, NoSignal };
     struct Span
     {
         quint64 begin, end;

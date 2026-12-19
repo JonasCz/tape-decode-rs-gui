@@ -257,7 +257,8 @@ private:
     QByteArray m_preFullScreenState;
     QRect m_preFullScreenRect;
     bool m_preFullScreenMaximized = false;
-    QString m_frameText;     // frame number, sync, bPSNR of the shown frame
+    QString m_frameText;     // frame number, sync, faults, dropouts, bPSNR of the shown frame
+    QString m_frameTip;      // the same per field, as the tooltip
     QString m_bufferText;    // "Buffer N frames · decoding X fps"
     QString m_bufferingText; // "Buffering …"
     QTimer m_seekTimer;
