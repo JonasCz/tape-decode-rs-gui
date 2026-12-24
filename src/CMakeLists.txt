@@ -36,6 +36,7 @@ qt_add_library(tdgui-app STATIC
     jobs/jobrunner.cpp jobs/jobrunner.h
     jobs/jobspec.cpp jobs/jobspec.h
     jobs/jobswindow.cpp jobs/jobswindow.h
+    jobs/taskbarprogress.cpp jobs/taskbarprogress.h
     settings/settingsmodel.cpp settings/settingsmodel.h
     settings/settingspanel.cpp settings/settingspanel.h
     settings/stageoptions.cpp settings/stageoptions.h
@@ -53,7 +54,8 @@ qt_add_library(tdgui-app STATIC
 target_include_directories(tdgui-app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(WIN32)
     # Playback pacing (engine/playback.cpp): DWM refresh timing, timer resolution.
-    target_link_libraries(tdgui-app PUBLIC dwmapi winmm)
+    # Taskbar progress (jobs/taskbarprogress.cpp): COM and its class ids.
+    target_link_libraries(tdgui-app PUBLIC dwmapi winmm ole32 uuid)
 endif()
 target_link_libraries(tdgui-app PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Multimedia Qt6::Concurrent Qt6::Svg Qt6::Network

@@ -5,7 +5,10 @@
 // are taken over) and is written with an atomic rename, so readers never
 // see a partial file and jobs can be added while others run.
 //
-// A running job records its owner (host, pid, worker) and a heartbeat the
+// A queue runs one job at a time: no job can be claimed while another one is
+// running, whichever runner process has it.
+//
+// A running job records its owner (host, pid) and a heartbeat the
 // runner refreshes every few seconds. A job whose owner process is gone (same
 // host) or whose heartbeat is older than staleSeconds (any host) is put back
 // to waiting by whoever looks at the queue next.
@@ -28,7 +31,6 @@ struct QueueJob
     // Owner while running (and of the last run).
     QString host;
     qint64 pid = 0;
-    int worker = 0;
     QString started, heartbeat, finished; // ISO 8601 (UTC)
     double progress = 0;  // 0..1
     qint64 frames = 0;
@@ -41,6 +43,7 @@ struct QueueJob
     QJsonObject toJson() const;
     static QueueJob fromJson(const QJsonObject &o);
     bool isFinished() const { return state == QLatin1String("done") || state == QLatin1String("failed") || state == QLatin1String("aborted"); }
+    bool isPaused() const { return state == QLatin1String("running") && note.startsWith(QLatin1String("Paused")); }
 };
 
 class JobQueue
@@ -56,8 +59,12 @@ public:
     bool modify(const std::function<bool(QVector<QueueJob> &)> &fn, QString *error = nullptr);
 
     QString add(QueueJob job, QString *error = nullptr); // returns the new id
-    // Claim the first waiting job for this process/worker; false if none.
-    bool claim(int worker, QueueJob *job, QString *error = nullptr);
+    // Claim the first waiting job for this process; false if there is none or
+    // another job is running.
+    bool claim(QueueJob *job, QString *error = nullptr);
+    // Ask the runner to stop the running job and postpone all waiting ones, in
+    // one update, so that the runner finds no next job to claim.
+    bool abortAll(QString *error = nullptr);
     // Runner updates (also refresh the heartbeat). Returns false if the job
     // was removed or an abort was requested.
     bool heartbeat(const QString &id, double progress, qint64 frames, double fps, const QString &note = QString());

@@ -10,7 +10,6 @@
 #include <condition_variable>
 #include <csignal>
 #include <mutex>
-#include <vector>
 
 #include "export/diskspace.h"
 #include "export/exportjob.h"
@@ -36,9 +35,9 @@ void say(const QString &line)
 
 // Runs one claimed job; returns true on success (or when interrupted and
 // handed back to the queue).
-bool runOne(JobQueue &queue, const QueueJob &job, int worker)
+bool runOne(JobQueue &queue, const QueueJob &job)
 {
-    const QString tag = QStringLiteral("[worker %1] %2").arg(worker).arg(job.name.isEmpty() ? job.id : job.name);
+    const QString tag = job.name.isEmpty() ? job.id : job.name;
     JobContext ctx;
     QString err;
     if (!openJobContext(job.spec, &ctx, &err)) {
@@ -141,39 +140,27 @@ int runJobQueue(const RunnerOptions &o)
 {
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
-    std::atomic<int> failures{0};
-    say(QStringLiteral("queue %1: %2 worker(s), pid %3 on %4%5")
+    int failures = 0;
+    say(QStringLiteral("queue %1: pid %2 on %3%4")
             .arg(o.queuePath)
-            .arg(o.workers)
             .arg(QCoreApplication::applicationPid())
             .arg(JobQueue::hostName(), o.watch ? QStringLiteral(", watching") : QString()));
-    std::vector<QThread *> threads;
-    for (int w = 0; w < std::max(1, o.workers); ++w) {
-        QThread *t = QThread::create([&o, &failures, w] {
-            JobQueue queue(o.queuePath);
-            while (!g_stop) {
-                QueueJob job;
-                QString err;
-                if (queue.claim(w, &job, &err)) {
-                    if (!runOne(queue, job, w))
-                        ++failures;
-                    continue;
-                }
-                if (!err.isEmpty())
-                    say(QStringLiteral("[worker %1] queue error: %2").arg(w).arg(err));
-                if (!o.watch)
-                    break;
-                for (int i = 0; i < o.pollMs / 100 && !g_stop; ++i)
-                    QThread::msleep(100);
-            }
-        });
-        t->start();
-        threads.push_back(t);
+    JobQueue queue(o.queuePath);
+    while (!g_stop) {
+        QueueJob job;
+        QString err;
+        if (queue.claim(&job, &err)) {
+            if (!runOne(queue, job))
+                ++failures;
+            continue;
+        }
+        if (!err.isEmpty())
+            say(QStringLiteral("queue error: ") + err);
+        if (!o.watch)
+            break;
+        for (int i = 0; i < o.pollMs / 100 && !g_stop; ++i)
+            QThread::msleep(100);
     }
-    for (QThread *t : threads) {
-        t->wait();
-        delete t;
-    }
-    say(QStringLiteral("queue runner finished (%1 failed)").arg(failures.load()));
+    say(QStringLiteral("queue runner finished (%1 failed)").arg(failures));
     return failures > 0 ? 1 : 0;
 }

@@ -67,12 +67,10 @@ int main(int argc, char *argv[])
             p.setApplicationDescription(QStringLiteral("Run the export jobs of a .tdjobs queue file."));
             p.addHelpOption();
             p.addOptions({{"run-queue", "Queue file (.tdjobs).", "file"},
-                          {"workers", "Jobs to run at the same time in this process (default 1).", "n"},
                           {"watch", "Keep waiting for new jobs when the queue is empty (stop with Ctrl+C)."}});
             p.process(core);
             RunnerOptions o;
             o.queuePath = p.value("run-queue");
-            o.workers = p.isSet("workers") ? std::max(1, p.value("workers").toInt()) : 1;
             o.watch = p.isSet("watch");
             return runJobQueue(o);
         }

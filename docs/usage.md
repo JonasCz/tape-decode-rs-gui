@@ -652,26 +652,32 @@ The installers bundle ffmpeg in one of the locations next to the application.
 
 ## Job queue
 
-Exports can be queued in a **job queue file** (`.tdjobs`, JSON) and run by any number of worker processes,
-VirtualDub style. Each job is self-contained: it stores the capture, format, rate, profile, all changed
+Exports can be queued in a **job queue file** (`.tdjobs`, JSON) and run one after the other by a
+separate runner process, VirtualDub style. Each job is self-contained: it stores the capture, format, rate, profile, all changed
 settings, audio tracks, range and output, so the GUI state can change after queuing.
 
 - **Adding jobs:** *Add to Job Queue* in the Export window, or `--enqueue <queue> --output <file>` in scripted
-  mode. Jobs can be added while workers are running.
+  mode. Jobs can be added while the runner is working.
 - **Jobs window** (*Window ▸ Jobs…*, `Ctrl+J`): pick the queue file (default `queue.tdjobs` in the application
-  data folder), see each job's state, progress, fps and the worker (`host:pid #worker`) that runs it;
+  data folder), see each job's state, progress, fps and the runner process (`host:pid`) that runs it;
   *Up/Down* reorder waiting jobs, *Postpone* keeps waiting jobs from being started until *Un-postpone* (the same
-  button) puts them back to waiting, *Reset* puts finished/failed jobs back to waiting and clears their last run (progress, fps, worker, time, error), *Abort* asks the worker
-  to stop (a waiting job is marked aborted), *Remove*, *Clear finished*, *Show output*. Buttons that would not
-  change any selected job are disabled. *Start runner* starts
-  a background process (below) that exits when no job is left; start several to run jobs in parallel. It is
-  disabled while no job is waiting (all postponed, running or finished).
-- **Runner:** `tape-decode-gui --run-queue <file.tdjobs> [--workers N] [--watch]` runs without a display.
-  Each worker claims the first waiting job, exports it, and claims the next; `--workers N` runs N jobs at once
-  in one process; `--watch` keeps waiting for new jobs (stop with Ctrl+C: the running jobs go back to
-  waiting). Several runner processes, also on other machines sharing the file, can serve one queue.
+  button) puts them back to waiting, *Reset* puts finished/failed jobs back to waiting and clears their last run (progress, fps, runner, time, error),
+  *Remove*, *Clear finished*, *Show output*. Buttons that would not change anything are disabled. *Start runner*
+  starts a background process (below) that exits when no job is left. It is disabled while a job is running and
+  while none is waiting (all postponed or finished).
+- **Abort** stops the whole queue, whatever is selected: the running job is cancelled (within about 3 s, then
+  marked aborted) and all waiting jobs become postponed, so no other job starts. *Un-postpone* them and press
+  *Start runner* to go on; *Reset* the aborted job to run it again.
+- **Taskbar progress** (Windows): the taskbar buttons of the main and the Jobs window show the progress of the
+  running job, yellow while it is paused for low disk space, and nothing when no job runs. It starts once the
+  Jobs window has been opened (*Add to Job Queue* opens it) and stays when that window is closed.
+- **Runner:** `tape-decode-gui --run-queue <file.tdjobs> [--watch]` runs without a display.
+  It claims the first waiting job, exports it, and claims the next; `--watch` keeps waiting for new jobs (stop
+  with Ctrl+C: the running job goes back to waiting). A queue runs one job at a time: while a job is running, a
+  second runner on the same file, also on another machine, gets none and exits (with `--watch` it waits). Use
+  separate queue files to run exports in parallel.
 - **Safety:** every change is a read-modify-write under `<queue>.lock` and an atomic rename. A running job
-  records its owner (host, PID, worker) and a heartbeat refreshed every 3 s. A job whose owner process no
+  records its owner (host, PID) and a heartbeat refreshed every 3 s. A job whose owner process no
   longer exists on this host, or whose heartbeat is older than 2 minutes (any host), is put back to waiting
   by the next process that touches the queue (the Jobs window does this every 10 s).
 

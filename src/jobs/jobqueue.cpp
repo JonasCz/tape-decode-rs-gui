@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -9,6 +10,7 @@
 #include <QLockFile>
 #include <QSaveFile>
 #include <QSysInfo>
+#include <QThread>
 #include <QUuid>
 
 #ifdef Q_OS_WIN
@@ -16,6 +18,15 @@
 #else
 #include <cerrno>
 #include <csignal>
+#endif
+
+// A virus scanner or indexer that has the queue or lock file open for a moment
+// makes Windows deny replacing or recreating it: try again for this long. A lost
+// update would abort the export (heartbeat) or leave the job running (finish).
+#ifdef Q_OS_WIN
+constexpr int kTransientMs = 500;
+#else
+constexpr int kTransientMs = 0;
 #endif
 
 static QString nowIso()
@@ -29,7 +40,7 @@ QJsonObject QueueJob::toJson() const
     if (abortRequested)
         o["abort_requested"] = true;
     if (!host.isEmpty() || pid) {
-        o["owner"] = QJsonObject{{"host", host}, {"pid", double(pid)}, {"worker", worker}};
+        o["owner"] = QJsonObject{{"host", host}, {"pid", double(pid)}};
         o["started"] = started;
         o["heartbeat"] = heartbeat;
     }
@@ -57,7 +68,6 @@ QueueJob QueueJob::fromJson(const QJsonObject &o)
     const QJsonObject owner = o["owner"].toObject();
     j.host = owner["host"].toString();
     j.pid = qint64(owner["pid"].toDouble());
-    j.worker = owner["worker"].toInt();
     j.started = o["started"].toString();
     j.heartbeat = o["heartbeat"].toString();
     j.finished = o["finished"].toString();
@@ -111,7 +121,7 @@ int JobQueue::resetStale(QVector<QueueJob> &jobs) const
         if (!stale)
             continue;
         j.state = j.abortRequested ? QStringLiteral("aborted") : QStringLiteral("waiting");
-        j.error = QStringLiteral("worker %1:%2 stopped responding (reset %3)").arg(j.host).arg(j.pid).arg(nowIso());
+        j.error = QStringLiteral("runner %1:%2 stopped responding (reset %3)").arg(j.host).arg(j.pid).arg(nowIso());
         j.abortRequested = false;
         ++n;
     }
@@ -165,7 +175,12 @@ bool JobQueue::modify(const std::function<bool(QVector<QueueJob> &)> &fn, QStrin
 {
     QLockFile lock(m_path + QStringLiteral(".lock"));
     lock.setStaleLockTime(30000);
-    if (!lock.tryLock(15000)) {
+    QDeadlineTimer transient(kTransientMs);
+    while (!lock.tryLock(15000)) {
+        if (lock.error() == QLockFile::PermissionError && !transient.hasExpired()) {
+            QThread::msleep(20);
+            continue;
+        }
         if (error)
             *error = QStringLiteral("cannot lock %1.lock").arg(m_path);
         return false;
@@ -175,8 +190,16 @@ bool JobQueue::modify(const std::function<bool(QVector<QueueJob> &)> &fn, QStrin
         return false;
     const bool resetAny = resetStale(jobs) > 0;
     const bool changed = fn(jobs);
-    if (changed || resetAny)
-        return write(jobs, error);
+    if (!changed && !resetAny)
+        return true;
+    transient.setRemainingTime(kTransientMs);
+    while (!write(jobs, error)) {
+        if (transient.hasExpired())
+            return false;
+        QThread::msleep(20);
+    }
+    if (error)
+        error->clear();
     return true;
 }
 
@@ -194,17 +217,19 @@ QString JobQueue::add(QueueJob job, QString *error)
     return ok ? job.id : QString();
 }
 
-bool JobQueue::claim(int worker, QueueJob *out, QString *error)
+bool JobQueue::claim(QueueJob *out, QString *error)
 {
     bool found = false;
     const bool ok = modify([&](QVector<QueueJob> &jobs) {
+        for (const QueueJob &j : jobs)
+            if (j.state == QLatin1String("running"))
+                return false; // one job at a time
         for (QueueJob &j : jobs) {
             if (j.state != QLatin1String("waiting"))
                 continue;
             j.state = QStringLiteral("running");
             j.host = hostName();
             j.pid = QCoreApplication::applicationPid();
-            j.worker = worker;
             j.started = j.heartbeat = nowIso();
             j.finished.clear();
             j.progress = 0;
@@ -219,6 +244,23 @@ bool JobQueue::claim(int worker, QueueJob *out, QString *error)
         return false;
     }, error);
     return ok && found;
+}
+
+bool JobQueue::abortAll(QString *error)
+{
+    return modify([](QVector<QueueJob> &jobs) {
+        bool changed = false;
+        for (QueueJob &j : jobs) {
+            if (j.state == QLatin1String("running") && !j.abortRequested)
+                j.abortRequested = true;
+            else if (j.state == QLatin1String("waiting"))
+                j.state = QStringLiteral("postponed");
+            else
+                continue;
+            changed = true;
+        }
+        return changed;
+    }, error);
 }
 
 bool JobQueue::heartbeat(const QString &id, double progress, qint64 frames, double fps, const QString &note)

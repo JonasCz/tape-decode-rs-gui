@@ -2572,6 +2572,9 @@ JobsWindow *MainWindow::showJobs()
     if (!m_jobs) {
         m_jobs = new JobsWindow;
         m_jobs->setAttribute(Qt::WA_QuitOnClose, false);
+        // The main window's button shows it too: the Jobs window may be closed.
+        connect(m_jobs, &JobsWindow::taskbarProgress, this, [this](const TaskbarProgress &p) { p.apply(this); });
+        m_jobs->refresh();
     }
     if (m_jobs->isMinimized())
         m_jobs->showNormal();
