@@ -893,8 +893,8 @@ pub struct WriteableField {
     /// [`Self::set_sequence_position`]).
     field_phase_id_raw: Option<i64>,
     /// Set when the chroma was phase-compensated onto the NTSC color-frame
-    /// sequence: the second color frame is then written with the chroma
-    /// inverted.
+    /// sequence: fields 2 and 3 of it are then written with the chroma
+    /// inverted (see [`ntsc_inverted_field`]).
     color_framed: bool,
 }
 
@@ -921,6 +921,16 @@ fn sequence_field_phase_id(first_field: bool, seq_no: usize) -> i64 {
         (true, true) => 3,
         (false, true) => 4,
     }
+}
+
+/// LOCAL: whether the NTSC color-frame sequence carries the burst of the
+/// field with this fieldPhaseID inverted. A frame is 525 lines of 227.5
+/// subcarrier cycles, so on the field-relative line grid the burst's
+/// polarity runs +, -, -, + over fields 1 to 4: it changes within each frame,
+/// not from frame to frame. The chroma decoders read the line phase from
+/// fieldPhaseID by this rule (1 and 4 alike, 2 and 3 alike).
+fn ntsc_inverted_field(field_phase_id: i64) -> bool {
+    matches!(field_phase_id, 2 | 3)
 }
 
 impl WriteableField {
@@ -953,18 +963,19 @@ impl WriteableField {
         &self.picture.luma
     }
 
-    /// The chroma as decoded: color-framed fields carry the first color
-    /// frame's phase regardless of their position.
+    /// The chroma as decoded: color-framed fields carry the phase of field 1
+    /// of the color-frame sequence regardless of their position.
     #[inline]
     pub fn chroma(&self) -> Option<&[u16]> {
         self.picture.chroma.as_deref()
     }
 
-    /// The chroma as it is to be written: inverted on the second color frame.
+    /// The chroma as it is to be written: inverted on fields 2 and 3 of the
+    /// NTSC color-frame sequence.
     pub fn chroma_output(&self) -> Option<std::borrow::Cow<'_, [u16]>> {
         let chroma = self.chroma()?;
         Some(
-            if self.color_framed && ntsc_second_color_frame(self.info.seq_no) {
+            if self.color_framed && ntsc_inverted_field(self.info.field_phase_id) {
                 chroma.iter().copied().map(chroma::invert).collect()
             } else {
                 std::borrow::Cow::Borrowed(chroma)
@@ -2062,5 +2073,23 @@ impl Decoder {
     /// See [`FieldOrder::metadata`].
     pub fn metadata(&self) -> Option<DecoderMetadata> {
         self.order.metadata()
+    }
+}
+
+// LOCAL: test of the color-frame sequence.
+#[cfg(test)]
+mod color_frame_tests {
+    use super::*;
+
+    #[test]
+    fn ntsc_burst_polarity_follows_field_phase_id() {
+        let sequence: Vec<(i64, bool)> = (1..=8)
+            .map(|seq_no| {
+                let id = sequence_field_phase_id(seq_no % 2 == 1, seq_no);
+                (id, ntsc_inverted_field(id))
+            })
+            .collect();
+        let expected = [(1, false), (2, true), (3, true), (4, false)];
+        assert_eq!(sequence, [expected, expected].concat());
     }
 }

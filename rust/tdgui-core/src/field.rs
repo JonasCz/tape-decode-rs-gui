@@ -97,7 +97,7 @@ enum Data {
     Decoded {
         field: WriteableField,
         /// The chroma to write, when that differs from the decoded chroma
-        /// (NTSC fields of the second colour frame are inverted).
+        /// (NTSC fields 2 and 3 of the colour-frame sequence are inverted).
         chroma: Option<Vec<u16>>,
     },
     Stored(StoredField),

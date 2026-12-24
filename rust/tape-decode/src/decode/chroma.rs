@@ -15,8 +15,8 @@ pub(super) fn invert(sample: u16) -> u16 {
 }
 
 /// Whether the field's chroma follows the NTSC color-frame sequence: every
-/// line is phase-compensated to a fixed burst phase, which the second color
-/// frame carries inverted.
+/// line is phase-compensated to a fixed burst phase, which fields 2 and 3 of
+/// the sequence carry inverted.
 pub(super) fn color_framed(spec: &DecoderSpec, field: &DecodedField) -> bool {
     spec.rf_write_chroma
         && spec.color_system == ColorSystem::Ntsc
@@ -496,10 +496,14 @@ pub(super) fn tbc_chroma(field: &mut DecodedField, spec: &DecoderSpec) -> Option
     if field.burst_start_line() == -1 {
         return Some(ChromaTbc::Killed);
     }
-    // Color-framed chroma is resampled fsc / (2 pi color_under) * 4 samples
+    // Color-framed chroma is resampled one radian of the color-under carrier
     // late to undo the group delay of the color-under heterodyne filtering.
+    // LOCAL: the delay is converted to input samples, which `shift` counts;
+    // it was given in 4fsc output samples, so it depended on the capture's
+    // sample rate. Ported from vhs-decode commit 72b7b446 ("Apply NTSC chroma
+    // group-delay shift in input samples", Justin Turner Arthur).
     let shift = if color_framed(spec, field) {
-        spec.sys_fsc_mhz * 1e6 / (std::f64::consts::TAU * spec.decoder_color_under_carrier) * 4.0
+        spec.freq * 1e6 / (std::f64::consts::TAU * spec.decoder_color_under_carrier)
     } else {
         0.0
     };

@@ -300,9 +300,9 @@
   "label": "NTSC phase compensation",
   "group": "chroma_decoder",
   "type": "bool",
-  "default": false,
+  "default": true,
   "consumer": "chroma",
-  "help": "Adjust the phase per line using the burst phase. (--ntsc-phase-comp)"
+  "help": "Adjust the phase per line using the burst phase; without it the hue of NTSC tapes is off. On by default, as in tbc-video-export. (--ntsc-phase-comp)"
  },
  {
   "key": "ntsc_adapt_threshold",
