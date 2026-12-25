@@ -658,7 +658,7 @@ QList<RfSpectrumWindow::RfGroup> RfSpectrumWindow::rfGroups()
                              {"video_lpf_extra", tr("Low-pass")}, {"video_lpf_extra_order", tr("Order")}}},
         {tr("RF peaking"), {{"video_rf_peak_freq", tr("Centre")}, {"video_rf_peak_gain", tr("Gain")},
                              {"video_rf_peak_bandwidth", tr("Width")}}},
-        {tr("Chroma burst"), {{"chroma_bpf_lower", tr("Low")}, {"chroma_bpf_upper", tr("High")},
+        {tr("Chroma bandpass"), {{"chroma_bpf_lower", tr("Low")}, {"chroma_bpf_upper", tr("High")},
                                {"chroma_bpf_order", tr("Order")}, {"chroma_audio_notch_freq", tr("Notch")}}},
     };
 }
@@ -736,7 +736,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     layout->addWidget(m_plot, 1);
     auto *legend = new QHBoxLayout;
     layout->addLayout(legend);
-    const QStringList names{tr("Raw RF"), tr("Luma RF"), tr("Burst RF"), tr("Luma filter"), tr("Burst filter")};
+    const QStringList names{tr("Raw RF"), tr("Luma RF"), tr("Chroma RF"), tr("Luma filter"), tr("Chroma filter")};
     for (int i = 0; i < Count; ++i) {
         auto *check = new QCheckBox(names[i]);
         if (i == LumaFilter)
