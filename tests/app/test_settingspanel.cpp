@@ -354,6 +354,17 @@ private slots:
         ready.clear();
         QTRY_VERIFY_WITH_TIMEOUT(engine.spec()->optionsJson() == options && !ready.isEmpty()
                                  && !engine.seekPending(), 10000);
+        auto *overlay = window.findChild<QCheckBox *>("rfOriginalResponse");
+        QVERIFY(overlay && !overlay->isChecked());
+        const auto tuned = plot->grab().toImage();
+        overlay->setChecked(true);
+        QVERIFY(plot->grab().toImage() != tuned);
+        luma->setChecked(false);
+        const auto hidden = plot->grab().toImage();
+        overlay->setChecked(false);
+        QCOMPARE(plot->grab().toImage(), hidden);
+        luma->setChecked(true);
+        QCOMPARE(plot->grab().toImage(), tuned);
         ready.clear();
         QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(cutoff->value(), before);

@@ -51,6 +51,8 @@ public:
     }
 
     QCheckBox *toggle[Count] = {};
+    QCheckBox *showOriginal = nullptr;
+    QVector<float> openingLuma, openingBurst;
     td::RfSpectrum data;
     double nyquist = 0, low = 0, high = 0;
     QPoint cursorPos{-1, -1};
@@ -456,7 +458,9 @@ public:
         p.setClipRect(r);
         const int last = int(data.raw.size()) - 1;
         auto bin = [&](int x) { return (low + (high - low) * x / r.width()) * last / nyquist; };
-        auto amplitude = [&](int t, int i) {
+        auto amplitude = [&](int t, int i, const QVector<float> *reference) {
+            if (reference)
+                return reference->at(i);
             switch (t) {
             case Luma: return data.raw[i] * data.lumaGain[i];
             case Burst: return data.raw[i] * data.burstGain[i];
@@ -466,16 +470,17 @@ public:
             }
         };
         // Keep both extrema per column so narrow carriers and notches survive zooming out.
-        for (int t = 0; t < Count; ++t) {
-            if (!toggle[t]->isChecked() || ((t == Burst || t == BurstFilter) && data.burstGain.isEmpty()))
-                continue;
+        auto drawTrace = [&](int t, const QVector<float> *reference = nullptr) {
+            if (!toggle[t]->isChecked() || ((t == Burst || t == BurstFilter) && data.burstGain.isEmpty())
+                || (reference && reference->size() != data.raw.size()))
+                return;
             QPainterPath path;
             for (int x = 0; x < r.width(); ++x) {
                 const int first = std::min(last, int(bin(x)));
                 const int end = std::min(last + 1, int(bin(x + 1)) + (x + 1 == r.width()));
-                float a = amplitude(t, first), b = a;
+                float a = amplitude(t, first, reference), b = a;
                 for (int i = first + 1; i < end; ++i) {
-                    const float v = amplitude(t, i);
+                    const float v = amplitude(t, i, reference);
                     a = std::min(a, v);
                     b = std::max(b, v);
                 }
@@ -488,9 +493,21 @@ public:
                     path.lineTo(px, y(db(b)));
             }
             p.setRenderHint(QPainter::Antialiasing, t >= LumaFilter);
-            p.setPen(QPen(colors[t], t >= LumaFilter ? 1.8 : 1.0));
+            p.setPen(reference ? QPen(colors[t], 1.0, Qt::DashLine)
+                               : QPen(colors[t], t >= LumaFilter ? 1.8 : 1.0));
             p.drawPath(path);
+        };
+        for (int t = Raw; t < LumaFilter; ++t)
+            drawTrace(t);
+        if (showOriginal->isChecked()) {
+            // Avoid darkening the antialiased edges of coincident curves.
+            if (openingLuma != data.lumaGain)
+                drawTrace(LumaFilter, &openingLuma);
+            if (openingBurst != data.burstGain)
+                drawTrace(BurstFilter, &openingBurst);
         }
+        drawTrace(LumaFilter);
+        drawTrace(BurstFilter);
         const int active = hoverTarget(cursorPos);
         if (active < 0 && r.contains(cursorPos)) {
             p.setPen(QPen(QColor(0xa7baca), 1, Qt::DashLine));
@@ -538,7 +555,7 @@ QStringList RfSpectrumWindow::filterKeys()
 }
 
 RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *settings, QWidget *parent, QAction *play)
-    : QDialog(parent, Qt::Window), m_engine(engine), m_settings(settings)
+    : QDialog(parent, Qt::Window), m_engine(engine), m_settings(settings), m_openingSpec(engine->spec())
 {
     setWindowTitle(tr("RF Filter Tuning"));
     setObjectName("rfSpectrumWindow");
@@ -576,6 +593,11 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         connect(check, &QCheckBox::toggled, m_plot, qOverload<>(&QWidget::update));
         legend->addWidget(check);
     }
+    m_plot->showOriginal = new QCheckBox(tr("Original response"));
+    m_plot->showOriginal->setObjectName("rfOriginalResponse");
+    m_plot->showOriginal->setToolTip(tr("Show opening filter gains as dashed lines"));
+    legend->addWidget(m_plot->showOriginal);
+    connect(m_plot->showOriginal, &QCheckBox::toggled, m_plot, qOverload<>(&QWidget::update));
     auto *hint = new QLabel(tr("Drag points to tune · Shift for fine adjustment · Ctrl-drag to move a band · Drag peak vertically for gain\nWheel on cutoff: order · On peak: Q or Ctrl+wheel for gain · Elsewhere: zoom · Double-click to fit"));
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -794,6 +816,12 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         if (!isVisible() || m_source != m_engine->source() || !m_spec)
             return;
         m_plot->data = m_worker.result();
+        // The first analysis uses the opening spec. Retain only its gain
+        // arrays, shared with the plot until the tuned data replaces them.
+        if (m_spec == m_openingSpec && m_plot->openingLuma.isEmpty()) {
+            m_plot->openingLuma = m_plot->data.lumaGain;
+            m_plot->openingBurst = m_plot->data.burstGain;
+        }
         m_status->setText(m_plot->data.error.isEmpty()
                               ? tr("%1 MS/s · RF sample %2").arg(m_source->rfHz() / 1e6).arg(m_start)
                               : m_plot->data.error);
@@ -912,6 +940,7 @@ void RfSpectrumWindow::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
     m_video->setFocus(Qt::OtherFocusReason);
+    m_plot->showOriginal->setChecked(false);
     m_timer.start(200);
     refresh();
 }

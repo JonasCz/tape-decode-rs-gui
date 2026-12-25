@@ -67,6 +67,7 @@ private:
     QFutureWatcher<td::RfSpectrum> m_worker;
     std::shared_ptr<td::RfReader> m_reader;
     td::SourcePtr m_source;
+    const td::SpecPtr m_openingSpec;
     td::SpecPtr m_spec;
     quint64 m_start = 0;
     bool m_pending = false;
