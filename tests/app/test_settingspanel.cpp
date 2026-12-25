@@ -14,6 +14,7 @@
 #include <QToolButton>
 
 #include "app/profiles.h"
+#include "app/project.h"
 #include "app/mainwindow.h"
 #include <QPushButton>
 #include <QScopeGuard>
@@ -90,6 +91,7 @@ private slots:
         SettingsModel model;
         model.loadBuiltinSchemas();
         model.setProfileDefaults(QJsonDocument::fromJson(td::profileDefaultsJson("PAL_VHS")).object());
+        model.setValues({{"preview_anamorphic", true}, {"preview_black_level", "16"}, {"active_area_shift", 24}});
         PreviewEngine engine;
         engine.setDecodeThreads(2);
         engine.setInput(src, spec);
@@ -101,6 +103,16 @@ private slots:
         QVERIFY(view);
         QTRY_VERIFY_WITH_TIMEOUT(!view->composedImage().isNull(), 30000);
         QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty() && ready.last().first().toULongLong() == engine.currentFrame()->begin, 10000);
+        // The RF picture uses the same crop, levels and display aspect as the main view.
+        VideoView expected;
+        expected.resize(view->size());
+        expected.setWidescreen(true);
+        expected.setBlackLevel(16);
+        expected.setFrame(engine.currentFrame(), engine.currentImage(),
+                          ChromaStage::withActiveAreaShift(engine.videoParams(), 24));
+        QCOMPARE(view->composedImage(), expected.composedImage());
+        const auto frameImage = engine.currentImage();
+        QCOMPARE(view->displayTransform()(frameImage), expected.displayTransform()(frameImage));
         QVERIFY(!window.grab().isNull());
         const auto picture = view->grab().toImage();
         QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, view->rect().center());
@@ -149,6 +161,20 @@ private slots:
                               Qt::NoButton, mods, Qt::NoScrollPhase, false);
             QApplication::sendEvent(plot, &event);
         };
+        // Four zoom steps about zero end at 3.164 MHz. The PAL luma filter
+        // is in-band there. Its off-screen roll-off must not fill the last column.
+        const QPoint origin(graph.left(), graph.center().y());
+        for (int i = 0; i < 4; ++i)
+            scrollAt(origin, 120);
+        QTest::mouseMove(plot, {2, 2});
+        auto *luma = window.findChild<QCheckBox *>("rfLumaFilter");
+        QVERIFY(luma && luma->isChecked());
+        const QRect tail(graph.right() - 1, graph.center().y(), 2, graph.height() / 3);
+        const auto withFilter = plot->grab(tail).toImage();
+        luma->setChecked(false);
+        QCOMPARE(plot->grab(tail).toImage(), withFilter);
+        luma->setChecked(true);
+        QTest::mouseDClick(plot, Qt::LeftButton, Qt::NoModifier, origin);
         // A single edge must not cross its partner or reach Nyquist.
         QTest::mousePress(plot, Qt::LeftButton, Qt::NoModifier, pos);
         dragTo(pos - QPoint(graph.width(), 0), Qt::NoModifier);
@@ -266,6 +292,55 @@ private slots:
         QVERIFY(!view->composedImage().isNull());
         engine.setInput(nullptr, nullptr);
         QTRY_VERIFY(view->composedImage().isNull());
+    }
+
+    void rfProjectValidation()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto format = QSettings::defaultFormat();
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        const auto restore = qScopeGuard([format] { QSettings::setDefaultFormat(format); });
+        OpenRequest request;
+        request.path = dir.filePath("capture.u8");
+        request.format = td::InputFormat::U8;
+        request.rfHz = 20e6;
+        QFile capture(request.path);
+        QVERIFY(capture.open(QIODevice::WriteOnly));
+        QVERIFY(capture.resize(400000));
+        capture.close();
+
+        Project saved;
+        saved.rfPath = request.path;
+        saved.profile = request.profile;
+        saved.format = td::formatName(request.format);
+        saved.rfHz = request.rfHz;
+        saved.settings = {{"video_lpf_extra", 5250000}};
+        QString error;
+        QVERIFY2(saved.save(Project::autoSavePath(request.path), &error), qPrintable(error));
+        MainWindow main;
+        // A 40 MS/s preset's cutoff cannot build at 20 MS/s.
+        main.settings()->setValue("video_lpf_extra", 12000000);
+        QVERIFY(!main.openCapture(request, &error, false));
+        QVERIFY2(main.openCapture(request, &error), qPrintable(error));
+        const auto original = main.engine()->spec();
+        QCOMPARE(QJsonDocument::fromJson(original->optionsJson()).object().value("video_lpf_extra").toInt(), 5250000);
+        const auto values = main.settings()->allValues();
+        QCOMPARE(values.value("video_lpf_extra").toInt(), 5250000);
+
+        // A named project takes precedence over the valid adjacent project.
+        const auto broken = dir.filePath("broken.tdproj");
+        saved.settings = {{"video_lpf_extra", 12000000}, {"track_phase", 1}};
+        for (const auto &path : {request.path, dir.filePath("missing.u8")}) {
+            saved.rfPath = path;
+            QVERIFY2(saved.save(broken, &error), qPrintable(error));
+            QVERIFY(!main.openProject(broken, &error));
+            QCOMPARE(main.engine()->spec(), original);
+            QCOMPARE(main.currentProject(false).settings, values);
+            QCOMPARE(main.currentProject(false).rfPath, request.path);
+        }
     }
 
     void rfSession()

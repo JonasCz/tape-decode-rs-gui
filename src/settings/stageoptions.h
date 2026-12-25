@@ -7,6 +7,7 @@
 class SettingsModel;
 
 namespace stageoptions {
+VideoParams previewParams(const SettingsModel &settings, const VideoParams &vp);
 // forPreview: apply the "Preview quality" knobs (never used for export).
 ChromaOptions chroma(const SettingsModel &s, const VideoParams &vp, bool forPreview);
 DropoutCorrectorOptions dropout(const SettingsModel &s);

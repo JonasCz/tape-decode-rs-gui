@@ -140,14 +140,13 @@ private:
     void rebuildSpec();
     void applySpec(const td::SpecPtr &spec, const QByteArray &options);
     void updateRenderer();
-    VideoParams previewParams() const;
     void updateSourceModes(const VideoParams &p);
     void applyDecodeThreads();
     // Preferences ▸ Decoded Frame Cache -> the preview engine (applies at once).
     void applyFrameCache();
-    void applyPreviewLook(); // 16:9 and black level of the preview
     void scheduleAutoSave();
     bool autoSaveEnabled() const; // the "autosave_project" preference (off by default)
+    bool openCaptureImpl(const OpenRequest &request, QString *error, bool resumeAutoSave, const Project *project);
     void applyProjectState(const Project &p);
     void onSettingChanged(const QString &key, const QString &consumer);
     // The tape profile (built-in name or profile file) from the Source panel or a preset.

@@ -5,6 +5,7 @@
 #include <QFileDialog>
 #include <QMessageBox>
 #include "settings/settingsmodel.h"
+#include "settings/stageoptions.h"
 #include "widgets/videoview.h"
 
 #include <QCheckBox>
@@ -473,7 +474,7 @@ public:
             QPainterPath path;
             for (int x = 0; x < r.width(); ++x) {
                 const int first = std::min(last, int(bin(x)));
-                const int end = x + 1 == r.width() ? last + 1 : int(bin(x + 1));
+                const int end = std::min(last + 1, int(bin(x + 1)) + (x + 1 == r.width()));
                 float a = amplitude(t, first), b = a;
                 for (int i = first + 1; i < end; ++i) {
                     const float v = amplitude(t, i);
@@ -548,6 +549,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     auto *split = new QSplitter;
     outer->addWidget(split, 1);
     m_video = new VideoView;
+    m_video->applyPreviewLook(*settings);
     m_video->setLineMarkerVisible(false);
     m_video->setMinimumSize(250, 200);
     m_video->setPlaying(true);
@@ -566,6 +568,8 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     const QStringList names{tr("Raw RF"), tr("Luma RF"), tr("Burst RF"), tr("Luma filter"), tr("Burst filter")};
     for (int i = 0; i < Count; ++i) {
         auto *check = new QCheckBox(names[i]);
+        if (i == LumaFilter)
+            check->setObjectName("rfLumaFilter");
         QPixmap swatch(14, 5);
         swatch.fill(colors[i]);
         check->setIcon(QIcon(swatch));
@@ -723,7 +727,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     connect(engine, &PreviewEngine::frameChanged, this, [this](const FramePtr &frame, const QImage &image) {
         if (isVisible() && frame) {
             m_video->setMessage({});
-            m_video->setFrame(frame, image, m_engine->videoParams());
+            m_video->setFrame(frame, image, stageoptions::previewParams(*m_settings, m_engine->videoParams()));
         }
     });
     connect(&m_timer, &QTimer::timeout, this, &RfSpectrumWindow::refresh);
@@ -909,7 +913,7 @@ void RfSpectrumWindow::refresh()
                                     : tr("Waiting for decoded picture"));
     } else if (source != m_source || spec != m_spec) {
         m_video->setMessage({});
-        m_video->setFrame(frame, m_engine->currentImage(), m_engine->videoParams());
+        m_video->setFrame(frame, m_engine->currentImage(), stageoptions::previewParams(*m_settings, m_engine->videoParams()));
     }
     if (source != m_source || !spec) {
         m_plot->endDrag();

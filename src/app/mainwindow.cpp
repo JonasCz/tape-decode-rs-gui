@@ -194,7 +194,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_restoring = false;
     m_playback->setBufferSeconds(m_settings->value(QStringLiteral("playback_buffer_seconds")).toDouble());
     applyFrameCache();
-    applyPreviewLook();
+    m_view->applyPreviewLook(*m_settings);
     // The tape profile ("profile/tape"; formerly "profile/last", which could
     // name a user profile, now a preset) and the preset.
     const QString legacyProfile = s.value(QStringLiteral("profile/last")).toString();
@@ -1977,6 +1977,11 @@ void MainWindow::dropEvent(QDropEvent *event)
 
 bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool resumeAutoSave)
 {
+    return openCaptureImpl(request, error, resumeAutoSave, nullptr);
+}
+
+bool MainWindow::openCaptureImpl(const OpenRequest &request, QString *error, bool resumeAutoSave, const Project *project)
+{
     QString err;
     td::SourcePtr source = td::Source::open(request.path, request.format, request.rfHz, &err);
     if (!source) {
@@ -1984,20 +1989,29 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
             *error = tr("Cannot open %1: %2").arg(request.path, err);
         return false;
     }
-    // Validate before touching the live settings. A project has already supplied
-    // its own filters, and changing the sample rate keeps the same capture.
-    auto changes = QJsonDocument::fromJson(request.optionsJson).object();
-    if (!m_restoring && m_engine->source() && QFileInfo(request.path) != QFileInfo(m_open.path)) {
+    // A matching project owns the full settings snapshot. Validate it before
+    // changing the current capture, even if the selected preset cannot open this file.
+    const QString autoPath = Project::autoSavePath(request.path);
+    Project saved;
+    const bool hasAutoSave = resumeAutoSave && QFileInfo::exists(autoPath);
+    if (hasAutoSave && Project::load(autoPath, &saved, nullptr)
+        && QFileInfo(saved.rfPath) == QFileInfo(request.path) && saved.profile == request.profile) {
+        adaptProjectToInput(&saved, request.format, request.rfHz);
+        project = &saved;
+    }
+    auto changes = project ? project->settings : QJsonDocument::fromJson(request.optionsJson).object();
+    if (!project && m_engine->source() && QFileInfo(request.path) != QFileInfo(m_open.path)) {
         const auto defaults = rfDefaults();
         for (auto it = defaults.begin(); it != defaults.end(); ++it)
             if (!changes.contains(it.key()))
                 changes.insert(it.key(), it.value());
     }
     auto decoder = m_settings->changedValues(QStringLiteral("decoder"));
-    if (!changes.isEmpty()) {
+    if (project || !changes.isEmpty()) {
         SettingsModel candidate;
         candidate.loadBuiltinSchemas();
-        candidate.setValues(m_settings->allValues());
+        if (!project)
+            candidate.setValues(m_settings->allValues());
         candidate.setValues(changes);
         decoder = candidate.changedValues(QStringLiteral("decoder"));
     }
@@ -2007,6 +2021,10 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
         if (error)
             *error = tr("Cannot build decoder for profile %1: %2").arg(request.profile, err);
         return false;
+    }
+    if (project) {
+        m_restoring = true;
+        m_settings->resetAll();
     }
     if (!changes.isEmpty())
         m_settings->setValues(changes);
@@ -2049,18 +2067,13 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
     }
     checkTracks();
     updateSourceState();
-    // Resume an existing (auto-saved) project for this capture.
-    m_projectPath = Project::autoSavePath(request.path);
-    Project saved;
-    if (!resumeAutoSave) {
-        seekTo(0);
-    } else if (QFileInfo::exists(m_projectPath) && Project::load(m_projectPath, &saved, nullptr)
-        && QFileInfo(saved.rfPath) == QFileInfo(request.path) && saved.profile == request.profile) {
-        adaptProjectToInput(&saved, request.format, request.rfHz); // opened with other options than last time
-        applyProjectState(saved);
-        showStatus(tr("Restored the project %1").arg(QFileInfo(m_projectPath).fileName()), 8000, m_projectPath);
+    m_projectPath = autoPath;
+    if (project) {
+        applyProjectState(*project);
+        if (resumeAutoSave)
+            showStatus(tr("Restored the project %1").arg(QFileInfo(autoPath).fileName()), 8000, autoPath);
     } else {
-        if (QFileInfo::exists(m_projectPath) && saved.profile != request.profile)
+        if (hasAutoSave && saved.profile != request.profile)
             showStatus(tr("Project %1 uses profile %2; not restored").arg(QFileInfo(m_projectPath).fileName(), saved.profile),
                        15000, m_projectPath);
         seekTo(0);
@@ -2122,15 +2135,9 @@ bool MainWindow::openProject(const QString &path, QString *error)
     }
     r.rfHz = p.rfHz;
     r.profile = p.profile;
-    m_restoring = true;
-    m_settings->resetAll();
-    m_settings->setValues(p.settings);
-    const bool opened = openCapture(r, error);
-    m_restoring = false;
-    if (!opened)
+    if (!openCaptureImpl(r, error, false, &p))
         return false;
     m_projectPath = path;
-    applyProjectState(p);
     addRecent(path);
     updateWindowTitle();
     return true;
@@ -2139,12 +2146,6 @@ bool MainWindow::openProject(const QString &path, QString *error)
 void MainWindow::applyProjectState(const Project &p)
 {
     m_restoring = true;
-    if (m_settings->allValues() != p.settings) {
-        m_settings->resetAll();
-        m_settings->setValues(p.settings);
-        m_respecTimer.stop();
-        rebuildSpec();
-    }
     m_audio->clearTracks();
     for (const ProjectTrack &t : p.tracks) {
         QString err;
@@ -2213,7 +2214,7 @@ void MainWindow::requestSeek(quint64 sample)
 void MainWindow::onFrame(const FramePtr &frame, const QImage &image)
 {
     m_frame = frame;
-    m_view->setFrame(frame, image, previewParams());
+    m_view->setFrame(frame, image, stageoptions::previewParams(*m_settings, m_engine->videoParams()));
     {
         // Pre-scaled for the view by the engine's render threads, if ready.
         quint64 serial = 0;
@@ -2383,7 +2384,7 @@ void MainWindow::updateScopes()
     ScopeInput in;
     in.frame = m_frame;
     in.rgb = m_image;
-    in.params = previewParams();
+    in.params = stageoptions::previewParams(*m_settings, m_engine->videoParams());
     m_scopes->setInput(in); // only the shown scopes compute; the others catch up when shown
 }
 
@@ -2401,7 +2402,7 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
     if (exportOf.contains(key) && !m_restoring && !m_settings->isApplyingMany())
         m_settings->setValue(exportOf.value(key), m_settings->value(key));
     if (key == QLatin1String("preview_anamorphic") || key == QLatin1String("preview_black_level")) {
-        applyPreviewLook();
+        m_view->applyPreviewLook(*m_settings);
         return;
     }
     if (consumer == QLatin1String("decoder"))
@@ -2417,13 +2418,6 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         m_engine->setConvergeFields(m_settings->value(key).toInt());
     else if (key.startsWith(QLatin1String("frame_cache_")) && !m_restoring)
         applyFrameCache(); // at startup: once, after all are restored
-}
-
-void MainWindow::applyPreviewLook()
-{
-    m_view->setWidescreen(m_settings->flag(QStringLiteral("preview_anamorphic")));
-    const QString black = m_settings->value(QStringLiteral("preview_black_level")).toString();
-    m_view->setBlackLevel(black == QLatin1String("auto") ? 0 : black.toInt());
 }
 
 void MainWindow::applyFrameCache()
@@ -2548,17 +2542,6 @@ void MainWindow::applyDecodeThreads()
 {
     m_engine->setDecodeThreads(m_settings->value(QStringLiteral("decode_threads")).toInt());
     m_engine->setConvergeFields(m_settings->value(QStringLiteral("preview_converge_fields")).toInt());
-}
-
-// The capture's video parameters as the preview shows them: the active area
-// moved by the Framing setting, as the chroma stage moves it, so the view's
-// active-area crop and guides and the scopes follow it.
-VideoParams MainWindow::previewParams() const
-{
-    const VideoParams vp = m_engine->videoParams();
-    if (!vp.isValid() || m_settings->flag(QStringLiteral("full_frame")))
-        return vp;
-    return ChromaStage::withActiveAreaShift(vp, m_settings->value(QStringLiteral("active_area_shift")).toInt());
 }
 
 void MainWindow::updateRenderer()

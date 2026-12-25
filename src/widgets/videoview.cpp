@@ -1,4 +1,5 @@
 #include "widgets/videoview.h"
+#include "settings/settingsmodel.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -424,6 +425,13 @@ void VideoView::setAspectCorrection(bool on)
     m_aspect = on;
     layoutChanged();
     update();
+}
+
+void VideoView::applyPreviewLook(const SettingsModel &settings)
+{
+    setWidescreen(settings.flag(QStringLiteral("preview_anamorphic")));
+    const QString black = settings.value(QStringLiteral("preview_black_level")).toString();
+    setBlackLevel(black == QLatin1String("auto") ? 0 : black.toInt());
 }
 
 void VideoView::setWidescreen(bool on)

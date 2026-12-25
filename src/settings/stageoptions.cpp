@@ -4,6 +4,16 @@
 
 namespace stageoptions {
 
+// The capture's video parameters as the preview shows them: the active area
+// moved by the Framing setting, as the chroma stage moves it, so the view's
+// active-area crop and guides and the scopes follow it.
+VideoParams previewParams(const SettingsModel &settings, const VideoParams &vp)
+{
+    if (!vp.isValid() || settings.flag(QStringLiteral("full_frame")))
+        return vp;
+    return ChromaStage::withActiveAreaShift(vp, settings.value(QStringLiteral("active_area_shift")).toInt());
+}
+
 static QString to2d(const QString &decoder)
 {
     if (decoder == QLatin1String("transform3d"))
