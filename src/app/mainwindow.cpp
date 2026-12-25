@@ -2468,7 +2468,7 @@ void MainWindow::tuneRf()
             play.setText(stopped ? tr("Play") : tr("Pause"));
         });
         RfSpectrumWindow dialog(&preview, &draft, this, &play);
-        connect(&dialog, &RfSpectrumWindow::filtersChanging, &playback, &PlaybackController::stop);
+        connect(&dialog, &RfSpectrumWindow::pauseRequested, &playback, &PlaybackController::stop);
         if (dialog.exec() == QDialog::Accepted)
             accepted = dialog.acceptedSpec();
         playback.stop();

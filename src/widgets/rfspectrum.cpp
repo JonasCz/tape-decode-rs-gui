@@ -548,6 +548,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     auto *split = new QSplitter;
     outer->addWidget(split, 1);
     m_video = new VideoView;
+    m_video->setLineMarkerVisible(false);
     m_video->setMinimumSize(250, 200);
     m_video->setPlaying(true);
     split->addWidget(m_video);
@@ -650,7 +651,11 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         bar->addWidget(b);
         return b;
     };
-    connect(button(tr("Previous frame")), &QPushButton::clicked, engine, &PreviewEngine::stepBack);
+    auto *previous = button(tr("Previous frame"));
+    previous->setToolTip(tr("Previous frame (Left arrow)"));
+    connect(previous, &QPushButton::clicked, this, &RfSpectrumWindow::pauseRequested);
+    connect(previous, &QPushButton::clicked, engine, &PreviewEngine::stepBack);
+    new QShortcut(QKeySequence(Qt::Key_Left), this, [previous] { previous->click(); });
     if (play) {
         auto *transport = new QToolButton;
         transport->setDefaultAction(play);
@@ -659,7 +664,10 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     }
     auto *next = button(tr("Next frame"));
     next->setObjectName("rfNext");
+    next->setToolTip(tr("Next frame (Right arrow)"));
+    connect(next, &QPushButton::clicked, this, &RfSpectrumWindow::pauseRequested);
     connect(next, &QPushButton::clicked, engine, &PreviewEngine::stepForward);
+    new QShortcut(QKeySequence(Qt::Key_Right), this, [next] { next->click(); });
     m_status = new QLabel;
     m_status->setWordWrap(true);
     m_status->setTextFormat(Qt::PlainText);
@@ -722,7 +730,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     // Keep a single worker, even during a fast sweep. Let it pick up the
     // newest controls on the next tick without queuing a job for every pixel.
     connect(settings, &SettingsModel::valueChanged, this, [this](const QString &key) {
-        emit filtersChanging();
+        emit pauseRequested();
         m_acceptRequested = false;
         m_apply->setEnabled(true);
         m_redecode.start();
@@ -870,6 +878,7 @@ void RfSpectrumWindow::updateFilters()
 void RfSpectrumWindow::showEvent(QShowEvent *event)
 {
     QDialog::showEvent(event);
+    m_video->setFocus(Qt::OtherFocusReason);
     m_timer.start(200);
     refresh();
 }

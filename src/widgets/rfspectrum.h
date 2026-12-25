@@ -23,7 +23,7 @@ public:
     td::SpecPtr acceptedSpec() const { return m_design.spec; }
 
 signals:
-    void filtersChanging();
+    void pauseRequested();
     void spectrumReady(quint64 sample);
 
 protected:

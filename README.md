@@ -23,8 +23,10 @@ A more useful GUI for videotape decoding, based on [a my own performance optimiz
 
 Open a capture, then choose **View → RF Spectrum…**. The main preview pauses
 on its current frame. The RF window starts at that position with a copy of
-your settings. Play or step through the RF preview independently. Hover over
-the graph to read frequency, raw amplitude and luma gain.
+your settings. Press **Left** or **Right** to pause RF playback and step one
+frame backward or forward. While editing a number, the arrows move the text
+cursor. Click the preview to resume frame navigation. Hover over the graph
+to read frequency, raw amplitude and luma gain.
 
 Hover over the **RF peak** point or the nearby luma response curve, or drag
 the peak, and scroll up to increase Q (narrower) or down to decrease Q
