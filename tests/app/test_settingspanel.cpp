@@ -437,6 +437,12 @@ private slots:
                     apply->click();
                     QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled() && dialog->isVisible(), 5000);
                 } else {
+                    auto *hpf = dialog->findChild<QDoubleSpinBox *>("rf_video_hpf_extra");
+                    QVERIFY(hpf && main.settings()->isDefault("video_hpf_extra"));
+                    const double initialHighPass = hpf->value();
+                    hpf->setValue(initialHighPass + 0.1);
+                    QVERIFY(hpf->value() != initialHighPass);
+                    hpf->setValue(initialHighPass);
                     cutoff->setValue(5.25);
                 }
                 QCOMPARE(main.settings()->allValues(), values);
@@ -461,7 +467,10 @@ private slots:
                 QCOMPARE(main.engine()->currentFrame()->begin, position);
             }
         }
-        QCOMPARE(main.settings()->value("video_lpf_extra").toInt(), 5250000);
+        auto expected = values;
+        expected.insert("video_lpf_extra", 5250000);
+        QCOMPARE(main.settings()->allValues(), expected);
+        QVERIFY(!main.engine()->spec()->optionsJson().contains("video_hpf_extra"));
         QTRY_VERIFY_WITH_TIMEOUT(!main.engine()->seekPending() && main.view()->composedImage() != image, 10000);
         QCOMPARE(main.engine()->currentFrame()->begin, position);
 

@@ -630,9 +630,17 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
                 if (k == key)
                     sync();
             });
+            // Returning to the displayed starting value should keep an inherited
+            // setting on Auto, even when the spin box rounded the profile value.
+            sync();
+            const bool startedAuto = settings->isDefault(key) && settings->profileDefault(key).isDouble();
+            const double initial = spin->value();
             connect(spin, &QDoubleSpinBox::valueChanged, this, [=](double v) {
                 const auto before = settings->value(key);
-                settings->setValue(key, scale == 1 ? v : std::round(v * scale));
+                if (startedAuto && v == initial)
+                    settings->reset(key);
+                else
+                    settings->setValue(key, scale == 1 ? v : std::round(v * scale));
                 if (!m_plot->dragging())
                     recordUndo({{key, before}});
             });
@@ -641,7 +649,6 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
                 settings->reset(key);
                 recordUndo({{key, before}});
             });
-            sync();
         }
     }
     m_plot->addHandles(fields);

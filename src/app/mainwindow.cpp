@@ -2475,9 +2475,9 @@ void MainWindow::tuneRf()
     // Include explicit resets to profile defaults. No draft edit reaches
     // presets, autosave, export or the main picture before acceptance.
     QJsonObject changes;
-    for (const auto &d : draft.defs())
-        if (d.consumer == "decoder" && draft.value(d.key) != m_settings->value(d.key))
-            changes.insert(d.key, draft.value(d.key));
+    for (const auto &key : RfSpectrumWindow::filterKeys())
+        if (draft.value(key) != m_settings->value(key))
+            changes.insert(key, draft.value(key));
     m_settings->setValues(changes);
     m_respecTimer.stop();
     applySpec(accepted, accepted->optionsJson());
