@@ -95,6 +95,7 @@ public:
 
     // The selected preset: empty = Default.
     QString currentName() const { return m_name; }
+    QJsonObject savedSettings() const { return m_saved.settings; }
     // "Default", "<name>", with " (Modified)" when the settings or the tape
     // profile differ from it.
     QString displayName() const;

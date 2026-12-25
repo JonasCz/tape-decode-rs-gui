@@ -212,6 +212,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_sourcePanel->setTapeProfile(tape);
     m_presets->setTapeProfile(tape);
     m_presets->restore(legacyProfile);
+    // Older builds stored capture-specific RF values in settings/last.
+    m_settings->setValues(rfDefaults());
+    m_respecTimer.stop();
     updateProfileDefaults();
     updateExportChoices();
     m_rememberTimer.setSingleShot(true);
@@ -1251,10 +1254,27 @@ void MainWindow::updateExportChoices()
     //     false);
 }
 
+QJsonObject MainWindow::rfDefaults() const
+{
+    const auto saved = m_presets->savedSettings();
+    QJsonObject changes;
+    for (const auto &key : RfSpectrumWindow::filterKeys()) {
+        if (const auto *def = m_settings->def(key)) {
+            const auto value = saved.contains(key) ? saved.value(key) : def->def;
+            if (value != m_settings->value(key))
+                changes.insert(key, value);
+        }
+    }
+    return changes;
+}
+
 void MainWindow::rememberSettings()
 {
     QSettings s;
-    s.setValue(QStringLiteral("settings/last"), QJsonDocument(m_settings->presetValues()).toJson(QJsonDocument::Compact));
+    auto last = m_settings->presetValues();
+    for (const auto &key : RfSpectrumWindow::filterKeys())
+        last.remove(key);
+    s.setValue(QStringLiteral("settings/last"), QJsonDocument(last).toJson(QJsonDocument::Compact));
     s.setValue(QStringLiteral("preferences/machine"), QJsonDocument(m_settings->machineValues()).toJson(QJsonDocument::Compact));
 }
 
@@ -1361,6 +1381,8 @@ void MainWindow::closeCapture()
     m_projectPath.clear();
     const QString profile = m_open.profile;
     m_open = OpenRequest();
+    m_settings->setValues(rfDefaults());
+    m_respecTimer.stop();
     m_open.profile = profile;
     m_bufferText.clear();
     m_sourcePanel->setInput(QString(), m_sourcePanel->format(), m_sourcePanel->rfHz());
@@ -1962,15 +1984,33 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
             *error = tr("Cannot open %1: %2").arg(request.path, err);
         return false;
     }
-    if (request.optionsJson.size() > 2)
-        m_settings->setValues(QJsonDocument::fromJson(request.optionsJson).object());
-    const QByteArray options = QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
+    // Validate before touching the live settings. A project has already supplied
+    // its own filters, and changing the sample rate keeps the same capture.
+    auto changes = QJsonDocument::fromJson(request.optionsJson).object();
+    if (!m_restoring && m_engine->source() && QFileInfo(request.path) != QFileInfo(m_open.path)) {
+        const auto defaults = rfDefaults();
+        for (auto it = defaults.begin(); it != defaults.end(); ++it)
+            if (!changes.contains(it.key()))
+                changes.insert(it.key(), it.value());
+    }
+    auto decoder = m_settings->changedValues(QStringLiteral("decoder"));
+    if (!changes.isEmpty()) {
+        SettingsModel candidate;
+        candidate.loadBuiltinSchemas();
+        candidate.setValues(m_settings->allValues());
+        candidate.setValues(changes);
+        decoder = candidate.changedValues(QStringLiteral("decoder"));
+    }
+    const QByteArray options = QJsonDocument(decoder).toJson(QJsonDocument::Compact);
     td::SpecPtr spec = td::Spec::create(source, request.profile, options, &err);
     if (!spec) {
         if (error)
             *error = tr("Cannot build decoder for profile %1: %2").arg(request.profile, err);
         return false;
     }
+    if (!changes.isEmpty())
+        m_settings->setValues(changes);
+    m_respecTimer.stop();
     const QString sourceWarnings = source->warnings();
     if (!sourceWarnings.isEmpty())
         reportError(tr("%1: %2").arg(QFileInfo(request.path).fileName(),
@@ -2085,8 +2125,9 @@ bool MainWindow::openProject(const QString &path, QString *error)
     m_restoring = true;
     m_settings->resetAll();
     m_settings->setValues(p.settings);
+    const bool opened = openCapture(r, error);
     m_restoring = false;
-    if (!openCapture(r, error))
+    if (!opened)
         return false;
     m_projectPath = path;
     applyProjectState(p);

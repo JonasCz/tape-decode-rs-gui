@@ -161,6 +161,7 @@ private:
     // busyChanged): show "Decoding…" if it takes a moment.
     void watchPendingFrame();
     void rememberSettings();
+    QJsonObject rfDefaults() const;
     void fillRecentMenu();
     void addRecent(const QString &path);
     // Recent files that still exist (QSettings "recent/files"), newest first.

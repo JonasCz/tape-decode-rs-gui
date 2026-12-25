@@ -39,7 +39,10 @@ to restore its profile value. **Save preset as…** writes a separate preset
 file without changing the main settings.
 
 **Apply & Close** validates the filters and updates the main preview at its
-original position. These filters also apply to future exports. **Cancel**,
+original position. RF settings apply to exports of this capture. A fresh
+launch or a different capture uses the selected preset’s RF values or the
+tape profile defaults. Saved and auto-restored projects keep their own RF
+settings. **Cancel**,
 **Esc** outside a drag, or closing the window discards the edits. Any preset
 files you explicitly saved are kept.
 

@@ -18,6 +18,7 @@ class RfSpectrumWindow : public QDialog
     Q_OBJECT
 public:
     RfSpectrumWindow(PreviewEngine *engine, SettingsModel *settings, QWidget *parent, QAction *play = nullptr);
+    static QStringList filterKeys();
     td::SpecPtr acceptedSpec() const { return m_design.spec; }
 
 signals:
@@ -29,6 +30,8 @@ protected:
     void hideEvent(QHideEvent *event) override;
 
 private:
+    struct RfGroup;
+    static QList<RfGroup> rfGroups();
     void refresh();
     void updateFilters();
     void savePreset();

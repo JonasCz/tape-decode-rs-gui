@@ -168,7 +168,12 @@ private slots:
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences.path());
         const auto restore = qScopeGuard([format] { QSettings::setDefaultFormat(format); });
+        // A previous build remembered experimental RF settings globally.
+        QSettings().setValue("settings/last", QByteArray(R"({"video_bpf_high":3716092,"video_rf_peak_gain":-15.99,"track_phase":1})"));
         MainWindow main;
+        QVERIFY(main.settings()->isDefault("video_bpf_high"));
+        QVERIFY(main.settings()->isDefault("video_rf_peak_gain"));
+        QCOMPARE(main.settings()->value("track_phase").toInt(), 1);
         main.show();
         OpenRequest request;
         request.path = path;
@@ -239,6 +244,23 @@ private slots:
         QCOMPARE(main.settings()->value("video_lpf_extra").toInt(), 5250000);
         QTRY_VERIFY_WITH_TIMEOUT(!main.engine()->seekPending() && main.view()->composedImage() != image, 10000);
         QCOMPARE(main.engine()->currentFrame()->begin, position);
+
+        const auto project = preferences.filePath("tuned.tdproj");
+        QVERIFY2(main.saveProject(project, &error), qPrintable(error));
+        request.path = preferences.filePath("other.u8");
+        QVERIFY(QFile::copy(path, request.path));
+        QVERIFY2(main.openCapture(request, &error, false), qPrintable(error));
+        QVERIFY(main.settings()->isDefault("video_lpf_extra"));
+        QVERIFY(!main.engine()->spec()->optionsJson().contains("video_lpf_extra"));
+        QCOMPARE(main.settings()->value("track_phase").toInt(), 1);
+        QVERIFY2(main.openProject(project, &error), qPrintable(error));
+        QCOMPARE(main.settings()->value("video_lpf_extra").toInt(), 5250000);
+        QTest::qWait(500);
+        const auto last = QJsonDocument::fromJson(QSettings().value("settings/last").toByteArray()).object();
+        QVERIFY(!last.contains("video_lpf_extra"));
+        QCOMPARE(last.value("track_phase").toInt(), 1);
+        MainWindow restarted;
+        QVERIFY(restarted.settings()->isDefault("video_lpf_extra"));
     }
 
     void changedCountAndText()

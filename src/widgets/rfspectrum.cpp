@@ -407,6 +407,34 @@ public:
     }
 };
 
+struct RfSpectrumWindow::RfGroup {
+    QString title;
+    QList<QPair<QString, QString>> entries;
+};
+
+QList<RfSpectrumWindow::RfGroup> RfSpectrumWindow::rfGroups()
+{
+    return {
+        {tr("Luma bandpass"), {{"video_bpf_low", tr("Low")}, {"video_bpf_high", tr("High")},
+                               {"video_bpf_order", tr("Order")}}},
+        {tr("RF cutoffs"), {{"video_hpf_extra", tr("High-pass")}, {"video_hpf_extra_order", tr("Order")},
+                             {"video_lpf_extra", tr("Low-pass")}, {"video_lpf_extra_order", tr("Order")}}},
+        {tr("RF peaking"), {{"video_rf_peak_freq", tr("Centre")}, {"video_rf_peak_gain", tr("Gain")},
+                             {"video_rf_peak_bandwidth", tr("Width")}}},
+        {tr("Chroma burst"), {{"chroma_bpf_lower", tr("Low")}, {"chroma_bpf_upper", tr("High")},
+                               {"chroma_bpf_order", tr("Order")}, {"chroma_audio_notch_freq", tr("Notch")}}},
+    };
+}
+
+QStringList RfSpectrumWindow::filterKeys()
+{
+    QStringList keys;
+    for (const auto &group : rfGroups())
+        for (const auto &entry : group.entries)
+            keys << entry.first;
+    return keys;
+}
+
 RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *settings, QWidget *parent, QAction *play)
     : QDialog(parent, Qt::Window), m_engine(engine), m_settings(settings)
 {
@@ -447,9 +475,9 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
 
     auto *groups = new QHBoxLayout;
     outer->addLayout(groups);
-    QStringList keys;
+
     QHash<QString, QDoubleSpinBox *> fields;
-    auto group = [&](const QString &title, std::initializer_list<std::pair<QString, QString>> entries) {
+    for (const auto &[title, entries] : rfGroups()) {
         auto *box = new QGroupBox(title);
         groups->addWidget(box);
         auto *form = new QFormLayout(box);
@@ -458,7 +486,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
             const auto *def = settings->def(key);
             if (!def)
                 continue;
-            keys << key;
+
             const double scale = def->unit == "Hz" ? 1e6 : 1;
             auto *spin = new QDoubleSpinBox;
             spin->setObjectName("rf_" + key);
@@ -500,16 +528,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
             connect(revert, &QPushButton::clicked, this, [=] { settings->reset(key); });
             sync();
         }
-    };
-    group(tr("Luma bandpass"), {{"video_bpf_low", tr("Low")}, {"video_bpf_high", tr("High")},
-                               {"video_bpf_order", tr("Order")}});
-    group(tr("RF cutoffs"), {{"video_hpf_extra", tr("High-pass")}, {"video_hpf_extra_order", tr("Order")},
-                             {"video_lpf_extra", tr("Low-pass")}, {"video_lpf_extra_order", tr("Order")}});
-    group(tr("RF peaking"), {{"video_rf_peak_freq", tr("Centre")}, {"video_rf_peak_gain", tr("Gain")},
-                             {"video_rf_peak_bandwidth", tr("Width")}});
-    group(tr("Chroma burst"), {{"chroma_bpf_lower", tr("Low")}, {"chroma_bpf_upper", tr("High")},
-                               {"chroma_bpf_order", tr("Order")}, {"chroma_audio_notch_freq", tr("Notch")}});
-
+    }
     m_plot->addHandles(fields);
     auto *bar = new QHBoxLayout;
     outer->addLayout(bar);
@@ -534,7 +553,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     m_status->setTextFormat(Qt::PlainText);
     bar->addWidget(m_status, 1);
     connect(button(tr("Reset RF filters")), &QPushButton::clicked, this, [=] {
-        for (const auto &key : keys)
+        for (const auto &key : filterKeys())
             settings->reset(key);
     });
     connect(button(tr("Save preset as…")), &QPushButton::clicked, this, &RfSpectrumWindow::savePreset);
