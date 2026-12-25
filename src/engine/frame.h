@@ -21,6 +21,12 @@ struct Frame
 };
 using FramePtr = std::shared_ptr<const Frame>;
 
+// Finalizing an estimated end creates a new Frame around the same fields.
+inline bool samePictures(const FramePtr &a, const FramePtr &b)
+{
+    return a && b && a->first == b->first && a->second == b->second;
+}
+
 // What the preview shows (plan §4.4). Layout modes (woven/split/single/stretched)
 // are applied by the view; the renderer produces a woven full 4fsc frame.
 struct RenderSettings

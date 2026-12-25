@@ -70,6 +70,8 @@ private:
     const td::SourcePtr m_openingSource;
     PreviewEngine::Picture m_original;
     FramePtr m_displayed;
+    qint64 m_displayKey = 0;
+    QString m_disabledReason;
     FramePtr m_requested;
     FramePtr m_unavailable;
     td::CancelPtr m_cancel;

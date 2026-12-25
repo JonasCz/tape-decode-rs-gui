@@ -78,6 +78,8 @@ public:
         FramePtr frame;
         QImage image;
         bool pending = false;
+        // Actual neighbouring frames used by the renderer (past, future).
+        QPair<int, int> neighbours;
     };
     Picture currentPicture() const;
     // Snapshot the renderer and input for one independent, cancellable decode.
@@ -206,6 +208,7 @@ private:
     {
         FramePtr frame;
         QImage image;
+        QPair<int, int> neighbours;
         int renderVersion = -1;
         // A render of this entry in progress (0 = none) and the settings
         // version it renders with: other threads skip or wait for it.
@@ -290,11 +293,12 @@ private:
     // First frame ahead of the current one that needs rendering and is not
     // being rendered, or null.
     FramePtr nextToRenderLocked() const;
+    bool waitingForNeighboursLocked(FramePtr frame, int ahead) const;
     // Render a frame (waits for another thread's render of it instead of
     // rendering it twice).
-    QImage renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame);
+    Picture renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame);
     void prepareRenderLocked(const FramePtr &frame, RenderJob &job);
-    QImage runRenderLocked(std::unique_lock<std::mutex> &lock, const RenderJob &job);
+    Picture runRenderLocked(std::unique_lock<std::mutex> &lock, const RenderJob &job);
     // countRate: counts towards the decode throughput (not for re-inserts of
     // the same frame and converge-pass frames).
     void insertFrameLocked(const FramePtr &frame, bool countRate = true);
@@ -306,7 +310,7 @@ private:
     // A new decode generation (lock held): what the disk store holds is stale.
     void decodeGenChangedLocked();
     void startJobLocked(quint64 target);
-    void deliverLocked(const FramePtr &frame, const QImage &image);
+    void deliverLocked(const Picture &picture);
     void stopWorker();
     void startWorker();
 
@@ -346,6 +350,7 @@ private:
     quint64 m_deliveredSerial = 0;
     FramePtr m_current;
     QImage m_currentImage;
+    QPair<int, int> m_currentNeighbours;
 
     // Decode generation: bumped when the decoder spec or decode mode changes;
     // frames of decodes started under an older one are dropped.
@@ -410,5 +415,6 @@ private:
     std::atomic<double> m_renderFps{0};
     std::atomic<bool> m_busy{false};
     std::atomic<bool> m_atEnd{false};
+    bool m_tuning = false;
     bool m_paused = false;
 };

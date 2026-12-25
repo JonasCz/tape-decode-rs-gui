@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QSignalSpy>
+#include <QSemaphore>
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QtTest>
@@ -205,6 +206,13 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(hold->isEnabled(), 30000);
         const auto opening = view->composedImage();
         QVERIFY(!opening.isNull());
+        QTRY_VERIFY_WITH_TIMEOUT(engine.framesBufferedAhead() >= 2 && !engine.seekPending(), 10000);
+        const auto firstSample = engine.currentFrame()->begin;
+        window.findChild<QPushButton *>("rfNext")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(engine.currentFrame()->begin > firstSample && hold->isEnabled(), 10000);
+        const auto nextOpening = view->composedImage();
+        QTest::keyClick(view, Qt::Key_Left);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.currentFrame()->begin == firstSample && hold->isEnabled(), 10000);
         window.findChild<QDoubleSpinBox *>("rf_video_lpf_extra")->setValue(5.5);
         QVERIFY(!hold->isEnabled());
         QTRY_VERIFY_WITH_TIMEOUT(hold->isEnabled() && engine.spec() != spec, 10000);
@@ -233,6 +241,7 @@ private slots:
         const auto start = engine.currentFrame()->begin;
         QTest::keyClick(view, Qt::Key_Right);
         QTRY_VERIFY_WITH_TIMEOUT(engine.currentFrame()->begin > start && divider->isVisible(), 10000);
+        QCOMPARE(original->composedImage(), nextOpening);
         QCOMPARE(divider->geometry().center().x(), moved.x());
         split->click();
         QVERIFY(!original->isVisible());
@@ -254,6 +263,55 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(engine.currentFrame()->begin > start && hold->isEnabled(), 10000);
         split->click();
         window.close(); // pending worker must not touch the closed dialog
+    }
+
+    void rfDelayedRender()
+    {
+        const QString path = qEnvironmentVariable("TDGUI_SYNTH_SAMPLE");
+        if (!path.endsWith(".u8", Qt::CaseInsensitive))
+            QSKIP("needs synthetic PAL VHS u8 capture");
+        QString err;
+        auto src = td::Source::open(path, td::InputFormat::U8, 20e6, &err);
+        QVERIFY2(src, qPrintable(err));
+        auto spec = td::Spec::create(src, "PAL_VHS", "{}", &err);
+        QVERIFY2(spec, qPrintable(err));
+        SettingsModel model;
+        model.loadBuiltinSchemas();
+        PreviewEngine engine;
+        engine.setDecodeThreads(2);
+        engine.setPaused(true);
+        engine.setInput(src, spec);
+        engine.seek(src->lengthSamples() / 2);
+        RfSpectrumWindow window(&engine, &model, nullptr);
+        window.show();
+        auto *view = window.findChild<VideoView *>();
+        auto *hold = window.findChild<QPushButton *>("rfHold");
+        QTRY_VERIFY_WITH_TIMEOUT(hold->isEnabled(), 30000);
+        const auto before = view->composedImage();
+        const auto frame = engine.currentFrame();
+
+        struct DelayedRenderer : RawRenderer {
+            QSemaphore started, resume;
+            QImage render(const QVector<FramePtr> &frames, int i, const VideoParams &params,
+                          const RenderSettings &settings) override
+            {
+                started.release();
+                resume.tryAcquire(1, 10000);
+                auto image = RawRenderer::render(frames, i, params, settings);
+                image.fill(Qt::magenta);
+                return image;
+            }
+        };
+        auto renderer = std::make_shared<DelayedRenderer>();
+        const auto unblock = qScopeGuard([&] { renderer->resume.release(); });
+        engine.setRenderer(renderer);
+        QTRY_VERIFY_WITH_TIMEOUT(renderer->started.available() && !hold->isEnabled(), 5000);
+        QCOMPARE(view->composedImage(), before);
+        renderer->resume.release();
+        QTRY_VERIFY_WITH_TIMEOUT(hold->isEnabled(), 5000);
+        QVERIFY(samePictures(engine.currentFrame(), frame));
+        QVERIFY(view->composedImage() != before);
+        QCOMPARE(view->composedImage().pixelColor(view->composedImage().rect().center()), QColor(Qt::magenta));
     }
 
     void rfPreview()

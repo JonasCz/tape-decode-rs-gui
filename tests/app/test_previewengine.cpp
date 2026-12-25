@@ -108,9 +108,58 @@ private slots:
         QVERIFY(std::abs(qint64(reference.frame->begin) - qint64(picture.frame->begin))
                 < m_spec->videoParams().rfSamplesPerField / 4);
         QCOMPARE(e->wantedSample(), m_mid);
+        auto refined = std::make_shared<Frame>(*picture.frame);
+        ++refined->end;
+        QVERIFY(samePictures(refined, picture.frame));
+        QVERIFY(!samePictures(reference.frame, picture.frame));
         e.reset();
         cancel->trigger();
         QVERIFY(!job().frame);
+    }
+
+    void comparison3D()
+    {
+        ChromaOptions opts;
+        opts.decoder = QStringLiteral("transform3d");
+        auto renderer = std::make_shared<ChromaRenderer>(opts, "none", DropoutCorrectorOptions{});
+        PreviewEngine main;
+        main.setDecodeThreads(2);
+        main.setRenderer(renderer);
+        main.setInput(m_source, m_spec);
+        main.seek(m_mid);
+        QVERIFY(main.waitForFrame(30000)); // configures the renderer for this capture
+        QVERIFY2(renderer->lastError().isEmpty(), qPrintable(renderer->lastError()));
+        const auto required = qMakePair(renderer->lookBehindFrames(), renderer->lookAheadFrames());
+        QVERIFY(required.first > 0 && required.second > 0);
+
+        PreviewEngine preview;
+        main.suspendForTuning(preview);
+        QVERIFY(preview.waitForFrame(30000));
+        const auto begin = preview.currentFrame()->begin;
+        QVERIFY(std::abs(qint64(main.currentFrame()->begin) - qint64(begin))
+                <= m_spec->videoParams().rfSamplesPerField / 4);
+        // Repeat the displayed frame as a filter edit would.
+        preview.setSpec(m_spec);
+        QVERIFY(preview.waitForFrame(30000));
+        const auto tuned = preview.currentPicture();
+        QCOMPARE(tuned.neighbours, required);
+        const auto original = preview.comparisonJob(m_spec, begin, std::make_shared<td::Cancel>())();
+        QVERIFY(original.frame && !original.pending && !original.image.isNull());
+        QCOMPARE(original.neighbours, required);
+        QCOMPARE(original.frame->begin, tuned.frame->begin);
+        QCOMPARE(original.image, tuned.image);
+        QVERIFY2(renderer->lastError().isEmpty(), qPrintable(renderer->lastError()));
+
+        // The last frame has no future neighbours. Both paths must finish.
+        preview.seek(m_source->lengthSamples() - 1);
+        QVERIFY(preview.waitForFrame(30000));
+        const auto last = preview.currentPicture();
+        QCOMPARE(last.neighbours.second, 0);
+        const auto tail = preview.comparisonJob(m_spec, last.frame->begin, std::make_shared<td::Cancel>())();
+        QVERIFY(tail.frame && !tail.pending && !tail.image.isNull());
+        QCOMPARE(tail.neighbours, last.neighbours);
+        QVERIFY(std::abs(qint64(last.frame->begin) - qint64(tail.frame->begin))
+                <= m_spec->videoParams().rfSamplesPerField / 4);
     }
 
     // Regression: from the middle of the file, the read-ahead stopped at the
@@ -361,7 +410,10 @@ private slots:
             QVERIFY(preview.currentFrame()->runId != first->runId);
         }
         main->resumeAfterTuning();
-        QCOMPARE(main->currentFrame(), original);
+        // The last field read before suspension may refine the estimated
+        // end. The playhead and the two decoded fields must stay unchanged.
+        QCOMPARE(main->currentFrame()->begin, original->begin);
+        QVERIFY(samePictures(main->currentFrame(), original));
         QCOMPARE(main->cacheConfig().ramLimitBytes, config.ramLimitBytes);
     }
 

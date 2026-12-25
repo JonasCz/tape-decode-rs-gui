@@ -62,14 +62,18 @@ public:
 
     void compare(const PreviewEngine::Picture &picture, const VideoParams &params, bool split)
     {
-        if (picture.frame != shown) {
-            shown = picture.frame;
+        const bool wipe = picture.frame && split;
+        const auto key = picture.image.cacheKey();
+        if (key == shownKey && wipe == !divider.isHidden())
+            return;
+        if (key != shownKey) {
+            shownKey = key;
+            const auto &shown = picture.frame;
             if (shown)
                 original.setFrame(shown, picture.image, params);
             else
                 original.clearFrame();
         }
-        const bool wipe = shown && split;
         if (!wipe) {
             dragging = false;
             unsetCursor();
@@ -77,7 +81,7 @@ public:
         }
         divider.setVisible(wipe);
         positionDivider();
-        original.setVisible(bool(shown));
+        original.setVisible(bool(picture.frame));
     }
 
 protected:
@@ -135,7 +139,7 @@ private:
 
     VideoView original{this};
     QWidget divider{this};
-    FramePtr shown;
+    qint64 shownKey = 0;
     double fraction = 0.5;
     bool dragging = false;
 };
@@ -708,8 +712,9 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     connect(&m_comparison, &QFutureWatcher<PreviewEngine::Picture>::finished, this, [this] {
         auto result = m_comparison.future().takeResult();
         const auto current = m_engine->currentPicture();
-        if (!m_cancel->isTriggered() && !current.pending && current.frame == m_requested) {
+        if (!m_cancel->isTriggered() && !current.pending && samePictures(current.frame, m_requested)) {
             if (!result.pending && !result.image.isNull() && result.image.size() == current.image.size()
+                && result.neighbours == current.neighbours
                 && aligned(result.frame, current.frame, m_engine->videoParams().rfSamplesPerField))
                 m_original = std::move(result);
             else
@@ -1122,6 +1127,8 @@ void RfSpectrumWindow::hideEvent(QHideEvent *event)
     m_video->compare({}, {}, false);
     m_video->clearFrame();
     m_displayed.reset();
+    m_displayKey = 0;
+    m_disabledReason = QString();
     m_original = {};
     m_unavailable.reset();
     m_reader.reset();
@@ -1133,7 +1140,10 @@ void RfSpectrumWindow::hideEvent(QHideEvent *event)
 
 void RfSpectrumWindow::setPlaying(bool playing)
 {
+    if (m_playing == playing)
+        return;
     m_playing = playing;
+    m_disabledReason = QString();
     updateVideo();
 }
 
@@ -1144,13 +1154,16 @@ void RfSpectrumWindow::updateVideo()
     const auto current = m_engine->currentPicture();
     const auto &frame = current.frame;
     const auto spec = m_engine->spec();
-    const auto params = stageoptions::previewParams(*m_settings, m_engine->videoParams());
-    if (frame != m_displayed) {
+    // A converge pass can replace the fields before the corresponding
+    // image is ready. Keep the last complete pair while rendering.
+    if (!current.pending && (current.image.cacheKey() != m_displayKey || frame != m_displayed)) {
+        if (!samePictures(frame, m_displayed))
+            m_unavailable.reset();
         m_displayed = frame;
-        m_unavailable.reset();
+        m_displayKey = current.image.cacheKey();
         if (frame) {
             m_video->setMessage({});
-            m_video->setFrame(frame, current.image, params);
+            m_video->setFrame(frame, current.image, stageoptions::previewParams(*m_settings, m_engine->videoParams()));
         } else {
             m_video->clearFrame();
             m_video->setMessage(m_engine->source() ? tr("Waiting for decoded picture")
@@ -1158,7 +1171,10 @@ void RfSpectrumWindow::updateVideo()
         }
     }
 
-    QString reason;
+    if (m_playing && !m_disabledReason.isNull())
+        return;
+
+    QString reason = QStringLiteral("");
     if (m_playing)
         reason = tr("Pause playback to compare");
     else if (!m_openingSpec || !spec || m_engine->source() != m_openingSource)
@@ -1169,27 +1185,30 @@ void RfSpectrumWindow::updateVideo()
         reason = tr("Correct the filter settings to compare");
     else if (!frame || current.pending || current.image.isNull())
         reason = tr("Waiting for the paused frame");
-    else if (frame == m_unavailable)
+    else if (samePictures(frame, m_unavailable))
         reason = tr("Original frame unavailable or misaligned");
 
     const bool ready = reason.isEmpty();
     if (!ready)
         m_holding = false;
-    m_hold->setEnabled(ready);
-    m_split->setEnabled(ready);
-    m_hold->setToolTip(ready ? tr("Hold here or press Space over the video or plot") : reason);
-    m_split->setToolTip(ready ? tr("Drag the divider between original and tuned video") : reason);
+    if (m_disabledReason.isNull() || m_disabledReason != reason) {
+        m_disabledReason = reason;
+        m_hold->setEnabled(ready);
+        m_split->setEnabled(ready);
+        m_hold->setToolTip(ready ? tr("Hold here or press Space over the video or plot") : reason);
+        m_split->setToolTip(ready ? tr("Drag the divider between original and tuned video") : reason);
+    }
 
     // The tuning engine starts with the opening spec and keeps its renderer,
     // crop and display settings for this dialog's lifetime.
     if (ready && spec->optionsJson() == m_openingSpec->optionsJson())
         m_original = current;
     const bool compare = ready && (m_holding || m_split->isChecked());
-    if (m_cancel && (!compare || frame != m_requested))
+    if (m_cancel && (!compare || !samePictures(frame, m_requested)))
         m_cancel->trigger();
-    if (compare && aligned(frame, m_original.frame, params.rfSamplesPerField)
-        && current.image.size() == m_original.image.size()) {
-        m_video->compare(m_original, params, !m_holding);
+    if (compare && aligned(frame, m_original.frame, m_engine->videoParams().rfSamplesPerField)
+        && current.neighbours == m_original.neighbours && current.image.size() == m_original.image.size()) {
+        m_video->compare(m_original, stageoptions::previewParams(*m_settings, m_engine->videoParams()), !m_holding);
         m_version->setText(m_holding ? tr("Original") : tr("Original  |  Tuned"));
         return;
     }
@@ -1202,7 +1221,7 @@ void RfSpectrumWindow::updateVideo()
     }
     if (compare)
         m_version->setText(tr("Tuned · Loading original…"));
-    else if (!ready && (m_split->isChecked() || (frame && frame == m_unavailable)))
+    else if (!ready && (m_split->isChecked() || samePictures(frame, m_unavailable)))
         m_version->setText(tr("Tuned · %1").arg(reason));
     else
         m_version->setText(tr("Tuned"));
