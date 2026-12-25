@@ -30,8 +30,13 @@ Hover over the **RF peak** point or the nearby luma response curve, or drag
 the peak, and scroll up to increase Q (narrower) or down to decrease Q
 (wider). **Ctrl+wheel** adjusts gain. Hold **Shift** for one-tenth steps.
 The readout shows the decoder’s Q and bandwidth in MHz. Wheel changes during
-a drag belong to the same undo step. Elsewhere the wheel zooms around the
-pointer. Double-click empty space to restore the full band.
+a drag belong to the same undo step.
+
+Hover over a **cutoff point** and scroll up or down to change the filter
+order by one per notch. Both edges of a luma or chroma bandpass share an
+order. The extra RF high-pass and low-pass have independent orders.
+Elsewhere the wheel zooms around the pointer. Double-click empty space to
+restore the full band.
 
 Drag a point horizontally to tune its frequency. Hover to identify the filter.
 Hold **Shift** for one-tenth speed or **Ctrl** when grabbing an edge to move

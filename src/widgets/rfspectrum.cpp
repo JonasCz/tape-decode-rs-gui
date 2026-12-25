@@ -56,6 +56,7 @@ public:
     double nyquist = 0, low = 0, high = 0;
     QPoint cursorPos{-1, -1};
     int wheelTarget = -1;
+    int orderDelta = 0;
 
     // Each handle edits the same MHz control as the numeric panel. Keep the
     // configured cutoff on the x axis even if another stage masks its knee.
@@ -67,6 +68,7 @@ public:
         QDoubleSpinBox *gain = nullptr;
         bool lower = false;
         QDoubleSpinBox *bandwidth = nullptr;
+        QDoubleSpinBox *order = nullptr;
     };
     QVector<Handle> handles;
     struct Drag {
@@ -82,13 +84,17 @@ public:
 
     void addHandles(const QHash<QString, QDoubleSpinBox *> &fields)
     {
-        auto pair = [&](Trace t, const QString &lo, const QString &hi, const QString &a, const QString &b) {
-            handles.append({a, t, fields.value(lo), fields.value(hi), nullptr, true});
-            handles.append({b, t, fields.value(hi), fields.value(lo)});
+        auto pair = [&](Trace t, const QString &lo, const QString &hi, const QString &a, const QString &b,
+                        const QString &lowOrder, const QString &highOrder) {
+            handles.append({a, t, fields.value(lo), fields.value(hi), nullptr, true, nullptr, fields.value(lowOrder)});
+            handles.append({b, t, fields.value(hi), fields.value(lo), nullptr, false, nullptr, fields.value(highOrder)});
         };
-        pair(LumaFilter, "video_hpf_extra", "video_lpf_extra", tr("RF high-pass"), tr("RF low-pass"));
-        pair(LumaFilter, "video_bpf_low", "video_bpf_high", tr("Luma bandpass low"), tr("Luma bandpass high"));
-        pair(BurstFilter, "chroma_bpf_lower", "chroma_bpf_upper", tr("Chroma low"), tr("Chroma high"));
+        pair(LumaFilter, "video_hpf_extra", "video_lpf_extra", tr("RF high-pass"), tr("RF low-pass"),
+             "video_hpf_extra_order", "video_lpf_extra_order");
+        pair(LumaFilter, "video_bpf_low", "video_bpf_high", tr("Luma bandpass low"), tr("Luma bandpass high"),
+             "video_bpf_order", "video_bpf_order");
+        pair(BurstFilter, "chroma_bpf_lower", "chroma_bpf_upper", tr("Chroma low"), tr("Chroma high"),
+             "chroma_bpf_order", "chroma_bpf_order");
         handles.append({tr("Chroma notch"), BurstFilter, fields.value("chroma_audio_notch_freq")});
         handles.append({tr("RF peak"), LumaFilter, fields.value("video_rf_peak_freq"), nullptr,
                         fields.value("video_rf_peak_gain"), false, fields.value("video_rf_peak_bandwidth")});
@@ -159,9 +165,9 @@ public:
     {
         if (dragging())
             return drag.index;
-        // Keep a wheel gesture on the peak even when the response moves
+        // Keep a wheel gesture on its handle even when the response moves
         // away from a stationary pointer (including gain crossing zero).
-        if (wheelTarget >= 0 && pos == cursorPos && toggle[LumaFilter]->isChecked())
+        if (wheelTarget >= 0 && pos == cursorPos && toggle[handles[wheelTarget].trace]->isChecked())
             return wheelTarget;
         const int direct = hit(pos);
         if (direct >= 0 || !area().contains(pos) || data.lumaGain.isEmpty() || high <= low)
@@ -209,7 +215,7 @@ public:
         drag.gain = h.gain ? h.gain->value() : 0;
         drag.linked = h.other && h.other->isEnabled() && e->modifiers().testFlag(Qt::ControlModifier);
         drag.width = drag.linked ? h.other->value() - drag.freq : 0;
-        for (auto *spin : {h.freq, h.gain, h.bandwidth, drag.linked ? h.other : nullptr}) {
+        for (auto *spin : {h.freq, h.gain, h.bandwidth, h.order, drag.linked ? h.other : nullptr}) {
             if (spin) {
                 const auto key = spin->property("settingKey").toString();
                 drag.original.insert(key, model->value(key));
@@ -328,6 +334,8 @@ public:
         QString text = tr("%1   %2 MHz").arg(h.label).arg(h.freq->value(), 0, 'f', 6);
         if (h.gain)
             text += tr("   %1 dB").arg(h.gain->value(), 0, 'f', 2);
+        if (h.order)
+            text += tr("   Order %1").arg(h.order->value(), 0, 'f', 0);
         if (h.bandwidth && h.bandwidth->value() > 0)
             text += tr("   Q %1   Width %2 MHz").arg(peakQ(h.bandwidth->value()), 0, 'g', 5)
                         .arg(h.bandwidth->value(), 0, 'f', 4);
@@ -360,7 +368,21 @@ public:
             return;
         const int index = hoverTarget(event->position().toPoint());
         cursorPos = event->position().toPoint();
+        if (index < 0 || index != wheelTarget)
+            orderDelta = 0;
         wheelTarget = -1;
+        if (index >= 0 && handles[index].order) {
+            wheelTarget = index;
+            auto *order = handles[index].order;
+            // High-resolution wheels can deliver a notch in several events.
+            orderDelta += delta;
+            const int steps = orderDelta / 120;
+            orderDelta %= 120;
+            if (steps && order->isEnabled())
+                order->setValue(std::max(1.0, order->value() + steps));
+            update();
+            return;
+        }
         if (index >= 0 && handles[index].bandwidth) {
             if (!dragging())
                 wheelTarget = index;
@@ -551,7 +573,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         connect(check, &QCheckBox::toggled, m_plot, qOverload<>(&QWidget::update));
         legend->addWidget(check);
     }
-    auto *hint = new QLabel(tr("Drag points to tune · Shift for fine adjustment · Ctrl-drag to move a band · Drag peak vertically for gain\nWheel on RF peak: Q · Ctrl+wheel: gain · Wheel elsewhere to zoom · Double-click to fit"));
+    auto *hint = new QLabel(tr("Drag points to tune · Shift for fine adjustment · Ctrl-drag to move a band · Drag peak vertically for gain\nWheel on cutoff: order · On peak: Q or Ctrl+wheel for gain · Elsewhere: zoom · Double-click to fit"));
     hint->setWordWrap(true);
     layout->addWidget(hint);
 
@@ -704,7 +726,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         m_acceptRequested = false;
         m_apply->setEnabled(true);
         m_redecode.start();
-        if (!m_plot->dragging() && (key == "video_rf_peak_bandwidth" || key == "video_rf_peak_gain"))
+        if (!m_plot->dragging() && (key.endsWith("_order") || key == "video_rf_peak_bandwidth" || key == "video_rf_peak_gain"))
             updateFilters();
         if (m_plot->dragging() && m_timer.interval() != 50)
             m_timer.start(50);

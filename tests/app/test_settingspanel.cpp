@@ -134,6 +134,11 @@ private slots:
         const double bottom = hpf->value();
         const QPoint pos = pointAt(before);
         QVERIFY(!pos.isNull());
+        auto scrollAt = [&](QPoint p, int delta, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            QWheelEvent event(p, plot->mapToGlobal(p), {}, {0, delta},
+                              Qt::NoButton, mods, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(plot, &event);
+        };
         // A single edge must not cross its partner or reach Nyquist.
         QTest::mousePress(plot, Qt::LeftButton, Qt::NoModifier, pos);
         dragTo(pos - QPoint(graph.width(), 0), Qt::NoModifier);
@@ -172,9 +177,7 @@ private slots:
         const double initialWidth = width->value();
         const auto initialPeak = model.allValues();
         auto wheel = [&](int delta, Qt::KeyboardModifiers mods = Qt::NoModifier) {
-            QWheelEvent event(peakPos, plot->mapToGlobal(peakPos), {}, {0, delta},
-                              Qt::NoButton, mods, Qt::NoScrollPhase, false);
-            QApplication::sendEvent(plot, &event);
+            scrollAt(peakPos, delta, mods);
         };
         // At 20 MS/s, the decoder normalizes the bandwidth to 10 MHz.
         auto q = [](double mhz) { return 0.5 / std::sinh(std::log(2.0) * mhz / 20); };
@@ -224,6 +227,30 @@ private slots:
         QTest::keyClick(plot, Qt::Key_Y, Qt::ControlModifier);
         QTRY_VERIFY_WITH_TIMEOUT(engine.spec()->optionsJson() == options && !ready.isEmpty()
                                  && !engine.seekPending(), 10000);
+        auto *order = window.findChild<QDoubleSpinBox *>("rf_video_lpf_extra_order");
+        auto *otherOrder = window.findChild<QDoubleSpinBox *>("rf_video_hpf_extra_order");
+        QVERIFY(order && otherOrder);
+        const double originalOrder = order->value();
+        const double highPassOrder = otherOrder->value();
+        const double frequency = cutoff->value();
+        const auto edge = pointAt(frequency);
+        QVERIFY(!edge.isNull());
+        scrollAt(edge, 60);
+        QCOMPARE(order->value(), originalOrder);
+        scrollAt(edge, 60);
+        QCOMPARE(order->value(), originalOrder + 1);
+        QCOMPARE(otherOrder->value(), highPassOrder);
+        QCOMPARE(cutoff->value(), frequency);
+        ready.clear();
+        QTRY_VERIFY_WITH_TIMEOUT(QJsonDocument::fromJson(engine.spec()->optionsJson()).object()
+                                     .value("video_lpf_extra_order").toDouble() == originalOrder + 1
+                                 && !ready.isEmpty() && !engine.seekPending(), 10000);
+        scrollAt(edge, -120);
+        QCOMPARE(order->value(), originalOrder);
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(order->value(), originalOrder + 1);
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(model.isDefault("video_lpf_extra_order"));
         window.close();
         window.show();
         QVERIFY(!view->composedImage().isNull());
