@@ -576,17 +576,20 @@ pub unsafe extern "C" fn td_profile_defaults_json(
 }
 
 /// Flatten a tape profile and apply the profile tuning keys from options_json.
-/// Returns a standalone tape-decode profile JSON string or NULL on error.
+/// Validate at the input sample rate before returning standalone JSON or NULL on error.
 #[no_mangle]
-pub unsafe extern "C" fn td_export_profile_json(
+pub unsafe extern "C" fn td_export_validated_profile_json(
     profile: *const c_char,
     options_json: *const c_char,
+    rf_hz: f64,
     err_out: *mut *mut c_char,
 ) -> *mut c_char {
     guard(err_out, std::ptr::null_mut(), || {
         let args = DecodeArgs::from_json(opt_str_arg(options_json, "options_json")?)?;
         let mut json = crate::spec::load_profile_json(str_arg(profile, "profile")?)?;
-        crate::tuning::apply(&args.tuning, &mut json)?;
+        let tuned = crate::tuning::apply(&args.tuning, &mut json)?;
+        let request = crate::request::build_request(&args, tuned, rf_hz / 1e6);
+        tape_decode::DecoderSpec::new(&request).context("invalid decoder settings")?;
         Ok(string_out(serde_json::to_string_pretty(&json)?))
     })
 }

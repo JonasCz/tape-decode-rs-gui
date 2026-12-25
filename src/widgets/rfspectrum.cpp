@@ -708,7 +708,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     exportRf->setToolTip(tr("Save these filter edits and other Profile settings as tape-decode JSON"));
     connect(exportRf, &QPushButton::clicked, this, [this] {
         if (const auto spec = m_engine->spec())
-            profiles::exportRfProfile(this, spec->profile(), *m_settings);
+            profiles::exportRfProfile(this, spec->profile(), *m_settings, m_engine->source()->rfHz());
     });
     auto *cancel = button(tr("Cancel"));
     cancel->setObjectName("rfCancel");

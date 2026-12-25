@@ -51,7 +51,7 @@ QVector<TapeInfo> formats(const QString &system, const QStringList &ids);
 // when the format could not be kept (empty otherwise).
 QString pickForSystem(const QString &system, const QString &currentId, const QStringList &ids, QString *note = nullptr);
 
-void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings);
+void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings, double rfHz);
 
 // --- Presets ---
 
@@ -121,6 +121,7 @@ public:
     void showFolder();
 
 signals:
+    void exportRfRequested();
     void tapeProfileRequested(const QString &key); // a preset's base profile
     void message(const QString &text);              // a transient status message
     void stateChanged();                             // name or Modified changed

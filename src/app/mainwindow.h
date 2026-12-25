@@ -146,7 +146,8 @@ private:
     void applyFrameCache();
     void scheduleAutoSave();
     bool autoSaveEnabled() const; // the "autosave_project" preference (off by default)
-    bool openCaptureImpl(const OpenRequest &request, QString *error, bool resumeAutoSave, const Project *project);
+    enum class RestoreMode { Skip, Restore, Interactive };
+    bool openCaptureImpl(const OpenRequest &request, QString *error, RestoreMode mode, const Project *project = nullptr);
     void applyProjectState(const Project &p);
     void onSettingChanged(const QString &key, const QString &consumer);
     // The tape profile (built-in name or profile file) from the Source panel or a preset.

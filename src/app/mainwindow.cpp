@@ -324,6 +324,10 @@ void MainWindow::buildUi()
     m_settingsPanel->addFilterAction(resetAll);
     m_settingsDock->setWidget(m_settingsPanel);
     connect(m_sourcePanel, &SourcePanel::tapeProfileChosen, this, &MainWindow::selectProfile);
+    connect(m_presets, &profiles::PresetController::exportRfRequested, this, [this] {
+        const auto source = m_engine->source();
+        profiles::exportRfProfile(this, m_open.profile, *m_settings, source ? source->rfHz() : m_sourcePanel->rfHz());
+    });
     connect(m_presets, &profiles::PresetController::tapeProfileRequested, this, &MainWindow::selectProfile);
     connect(m_presets, &profiles::PresetController::message, this, [this](const QString &text) { showStatus(text, 5000); });
     connect(m_presets, &profiles::PresetController::stateChanged, this, &MainWindow::updateWindowTitle);
@@ -515,17 +519,7 @@ void MainWindow::buildMenus()
     m_recentMenu = file->addMenu(tr("Open &Recent"));
     connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentMenu);
     file->addSeparator();
-    file->addAction(act(none, tr("&Save Project"), {QKeySequence::Save}, tr("Save the project (next to the capture unless saved under another name; Preferences can save it automatically)"), true,
-                        [this] {
-                            QString err;
-                            if (m_projectPath.isEmpty())
-                                return;
-                            if (saveProject(m_projectPath, &err))
-                                showStatus(tr("Saved %1").arg(QFileInfo(m_projectPath).fileName()), 4000, m_projectPath);
-                            else
-                                QMessageBox::critical(this, tr("Save Project"), err);
-                        }));
-    file->addAction(act(none, tr("Save Project &As…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_S}, tr("Save the project under a new name"), true, [this] {
+    const auto saveAs = [this] {
         const QString f = QFileDialog::getSaveFileName(this, tr("Save Project As"), m_projectPath, tr("Tape-decode GUI projects (*.tdproj)"));
         QString err;
         if (f.isEmpty())
@@ -537,7 +531,20 @@ void MainWindow::buildMenus()
         } else {
             QMessageBox::critical(this, tr("Save Project As"), err);
         }
-    }));
+    };
+    file->addAction(act(none, tr("&Save Project"), {QKeySequence::Save}, tr("Save the project (next to the capture unless saved under another name; Preferences can save it automatically)"), true,
+                        [this, saveAs] {
+                            QString err;
+                            if (m_projectPath.isEmpty()) {
+                                saveAs();
+                                return;
+                            }
+                            if (saveProject(m_projectPath, &err))
+                                showStatus(tr("Saved %1").arg(QFileInfo(m_projectPath).fileName()), 4000, m_projectPath);
+                            else
+                                QMessageBox::critical(this, tr("Save Project"), err);
+                        }));
+    file->addAction(act(none, tr("Save Project &As…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_S}, tr("Save the project under a new name"), true, saveAs));
     file->addAction(act(none, tr("&Close Capture"), {QKeySequence::Close}, tr("Close the RF capture"), true,
                         [this] { closeCapture(); }));
     file->addSeparator();
@@ -1027,7 +1034,12 @@ void MainWindow::openFile(const QString &path, const QString &sidecar, const QSt
         r.hifi << h; // (no rate given: open without the HiFi track)
     QSettings().setValue(QStringLiteral("open/dir"), QFileInfo(path).absolutePath());
     QString error;
-    if (!openCapture(r, &error)) {
+    if (!openCaptureImpl(r, &error, RestoreMode::Interactive)) {
+        if (error.isEmpty()) { // Cancelled recovery. Keep the current capture.
+            if (m_engine->source())
+                m_sourcePanel->setInput(m_open.path, m_open.format, m_open.rfHz);
+            return;
+        }
         closeCapture();
         m_sourcePanel->setInput(path, g.format, g.rfHz); // (closeCapture cleared it) correct and retry from there
         m_sourcePanel->setHint(hint);
@@ -1055,9 +1067,9 @@ void MainWindow::applySourceInput()
             r.profile = m_open.profile;
             r.sidecar = captureguess::guessSidecar(path);
             QString error;
-            if (openCapture(r, &error)) {
+            if (openCaptureImpl(r, &error, RestoreMode::Interactive)) {
                 m_sourcePanel->rememberInput();
-            } else {
+            } else if (!error.isEmpty()) {
                 reportError(error);
                 m_view->setMessage(tr("%1\nCheck the input format, sample rate and tape profile in the Source panel.").arg(error),
                                    tr("Show the source options"));
@@ -1977,11 +1989,12 @@ void MainWindow::dropEvent(QDropEvent *event)
 
 bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool resumeAutoSave)
 {
-    return openCaptureImpl(request, error, resumeAutoSave, nullptr);
+    return openCaptureImpl(request, error, resumeAutoSave ? RestoreMode::Restore : RestoreMode::Skip);
 }
 
-bool MainWindow::openCaptureImpl(const OpenRequest &request, QString *error, bool resumeAutoSave, const Project *project)
+bool MainWindow::openCaptureImpl(const OpenRequest &request, QString *error, RestoreMode mode, const Project *project)
 {
+    const bool resumeAutoSave = mode != RestoreMode::Skip;
     QString err;
     td::SourcePtr source = td::Source::open(request.path, request.format, request.rfHz, &err);
     if (!source) {
@@ -2018,6 +2031,23 @@ bool MainWindow::openCaptureImpl(const OpenRequest &request, QString *error, boo
     const QByteArray options = QJsonDocument(decoder).toJson(QJsonDocument::Compact);
     td::SpecPtr spec = td::Spec::create(source, request.profile, options, &err);
     if (!spec) {
+        if (mode == RestoreMode::Interactive && project == &saved) {
+            const auto answer = QMessageBox::question(
+                this, tr("Cannot restore project"),
+                tr("Cannot restore %1.\n%2\n\nOpen the capture without the saved project? "
+                   "Automatic saving will pause until you save under a new name.").arg(autoPath, err),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (answer != QMessageBox::Yes) {
+                if (error)
+                    error->clear();
+                return false;
+            }
+            if (!openCaptureImpl(request, error, RestoreMode::Skip))
+                return false;
+            // Keep the rejected project safe from both autosave and Ctrl+S.
+            m_projectPath.clear();
+            return true;
+        }
         if (error)
             *error = tr("Cannot build decoder for profile %1: %2").arg(request.profile, err);
         return false;
@@ -2135,7 +2165,7 @@ bool MainWindow::openProject(const QString &path, QString *error)
     }
     r.rfHz = p.rfHz;
     r.profile = p.profile;
-    if (!openCaptureImpl(r, error, false, &p))
+    if (!openCaptureImpl(r, error, RestoreMode::Skip, &p))
         return false;
     m_projectPath = path;
     addRecent(path);

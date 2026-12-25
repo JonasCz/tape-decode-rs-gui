@@ -56,7 +56,7 @@ QString coreVersion();
 QStringList profileNames();
 // Resolved option defaults of a profile, as a JSON object string (may be "{}").
 QByteArray profileDefaultsJson(const QString &profile);
-QByteArray exportProfileJson(const QString &profile, const QByteArray &optionsJson, QString *error);
+QByteArray exportProfileJson(const QString &profile, const QByteArray &optionsJson, double rfHz, QString *error);
 
 // Thread-safe cancellation flag shared with the Rust core. Triggering it stops
 // the streams opened with it, for good, without waiting for them.

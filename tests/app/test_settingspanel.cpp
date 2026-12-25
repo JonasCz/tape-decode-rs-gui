@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMessageBox>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -46,7 +47,7 @@ private slots:
         model.setValue("video_rf_peak_gain", 0);
         const auto options = QJsonDocument(model.changedValues("decoder")).toJson();
         QString error;
-        const auto json = td::exportProfileJson("PAL_VHS", options, &error);
+        const auto json = td::exportProfileJson("PAL_VHS", options, 20e6, &error);
         QVERIFY2(!json.isEmpty(), qPrintable(error));
         const auto profile = QJsonDocument::fromJson(json).object();
         QVERIFY(!profile.contains("format") && !profile.contains("tdpreset"));
@@ -64,8 +65,49 @@ private slots:
         const auto defaults = QJsonDocument::fromJson(td::profileDefaultsJson(file.fileName())).object();
         QCOMPARE(defaults.value("video_bpf_low").toInt(), 610000);
         QCOMPARE(defaults.value("video_lpf_extra").toInt(), 5250000);
-        QVERIFY(td::exportProfileJson("PAL_SVHS", R"({"video_bpf_high":8000000})", &error).isEmpty());
+        QVERIFY(td::exportProfileJson("PAL_SVHS", R"({"video_bpf_high":8000000})", 20e6, &error).isEmpty());
         QVERIFY(!error.isEmpty());
+    }
+
+    void customRfProfileExport()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile file(dir.filePath("custom.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        // A standalone custom profile with a nested filter, an explicit null and a fractional carrier.
+        QString error;
+        auto expected = QJsonDocument::fromJson(td::exportProfileJson("PAL_VHS", "{}", 20e6, &error)).object();
+        QVERIFY2(!expected.isEmpty(), qPrintable(error));
+        auto params = expected.value("decoder_params").toObject();
+        params.insert("video_bpf", QJsonObject{{"low", 500000}, {"high", 6500000}, {"order", 8}});
+        params.insert("video_rf_peak", QJsonValue::Null);
+        params.insert("color_under_carrier", 629370.6293706294);
+        params.insert("video_lpf_extra", 5900000);
+        expected.insert("decoder_params", params);
+        const auto bytes = QJsonDocument(expected).toJson();
+        QCOMPARE(file.write(bytes), bytes.size());
+        file.close();
+
+        const auto path = file.fileName();
+        const auto unchanged = td::exportProfileJson(path, "{}", 20e6, &error);
+        QVERIFY2(!unchanged.isEmpty(), qPrintable(error));
+        QCOMPARE(QJsonDocument::fromJson(unchanged).object(), expected);
+        params.insert("video_lpf_extra", 5750000);
+        expected.insert("decoder_params", params);
+        const auto tuned = td::exportProfileJson(path, R"({"video_lpf_extra":5750000})", 20e6, &error);
+        QCOMPARE(QJsonDocument::fromJson(tuned).object(), expected);
+
+        for (int low : {6499999, 6500000, 6500001}) {
+            const auto options = QJsonDocument(QJsonObject{{"video_bpf_low", low}}).toJson();
+            const auto json = td::exportProfileJson(path, options, 20e6, &error);
+            QCOMPARE(json.isEmpty(), low >= 6500000);
+            if (json.isEmpty())
+                QVERIFY(error.contains("video_bpf"));
+        }
+        const QByteArray cutoff = R"({"video_lpf_extra":12000000})";
+        QVERIFY(td::exportProfileJson(path, cutoff, 20e6, &error).isEmpty());
+        QVERIFY(!td::exportProfileJson(path, cutoff, 40e6, &error).isEmpty());
     }
 
     void rfControls()
@@ -374,6 +416,66 @@ private slots:
             QCOMPARE(main.currentProject(false).settings, values);
             QCOMPARE(main.currentProject(false).rfPath, request.path);
         }
+    }
+
+    void invalidRfAutoSave()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto format = QSettings::defaultFormat();
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        const auto restore = qScopeGuard([format] { QSettings::setDefaultFormat(format); });
+        QSettings().setValue("open/rateMHz", 20.0);
+        MainWindow main;
+        main.settings()->setValue("autosave_project", true);
+        OpenRequest request;
+        request.path = dir.filePath("capture_20msps.u8");
+        request.format = td::InputFormat::U8;
+        request.rfHz = 20e6;
+        QFile capture(request.path);
+        QVERIFY(capture.open(QIODevice::WriteOnly));
+        QVERIFY(capture.resize(400000));
+        capture.close();
+        Project saved;
+        saved.rfPath = request.path;
+        saved.profile = request.profile;
+        saved.format = td::formatName(request.format);
+        saved.rfHz = 40e6;
+        saved.settings = {{"video_lpf_extra", 12000000}};
+        const auto path = Project::autoSavePath(request.path);
+        QString error;
+        QVERIFY2(saved.save(path, &error), qPrintable(error));
+        QFile original(path);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        const auto bytes = original.readAll();
+        original.close();
+        QVERIFY(!main.openCapture(request, &error)); // Non-interactive callers still receive the error.
+        QVERIFY(!error.isEmpty());
+        for (auto answer : {QMessageBox::Cancel, QMessageBox::Yes}) {
+            bool prompted = false;
+            QObject session;
+            QTimer::singleShot(0, &session, [&] {
+                auto *box = main.findChild<QMessageBox *>();
+                if (!box)
+                    return;
+                prompted = box->standardButtons().testFlag(answer);
+                if (prompted)
+                    box->button(answer)->click();
+                else
+                    box->reject();
+            });
+            main.openFile(request.path);
+            QVERIFY(prompted);
+            QCOMPARE(bool(main.engine()->source()), answer == QMessageBox::Yes);
+        }
+        QVERIFY(main.projectPath().isEmpty());
+        QVERIFY(main.settings()->isDefault("video_lpf_extra"));
+        QVERIFY(!main.engine()->spec()->optionsJson().contains("video_lpf_extra"));
+        main.close();
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(original.readAll(), bytes);
     }
 
     void rfSession()
