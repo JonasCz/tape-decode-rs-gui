@@ -35,9 +35,13 @@ private:
     static QList<RfGroup> rfGroups();
     void recordUndo(QJsonObject before);
     void undo();
+    void redo();
+    void restoreEdit(QList<QJsonObject> &from, QList<QJsonObject> &to);
     bool eventFilter(QObject *watched, QEvent *event) override;
     QList<QJsonObject> m_history;
+    QList<QJsonObject> m_redoHistory;
     QPushButton *m_undo;
+    QPushButton *m_redo;
     void refresh();
     void updateFilters();
     void savePreset();

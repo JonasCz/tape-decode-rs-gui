@@ -45,18 +45,29 @@ private slots:
         window.show();
         auto *undo = window.findChild<QPushButton *>("rfUndo");
         auto *reset = window.findChild<QPushButton *>("rfReset");
-        QVERIFY(undo && reset && !undo->isEnabled());
+        auto *redo = window.findChild<QPushButton *>("rfRedo");
+        QVERIFY(undo && redo && reset && !undo->isEnabled() && !redo->isEnabled());
         low->setValue(5.25);
         low->setValue(5.5);
         QTest::keyClick(low, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(low->value(), 5.25);
+        QTest::keyClick(low, Qt::Key_Y, Qt::ControlModifier);
+        QCOMPARE(low->value(), 5.5);
+        QVERIFY(!redo->isEnabled());
+        undo->click();
         reset->click();
+        QVERIFY(!redo->isEnabled());
         QCOMPARE(low->value(), 6.75);
         undo->click();
         QCOMPARE(low->value(), 5.25);
         undo->click();
         QVERIFY(!undo->isEnabled());
         QVERIFY(model.isDefault("video_lpf_extra"));
+        redo->click();
+        QCOMPARE(low->value(), 5.25);
+        redo->click();
+        QVERIFY(model.isDefault("video_lpf_extra"));
+        QVERIFY(!redo->isEnabled());
         low->setValue(5.25);
         QCOMPARE(model.changedValues("decoder").value("video_lpf_extra").toInt(), 5250000);
         model.reset("video_lpf_extra");
@@ -141,12 +152,16 @@ private slots:
         dragTo(left - QPoint(2, 0), Qt::ControlModifier);
         QTest::mouseRelease(plot, Qt::LeftButton, Qt::ControlModifier, left - QPoint(2, 0));
         QVERIFY(!model.isDefault("video_lpf_extra") && !model.isDefault("video_hpf_extra"));
+        const auto linked = model.allValues();
         QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
         QVERIFY(!window.findChild<QPushButton *>("rfUndo")->isEnabled());
         QVERIFY(model.isDefault("video_lpf_extra") && model.isDefault("video_hpf_extra"));
         QCOMPARE(cutoff->value(), before);
         QCOMPARE(hpf->value(), bottom);
 
+        QTest::keyClick(plot, Qt::Key_Y, Qt::ControlModifier);
+        QCOMPARE(model.allValues(), linked);
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
         const QPoint peakPos = pointAt(peak->value());
         QVERIFY(!peakPos.isNull());
         const double oldGain = gain->value();
@@ -171,6 +186,10 @@ private slots:
         QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(cutoff->value(), before);
         QTRY_VERIFY_WITH_TIMEOUT(engine.spec()->optionsJson() == spec->optionsJson() && !ready.isEmpty()
+                                 && !engine.seekPending(), 10000);
+        ready.clear();
+        QTest::keyClick(plot, Qt::Key_Y, Qt::ControlModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.spec()->optionsJson() == options && !ready.isEmpty()
                                  && !engine.seekPending(), 10000);
         window.close();
         window.show();

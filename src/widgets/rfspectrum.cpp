@@ -576,6 +576,12 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     m_undo->setToolTip(tr("Undo the last filter edit (Ctrl+Z)"));
     connect(m_undo, &QPushButton::clicked, this, &RfSpectrumWindow::undo);
     new QShortcut(QKeySequence::Undo, this, [this] { undo(); });
+    m_redo = button(tr("Redo"));
+    m_redo->setObjectName("rfRedo");
+    m_redo->setEnabled(false);
+    m_redo->setToolTip(tr("Redo the last undone filter edit (Ctrl+Y)"));
+    connect(m_redo, &QPushButton::clicked, this, &RfSpectrumWindow::redo);
+    new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Y), this, [this] { redo(); });
     auto *reset = button(tr("Reset RF filters"));
     reset->setObjectName("rfReset");
     connect(reset, &QPushButton::clicked, this, [=] {
@@ -657,6 +663,8 @@ void RfSpectrumWindow::recordUndo(QJsonObject before)
         return;
     if (m_history.size() >= 100)
         m_history.removeFirst();
+    m_redoHistory.clear();
+    m_redo->setEnabled(false);
     m_history.append(before);
     m_undo->setEnabled(true);
 }
@@ -665,21 +673,46 @@ void RfSpectrumWindow::undo()
 {
     if (m_plot->dragging()) {
         m_plot->cancelDrag();
-    } else if (!m_history.isEmpty()) {
-        m_settings->setValues(m_history.takeLast());
-        m_undo->setEnabled(!m_history.isEmpty());
+    } else {
+        restoreEdit(m_history, m_redoHistory);
     }
+}
+
+void RfSpectrumWindow::redo()
+{
+    if (!m_plot->dragging())
+        restoreEdit(m_redoHistory, m_history);
+}
+
+void RfSpectrumWindow::restoreEdit(QList<QJsonObject> &from, QList<QJsonObject> &to)
+{
+    if (from.isEmpty())
+        return;
+    const auto edit = from.takeLast();
+    QJsonObject inverse;
+    for (auto it = edit.begin(); it != edit.end(); ++it)
+        inverse.insert(it.key(), m_settings->value(it.key()));
+    to.append(inverse);
+    m_settings->setValues(edit);
+    m_undo->setEnabled(!m_history.isEmpty());
+    m_redo->setEnabled(!m_redoHistory.isEmpty());
 }
 
 bool RfSpectrumWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    // Spin boxes otherwise consume Undo even after a value has been committed.
-    if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->matches(QKeySequence::Undo)
-        && qobject_cast<QDoubleSpinBox *>(watched) && !m_history.isEmpty()) {
-        auto *editor = watched->findChild<QLineEdit *>();
-        if (editor && editor->isUndoAvailable() && editor->isModified())
+    // Keep native text history while typing, then use the filter history.
+    if (event->type() == QEvent::KeyPress && qobject_cast<QDoubleSpinBox *>(watched)) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const bool forward = key->keyCombination() == (Qt::CTRL | Qt::Key_Y);
+        if (forward ? m_redoHistory.isEmpty() : (!key->matches(QKeySequence::Undo) || m_history.isEmpty()))
             return false;
-        undo();
+        auto *editor = watched->findChild<QLineEdit *>();
+        if (editor && (forward ? editor->isRedoAvailable() : editor->isModified() && editor->isUndoAvailable()))
+            return false;
+        if (forward)
+            redo();
+        else
+            undo();
         return true;
     }
     return QDialog::eventFilter(watched, event);

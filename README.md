@@ -35,7 +35,9 @@ active filters whose response curves are visible.
 
 Use **Ctrl+Z** or **Undo** to reverse up to 100 edits in the current RF
 window. Each drag, numeric change or reset counts as one edit, even when
-it changes both edges of a band. Undo also refreshes the RF preview.
+it changes both edges of a band. Use **Ctrl+Y** or **Redo** to reapply an
+undone edit. Both actions refresh the RF preview. Making a new edit clears
+the redo history.
 
 You can also edit the bandpass, extra cutoffs, peaking or chroma burst filters in MHz.
 The RF picture refreshes after a short pause. Use the arrow beside a control
