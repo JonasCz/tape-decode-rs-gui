@@ -148,6 +148,14 @@ private slots:
         auto *redo = window.findChild<QPushButton *>("rfRedo");
         QVERIFY(undo && redo && reset && !undo->isEnabled() && !redo->isEnabled());
         low->setValue(5.25);
+        auto *help = qobject_cast<QToolButton *>(window.findChild<QTabWidget *>()->cornerWidget());
+        QVERIFY(help && help->isVisible());
+        help->click();
+        auto *guide = window.findChild<QMessageBox *>();
+        QVERIFY(guide && guide->isVisible());
+        QVERIFY(guide->text().contains("Space"));
+        guide->close();
+        QCOMPARE(low->value(), 5.25);
         low->setValue(5.5);
         QTest::keyClick(low, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(low->value(), 5.25);

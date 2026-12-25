@@ -14,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QShortcut>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -727,6 +728,31 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     auto *tabs = new QTabWidget;
     auto *page = new QWidget;
     tabs->addTab(page, tr("RF Spectrum"));
+    auto *help = new QToolButton;
+    help->setText("?");
+    help->setAccessibleName(tr("RF spectrum shortcuts"));
+    help->setToolTip(help->accessibleName());
+    tabs->setCornerWidget(help);
+    connect(help, &QToolButton::clicked, this, [this] {
+        auto *guide = new QMessageBox(QMessageBox::NoIcon, tr("RF spectrum shortcuts"),
+            tr("<b>Tune filters</b><br>"
+               "Drag a point sideways to change frequency. Drag a peak up or down for gain.<br>"
+               "<b>Ctrl + drag</b> either band edge to move both edges together.<br>"
+               "<b>Shift + drag</b> for finer control. <b>Esc</b> cancels a drag."
+               "<p><b>Mouse wheel</b><br>"
+               "On a cutoff, change filter order. On a peak, change Q (higher means narrower).<br>"
+               "<b>Ctrl + wheel</b> on a peak adjusts gain. Hold <b>Shift</b> for finer peak adjustments.<br>"
+               "Away from points, scroll to zoom or double-click to fit the full spectrum.</p>"
+               "<p><b>Review edits</b><br>"
+               "<b>Ctrl+Z / Ctrl+Y</b> undo or redo a filter edit.<br>"
+               "<b>Left / Right</b> step back or forward one frame.<br>"
+               "Hold <b>Space</b> with the video or plot focused to see the original.<br>"
+               "Turn on <b>A/B</b> and drag the divider to compare both versions.<br>"
+               "<b>Original response</b> shows the opening filter curves as dashed lines.</p>"),
+            QMessageBox::Close, this);
+        guide->setAttribute(Qt::WA_DeleteOnClose);
+        guide->open();
+    });
     split->addWidget(tabs);
     split->setSizes({490, 670});
     auto *layout = new QVBoxLayout(page);
@@ -754,9 +780,6 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     m_plot->showOriginal->setToolTip(tr("Show opening filter gains as dashed lines"));
     legend->addWidget(m_plot->showOriginal);
     connect(m_plot->showOriginal, &QCheckBox::toggled, m_plot, qOverload<>(&QWidget::update));
-    auto *hint = new QLabel(tr("Drag points to tune · Shift for fine adjustment · Ctrl-drag to move a band · Drag peak vertically for gain\nWheel on cutoff: order · On peak: Q or Ctrl+wheel for gain · Elsewhere: zoom · Double-click to fit"));
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
 
     auto *groups = new QHBoxLayout;
     outer->addLayout(groups);
