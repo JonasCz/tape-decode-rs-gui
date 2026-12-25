@@ -55,6 +55,7 @@ public:
     td::RfSpectrum data;
     double nyquist = 0, low = 0, high = 0;
     QPoint cursorPos{-1, -1};
+    int wheelTarget = -1;
 
     // Each handle edits the same MHz control as the numeric panel. Keep the
     // configured cutoff on the x axis even if another stage masks its knee.
@@ -65,6 +66,7 @@ public:
         QDoubleSpinBox *other = nullptr;
         QDoubleSpinBox *gain = nullptr;
         bool lower = false;
+        QDoubleSpinBox *bandwidth = nullptr;
     };
     QVector<Handle> handles;
     struct Drag {
@@ -89,7 +91,7 @@ public:
         pair(BurstFilter, "chroma_bpf_lower", "chroma_bpf_upper", tr("Chroma low"), tr("Chroma high"));
         handles.append({tr("Chroma notch"), BurstFilter, fields.value("chroma_audio_notch_freq")});
         handles.append({tr("RF peak"), LumaFilter, fields.value("video_rf_peak_freq"), nullptr,
-                        fields.value("video_rf_peak_gain")});
+                        fields.value("video_rf_peak_gain"), false, fields.value("video_rf_peak_bandwidth")});
         connect(model, &SettingsModel::stateChanged, this, qOverload<>(&QWidget::update));
         connect(model, &SettingsModel::valueChanged, this, qOverload<>(&QWidget::update));
     }
@@ -151,10 +153,48 @@ public:
         return index;
     }
 
+    // The luma trace combines several stages. Assign the curve segment nearest
+    // the peak to it, but always give an actual handle priority.
+    int hoverTarget(QPoint pos) const
+    {
+        if (dragging())
+            return drag.index;
+        // Keep a wheel gesture on the peak even when the response moves
+        // away from a stationary pointer (including gain crossing zero).
+        if (wheelTarget >= 0 && pos == cursorPos && toggle[LumaFilter]->isChecked())
+            return wheelTarget;
+        const int direct = hit(pos);
+        if (direct >= 0 || !area().contains(pos) || data.lumaGain.isEmpty() || high <= low)
+            return direct;
+        const auto r = area();
+        const double f = low + (pos.x() - r.left()) * (high - low) / (r.width() - 1);
+        const int bin = qRound(f / nyquist * (data.lumaGain.size() - 1));
+        const double level = db(data.lumaGain[bin]);
+        if (level < -110 || level > 10 || std::abs(pos.y() - r.top() - (10 - level) * (r.height() - 1) / 120) > 7)
+            return -1;
+        double distance = r.width();
+        int nearest = -1;
+        for (const auto &m : markers()) {
+            const double dx = std::abs(m.anchor.x() - pos.x());
+            if (handles[m.index].trace == LumaFilter && dx < distance) {
+                distance = dx;
+                nearest = m.index;
+            }
+        }
+        return nearest >= 0 && handles[nearest].bandwidth ? nearest : -1;
+    }
+
+    // Mirror tape-decode's peaking() design: width is normalized to Nyquist.
+    double peakQ(double width) const
+    {
+        return 0.5 / std::sinh(std::log(2.0) * width / (2 * nyquist));
+    }
+
     void mousePressEvent(QMouseEvent *e) override
     {
         if (e->button() != Qt::LeftButton || dragging())
             return;
+        wheelTarget = -1;
         const int i = hit(e->position());
         if (i < 0)
             return;
@@ -169,7 +209,7 @@ public:
         drag.gain = h.gain ? h.gain->value() : 0;
         drag.linked = h.other && h.other->isEnabled() && e->modifiers().testFlag(Qt::ControlModifier);
         drag.width = drag.linked ? h.other->value() - drag.freq : 0;
-        for (auto *spin : {h.freq, h.gain, drag.linked ? h.other : nullptr}) {
+        for (auto *spin : {h.freq, h.gain, h.bandwidth, drag.linked ? h.other : nullptr}) {
             if (spin) {
                 const auto key = spin->property("settingKey").toString();
                 drag.original.insert(key, model->value(key));
@@ -216,6 +256,8 @@ public:
 
     void mouseMoveEvent(QMouseEvent *e) override
     {
+        if (cursorPos != e->pos())
+            wheelTarget = -1;
         cursorPos = e->pos();
         if (dragging())
             moveHandle(e);
@@ -286,6 +328,9 @@ public:
         QString text = tr("%1   %2 MHz").arg(h.label).arg(h.freq->value(), 0, 'f', 6);
         if (h.gain)
             text += tr("   %1 dB").arg(h.gain->value(), 0, 'f', 2);
+        if (h.bandwidth && h.bandwidth->value() > 0)
+            text += tr("   Q %1   Width %2 MHz").arg(peakQ(h.bandwidth->value()), 0, 'g', 5)
+                        .arg(h.bandwidth->value(), 0, 'f', 4);
         if (dragging() && drag.linked)
             text += tr("   ·   %1 MHz span").arg(std::abs(drag.width), 0, 'f', 4);
         const QRect r = area();
@@ -300,6 +345,7 @@ public:
 
     void resetRange()
     {
+        wheelTarget = -1;
         low = 0;
         high = nyquist;
         update();
@@ -309,7 +355,33 @@ public:
 
     void wheelEvent(QWheelEvent *event) override
     {
-        if (dragging() || !nyquist || !area().contains(event->position().toPoint()))
+        const int delta = event->angleDelta().y();
+        if (!nyquist || !delta || (!dragging() && !area().contains(event->position().toPoint())))
+            return;
+        const int index = hoverTarget(event->position().toPoint());
+        cursorPos = event->position().toPoint();
+        wheelTarget = -1;
+        if (index >= 0 && handles[index].bandwidth) {
+            if (!dragging())
+                wheelTarget = index;
+            const auto &h = handles[index];
+            const double steps = delta / 120.0 * (event->modifiers().testFlag(Qt::ShiftModifier) ? 0.1 : 1.0);
+            if (event->modifiers().testFlag(Qt::ControlModifier)) {
+                const double previous = h.gain->value();
+                h.gain->setValue(previous + steps * 0.5);
+                if (dragging()) {
+                    drag.gain = h.gain->value();
+                    drag.y -= (drag.gain - previous) * area().height() / 120;
+                }
+            } else if (h.bandwidth->isEnabled() && h.bandwidth->value() > 0) {
+                const double q = peakQ(h.bandwidth->value()) * std::exp2(steps / 12.0);
+                const double width = 2 * nyquist * std::asinh(0.5 / q) / std::log(2.0);
+                h.bandwidth->setValue(std::max(1e-6, width));
+            }
+            update();
+            return;
+        }
+        if (dragging())
             return;
         const double ratio = (event->position().x() - area().left()) / area().width();
         const double span = std::clamp((high - low) * (event->angleDelta().y() > 0 ? 0.75 : 4.0 / 3),
@@ -326,7 +398,7 @@ public:
         else
             mousePressEvent(e);
     }
-    void leaveEvent(QEvent *) override { cursorPos = {-1, -1}; update(); }
+    void leaveEvent(QEvent *) override { wheelTarget = -1; cursorPos = {-1, -1}; update(); }
 
     void paintEvent(QPaintEvent *) override
     {
@@ -398,7 +470,7 @@ public:
             p.setPen(QPen(colors[t], t >= LumaFilter ? 1.8 : 1.0));
             p.drawPath(path);
         }
-        const int active = dragging() ? drag.index : hit(cursorPos);
+        const int active = hoverTarget(cursorPos);
         if (active < 0 && r.contains(cursorPos)) {
             p.setPen(QPen(QColor(0xa7baca), 1, Qt::DashLine));
             p.drawLine(cursorPos.x(), r.top(), cursorPos.x(), r.bottom());
@@ -479,7 +551,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         connect(check, &QCheckBox::toggled, m_plot, qOverload<>(&QWidget::update));
         legend->addWidget(check);
     }
-    auto *hint = new QLabel(tr("Drag points to tune · Shift for fine adjustment · Ctrl-drag to move a band · Drag peak vertically for gain\nWheel to zoom · Double-click to fit · Filtered RF estimated before adaptive boost"));
+    auto *hint = new QLabel(tr("Drag points to tune · Shift for fine adjustment · Ctrl-drag to move a band · Drag peak vertically for gain\nWheel on RF peak: Q · Ctrl+wheel: gain · Wheel elsewhere to zoom · Double-click to fit"));
     hint->setWordWrap(true);
     layout->addWidget(hint);
 
@@ -627,11 +699,13 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     connect(&m_timer, &QTimer::timeout, this, &RfSpectrumWindow::refresh);
     // Keep a single worker, even during a fast sweep. Let it pick up the
     // newest controls on the next tick without queuing a job for every pixel.
-    connect(settings, &SettingsModel::valueChanged, this, [this] {
+    connect(settings, &SettingsModel::valueChanged, this, [this](const QString &key) {
         emit filtersChanging();
         m_acceptRequested = false;
         m_apply->setEnabled(true);
         m_redecode.start();
+        if (!m_plot->dragging() && (key == "video_rf_peak_bandwidth" || key == "video_rf_peak_gain"))
+            updateFilters();
         if (m_plot->dragging() && m_timer.interval() != 50)
             m_timer.start(50);
     });
@@ -783,6 +857,7 @@ void RfSpectrumWindow::hideEvent(QHideEvent *event)
     m_timer.stop();
     m_redecode.stop();
     m_plot->endDrag();
+    m_plot->wheelTarget = -1;
     m_video->clearFrame();
     m_source.reset();
     m_spec.reset();

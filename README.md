@@ -24,8 +24,14 @@ A more useful GUI for videotape decoding, based on [a my own performance optimiz
 Open a capture, then choose **View → RF Spectrum…**. The main preview pauses
 on its current frame. The RF window starts at that position with a copy of
 your settings. Play or step through the RF preview independently. Hover over
-the graph to read frequency, raw amplitude and luma gain. Use the wheel to zoom
-around the pointer and double-click to restore the full band.
+the graph to read frequency, raw amplitude and luma gain.
+
+Hover over the **RF peak** point or the nearby luma response curve, or drag
+the peak, and scroll up to increase Q (narrower) or down to decrease Q
+(wider). **Ctrl+wheel** adjusts gain. Hold **Shift** for one-tenth steps.
+The readout shows the decoder’s Q and bandwidth in MHz. Wheel changes during
+a drag belong to the same undo step. Elsewhere the wheel zooms around the
+pointer. Double-click empty space to restore the full band.
 
 Drag a point horizontally to tune its frequency. Hover to identify the filter.
 Hold **Shift** for one-tenth speed or **Ctrl** when grabbing an edge to move

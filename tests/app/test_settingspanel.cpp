@@ -2,6 +2,8 @@
 // line; inverted and machine-level settings; tape profile names (System +
 // Format); presets.
 #include <QCheckBox>
+#include <QWheelEvent>
+#include <cmath>
 #include <QComboBox>
 #include <QJsonDocument>
 #include <QLabel>
@@ -165,12 +167,43 @@ private slots:
         const QPoint peakPos = pointAt(peak->value());
         QVERIFY(!peakPos.isNull());
         const double oldGain = gain->value();
+        auto *width = window.findChild<QDoubleSpinBox *>("rf_video_rf_peak_bandwidth");
+        QVERIFY(width && width->value() > 0);
+        const double initialWidth = width->value();
+        const auto initialPeak = model.allValues();
+        auto wheel = [&](int delta, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            QWheelEvent event(peakPos, plot->mapToGlobal(peakPos), {}, {0, delta},
+                              Qt::NoButton, mods, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(plot, &event);
+        };
+        // At 20 MS/s, the decoder normalizes the bandwidth to 10 MHz.
+        auto q = [](double mhz) { return 0.5 / std::sinh(std::log(2.0) * mhz / 20); };
+        wheel(120);
+        const double narrow = width->value();
+        QVERIFY(narrow < initialWidth);
+        QVERIFY(std::abs(q(narrow) / q(initialWidth) - std::exp2(1.0 / 12)) < 1e-5);
+        QCOMPARE(gain->value(), oldGain);
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(model.allValues(), initialPeak);
+        QTest::keyClick(plot, Qt::Key_Y, Qt::ControlModifier);
+        QCOMPARE(width->value(), narrow);
+        wheel(-120, Qt::ShiftModifier);
+        QVERIFY(width->value() > narrow && width->value() < initialWidth);
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
+        wheel(120, Qt::ControlModifier);
+        QCOMPARE(gain->value(), oldGain + 0.5);
+        QCOMPARE(width->value(), initialWidth);
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
         QTest::mousePress(plot, Qt::LeftButton, Qt::NoModifier, peakPos);
+        wheel(120);
+        QCOMPARE(width->value(), narrow);
         dragTo(peakPos - QPoint(0, 6), Qt::NoModifier);
         QVERIFY(gain->value() > oldGain);
         QTest::keyClick(plot, Qt::Key_Escape);
         QTest::mouseRelease(plot, Qt::LeftButton, Qt::NoModifier, peakPos);
         QCOMPARE(gain->value(), oldGain);
+        QCOMPARE(model.allValues(), initialPeak);
 
         const QPoint start = pointAt(before);
         QVERIFY(!start.isNull());
