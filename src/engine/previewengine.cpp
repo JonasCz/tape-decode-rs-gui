@@ -1412,11 +1412,45 @@ void PreviewEngine::workerLoop()
     }
 }
 
-void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
+PreviewEngine::Picture PreviewEngine::currentPicture() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return {m_current, m_currentImage, m_deliveredSerial != m_wantSerial};
+}
+
+std::function<PreviewEngine::Picture()> PreviewEngine::comparisonJob(td::SpecPtr spec, quint64 begin,
+                                                                     td::CancelPtr cancel) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return [source = m_source, renderer = m_renderer, settings = m_settings, threads = m_threads,
+            spec, begin, cancel]() -> Picture {
+        if (!source || !spec || !cancel || cancel->isTriggered())
+            return {};
+        // Use the normal exact-frame seek, including its field-order retry,
+        // without starting a playback pool, disk cache or converge thread.
+        PreviewEngine decoder;
+        decoder.m_source = source;
+        decoder.m_spec = spec;
+        decoder.m_threads = threads;
+        decoder.setRenderer(renderer);
+        decoder.setRenderSettings(settings);
+        decoder.m_index.clear(source->lengthSamples(), spec->videoParams().rfSamplesPerField);
+        decoder.m_want = begin;
+        decoder.m_wantExact = true;
+        decoder.runDecode(begin, decoder.m_jobGen, 0, cancel);
+        if (decoder.m_jobPending && !cancel->isTriggered()) {
+            decoder.m_jobPending = false;
+            decoder.runDecode(begin, decoder.m_jobGen, decoder.m_jobExtraFields, cancel);
+        }
+        return cancel->isTriggered() ? Picture{} : decoder.currentPicture();
+    };
+}
+
+void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields, const td::CancelPtr &singleFrame)
 {
     td::SourcePtr source;
     td::SpecPtr spec;
-    td::CancelPtr cancel = std::make_shared<td::Cancel>();
+    td::CancelPtr cancel = singleFrame ? singleFrame : std::make_shared<td::Cancel>();
     quint64 runId;
     quint64 decodeGen;
     bool lumaOnly;
@@ -1432,7 +1466,8 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
         spec = m_spec;
         decodeGen = m_decodeGen;
         lumaOnly = m_lumaDecode;
-        m_cancel = cancel;
+        if (!singleFrame)
+            m_cancel = cancel;
         runId = ++m_runId;
         m_runActive = true;
         m_runFrom = target;
@@ -1491,7 +1526,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
         if (!firstFrameSeen) {
             firstFrameSeen = true;
             m_runFrom = std::min(m_runFrom, done->begin);
-            if (m_jobGen == jobGen) {
+            if (!singleFrame && m_jobGen == jobGen) {
                 // Frames decoded before this run had m_convergeFields fields of
                 // history get a second, converged decode; the same pass also
                 // fills a few frames before the seek point so stepping back is
@@ -1520,7 +1555,11 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
             std::unique_lock<std::mutex> lock(m_mutex);
             if (m_stop || m_jobGen != jobGen)
                 break;
+            if (singleFrame && singleFrame->isTriggered())
+                break;
             serviceWant(lock);
+            if (singleFrame && m_current)
+                break;
             // Frames ahead are the render threads' work: one rendered here
             // would hold up the decoder.
             // Read-ahead limit: wait while enough is buffered after the current frame.

@@ -94,6 +94,25 @@ private slots:
         m_mid = m_source->lengthSamples() / 2;
     }
 
+    void comparisonSnapshot()
+    {
+        auto e = openEngine(2);
+        QVERIFY(e->waitForFrame(30000));
+        const auto picture = e->currentPicture();
+        auto cancel = std::make_shared<td::Cancel>();
+        auto job = e->comparisonJob(m_spec, picture.frame->begin, cancel);
+        auto reference = job();
+        QVERIFY(reference.frame && !reference.pending);
+        QCOMPARE(reference.image.size(), picture.image.size());
+        QCOMPARE(reference.frame->first->isFirstField, picture.frame->first->isFirstField);
+        QVERIFY(std::abs(qint64(reference.frame->begin) - qint64(picture.frame->begin))
+                < m_spec->videoParams().rfSamplesPerField / 4);
+        QCOMPARE(e->wantedSample(), m_mid);
+        e.reset();
+        cancel->trigger();
+        QVERIFY(!job().frame);
+    }
+
     // Regression: from the middle of the file, the read-ahead stopped at the
     // frames of another decoder (it paired the fields one
     // field later) and playback stalled after a few frames.

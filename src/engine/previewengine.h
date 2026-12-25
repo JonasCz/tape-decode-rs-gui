@@ -74,6 +74,14 @@ public:
     // been delivered yet: the current frame and what is buffered after it are
     // not what will be shown next.
     bool seekPending() const;
+    struct Picture {
+        FramePtr frame;
+        QImage image;
+        bool pending = false;
+    };
+    Picture currentPicture() const;
+    // Snapshot the renderer and input for one independent, cancellable decode.
+    std::function<Picture()> comparisonJob(td::SpecPtr spec, quint64 begin, td::CancelPtr cancel) const;
     FramePtr currentFrame() const;
     QImage currentImage() const;
     quint64 wantedSample() const;
@@ -252,7 +260,7 @@ private:
     td::SpecPtr decodeSpec(const td::SpecPtr &spec, bool lumaOnly);
     // extraFields: fields decoded before the target in addition to the
     // fast-seek warm-up (a retry with the other field pairing).
-    void runDecode(quint64 target, quint64 jobGen, int extraFields);
+    void runDecode(quint64 target, quint64 jobGen, int extraFields, const td::CancelPtr &singleFrame = {});
     // Called by the worker (lock held on entry/exit, released while rendering).
     bool serviceWant(std::unique_lock<std::mutex> &lock);
     FramePtr findFrameLocked(quint64 sample, bool allowAfter) const;

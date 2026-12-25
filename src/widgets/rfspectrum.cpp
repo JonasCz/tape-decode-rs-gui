@@ -39,6 +39,120 @@ double db(float a)
 }
 }
 
+// Both views use identical geometry. Moving the wipe changes only the
+// original view's clip, including its dropout and guide overlays.
+class RfVideo : public VideoView
+{
+public:
+    explicit RfVideo(const SettingsModel &settings)
+    {
+        for (auto *view : {static_cast<VideoView *>(this), &original}) {
+            view->applyPreviewLook(settings);
+            view->setLineMarkerVisible(false);
+            view->setPlaying(true);
+        }
+        original.setAttribute(Qt::WA_TransparentForMouseEvents);
+        original.setFocusPolicy(Qt::NoFocus);
+        original.hide();
+        divider.setObjectName("rfDivider");
+        divider.setAttribute(Qt::WA_TransparentForMouseEvents);
+        divider.setStyleSheet("background: white; border: 1px solid #222");
+        divider.hide();
+    }
+
+    void compare(const PreviewEngine::Picture &picture, const VideoParams &params, bool split)
+    {
+        if (picture.frame != shown) {
+            shown = picture.frame;
+            if (shown)
+                original.setFrame(shown, picture.image, params);
+            else
+                original.clearFrame();
+        }
+        const bool wipe = shown && split;
+        if (!wipe) {
+            dragging = false;
+            unsetCursor();
+            original.clearMask();
+        }
+        divider.setVisible(wipe);
+        positionDivider();
+        original.setVisible(bool(shown));
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        VideoView::resizeEvent(event);
+        original.setGeometry(rect());
+        positionDivider();
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (!divider.isHidden() && event->button() == Qt::LeftButton && pictureRect().contains(event->position())) {
+            dragging = true;
+            mouseMoveEvent(event);
+            return;
+        }
+        VideoView::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (!divider.isHidden()) {
+            const QRectF r = pictureRect();
+            if (dragging && r.width() > 0) {
+                fraction = std::clamp((event->position().x() - r.left()) / r.width(), 0.0, 1.0);
+                positionDivider();
+            }
+            setCursor(dragging || r.contains(event->position()) ? Qt::SplitHCursor : Qt::ArrowCursor);
+            return;
+        }
+        VideoView::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (dragging && event->button() == Qt::LeftButton) {
+            mouseMoveEvent(event);
+            dragging = false;
+            return;
+        }
+        VideoView::mouseReleaseEvent(event);
+    }
+
+private:
+    void positionDivider()
+    {
+        if (divider.isHidden())
+            return;
+        const QRectF r = pictureRect();
+        const int x = qRound(r.left() + fraction * r.width());
+        original.setMask(QRegion(0, 0, std::max(1, x), height()));
+        divider.setGeometry(x - 1, qRound(r.top()), 3, qRound(r.height()));
+    }
+
+    VideoView original{this};
+    QWidget divider{this};
+    FramePtr shown;
+    double fraction = 0.5;
+    bool dragging = false;
+};
+
+static bool aligned(const FramePtr &a, const FramePtr &b, double samplesPerField)
+{
+    if (!a || !b || bool(a->second) != bool(b->second))
+        return false;
+    // Allow small sync shifts, never a different field or a different pairing.
+    auto near = [samplesPerField](quint64 x, quint64 y) {
+        return (x > y ? x - y : y - x) <= samplesPerField / 4;
+    };
+    return a->first->isFirstField == b->first->isFirstField && near(a->begin, b->begin)
+        && near(a->end, b->end) && (!a->second || (a->second->isFirstField == b->second->isFirstField
+                                                  && near(a->second->fileLoc, b->second->fileLoc)));
+}
+
 class RfPlot : public QWidget
 {
 public:
@@ -555,7 +669,8 @@ QStringList RfSpectrumWindow::filterKeys()
 }
 
 RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *settings, QWidget *parent, QAction *play)
-    : QDialog(parent, Qt::Window), m_engine(engine), m_settings(settings), m_openingSpec(engine->spec())
+    : QDialog(parent, Qt::Window), m_engine(engine), m_settings(settings),
+      m_openingSource(engine->source()), m_openingSpec(engine->spec())
 {
     setWindowTitle(tr("RF Filter Tuning"));
     setObjectName("rfSpectrumWindow");
@@ -563,12 +678,47 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     auto *outer = new QVBoxLayout(this);
     auto *split = new QSplitter;
     outer->addWidget(split, 1);
-    m_video = new VideoView;
-    m_video->applyPreviewLook(*settings);
-    m_video->setLineMarkerVisible(false);
+    auto *preview = new QWidget;
+    auto *column = new QVBoxLayout(preview);
+    column->setContentsMargins(0, 0, 0, 0);
+    m_video = new RfVideo(*settings);
     m_video->setMinimumSize(250, 200);
-    m_video->setPlaying(true);
-    split->addWidget(m_video);
+    m_video->installEventFilter(this);
+    column->addWidget(m_video, 1);
+    auto *controls = new QHBoxLayout;
+    column->addLayout(controls);
+    m_hold = new QPushButton(tr("Show original"));
+    m_hold->setObjectName("rfHold");
+    m_hold->setAutoDefault(false);
+    m_hold->installEventFilter(this);
+    controls->addWidget(m_hold);
+    m_split = new QPushButton(tr("A/B"));
+    m_split->setObjectName("rfCompare");
+    m_split->setAutoDefault(false);
+    m_split->setCheckable(true);
+    controls->addWidget(m_split);
+    m_version = new QLabel;
+    m_version->setObjectName("rfVersion");
+    m_version->setWordWrap(true);
+    controls->addWidget(m_version, 1);
+    split->addWidget(preview);
+    connect(m_hold, &QPushButton::pressed, this, [this] { m_holding = true; updateVideo(); });
+    connect(m_hold, &QPushButton::released, this, [this] { m_holding = false; updateVideo(); });
+    connect(m_split, &QPushButton::toggled, this, &RfSpectrumWindow::updateVideo);
+    connect(&m_comparison, &QFutureWatcher<PreviewEngine::Picture>::finished, this, [this] {
+        auto result = m_comparison.future().takeResult();
+        const auto current = m_engine->currentPicture();
+        if (!m_cancel->isTriggered() && !current.pending && current.frame == m_requested) {
+            if (!result.pending && !result.image.isNull() && result.image.size() == current.image.size()
+                && aligned(result.frame, current.frame, m_engine->videoParams().rfSamplesPerField))
+                m_original = std::move(result);
+            else
+                m_unavailable = current.frame;
+        }
+        m_cancel.reset();
+        m_requested.reset();
+        updateVideo();
+    });
     auto *tabs = new QTabWidget;
     auto *page = new QWidget;
     tabs->addTab(page, tr("RF Spectrum"));
@@ -576,6 +726,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     split->setSizes({490, 670});
     auto *layout = new QVBoxLayout(page);
     m_plot = new RfPlot(settings);
+    m_plot->installEventFilter(this);
     m_plot->dragFinished = [this](const QJsonObject &before) { recordUndo(before); };
     layout->addWidget(m_plot, 1);
     auto *legend = new QHBoxLayout;
@@ -792,12 +943,9 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
             refresh();
     });
 
-    connect(engine, &PreviewEngine::frameChanged, this, [this](const FramePtr &frame, const QImage &image) {
-        if (isVisible() && frame) {
-            m_video->setMessage({});
-            m_video->setFrame(frame, image, stageoptions::previewParams(*m_settings, m_engine->videoParams()));
-        }
-    });
+    connect(engine, &PreviewEngine::frameChanged, this, &RfSpectrumWindow::updateVideo);
+    connect(previous, &QPushButton::clicked, this, &RfSpectrumWindow::updateVideo);
+    connect(next, &QPushButton::clicked, this, &RfSpectrumWindow::updateVideo);
     connect(&m_timer, &QTimer::timeout, this, &RfSpectrumWindow::refresh);
     // Keep a single worker, even during a fast sweep. Let it pick up the
     // newest controls on the next tick without queuing a job for every pixel.
@@ -806,6 +954,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         m_acceptRequested = false;
         m_apply->setEnabled(true);
         m_redecode.start();
+        updateVideo();
         if (!m_plot->dragging() && (key.endsWith("_order") || key == "video_rf_peak_bandwidth" || key == "video_rf_peak_gain"))
             updateFilters();
         if (m_plot->dragging() && m_timer.interval() != 50)
@@ -882,6 +1031,22 @@ void RfSpectrumWindow::restoreEdit(QList<QJsonObject> &from, QList<QJsonObject> 
 
 bool RfSpectrumWindow::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::FocusOut && m_holding
+        && (watched == m_video || watched == m_plot || watched == m_hold)) {
+        m_holding = false;
+        updateVideo();
+    }
+    if ((event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
+        && (watched == m_video || watched == m_plot)) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Space && (key->modifiers() == Qt::NoModifier || m_holding)) {
+            if (!key->isAutoRepeat()) {
+                m_holding = event->type() == QEvent::KeyPress && m_hold->isEnabled();
+                updateVideo();
+            }
+            return true;
+        }
+    }
     // Keep native text history while typing, then use the filter history.
     if (event->type() == QEvent::KeyPress && qobject_cast<QDoubleSpinBox *>(watched)) {
         const auto *key = static_cast<QKeyEvent *>(event);
@@ -951,12 +1116,96 @@ void RfSpectrumWindow::hideEvent(QHideEvent *event)
     m_redecode.stop();
     m_plot->endDrag();
     m_plot->wheelTarget = -1;
+    if (m_cancel)
+        m_cancel->trigger();
+    m_holding = false;
+    m_video->compare({}, {}, false);
     m_video->clearFrame();
+    m_displayed.reset();
+    m_original = {};
+    m_unavailable.reset();
     m_reader.reset();
     m_source.reset();
     m_spec.reset();
     m_plot->data = {};
     QDialog::hideEvent(event);
+}
+
+void RfSpectrumWindow::setPlaying(bool playing)
+{
+    m_playing = playing;
+    updateVideo();
+}
+
+void RfSpectrumWindow::updateVideo()
+{
+    if (!isVisible())
+        return;
+    const auto current = m_engine->currentPicture();
+    const auto &frame = current.frame;
+    const auto spec = m_engine->spec();
+    const auto params = stageoptions::previewParams(*m_settings, m_engine->videoParams());
+    if (frame != m_displayed) {
+        m_displayed = frame;
+        m_unavailable.reset();
+        if (frame) {
+            m_video->setMessage({});
+            m_video->setFrame(frame, current.image, params);
+        } else {
+            m_video->clearFrame();
+            m_video->setMessage(m_engine->source() ? tr("Waiting for decoded picture")
+                                                   : tr("Open an RF capture in the main window"));
+        }
+    }
+
+    QString reason;
+    if (m_playing)
+        reason = tr("Pause playback to compare");
+    else if (!m_openingSpec || !spec || m_engine->source() != m_openingSource)
+        reason = tr("No opening decoder available");
+    else if (m_building || m_redecode.isActive() || m_plot->dragging())
+        reason = tr("Waiting for filter changes");
+    else if (!m_design.error.isEmpty())
+        reason = tr("Correct the filter settings to compare");
+    else if (!frame || current.pending || current.image.isNull())
+        reason = tr("Waiting for the paused frame");
+    else if (frame == m_unavailable)
+        reason = tr("Original frame unavailable or misaligned");
+
+    const bool ready = reason.isEmpty();
+    if (!ready)
+        m_holding = false;
+    m_hold->setEnabled(ready);
+    m_split->setEnabled(ready);
+    m_hold->setToolTip(ready ? tr("Hold here or press Space over the video or plot") : reason);
+    m_split->setToolTip(ready ? tr("Drag the divider between original and tuned video") : reason);
+
+    // The tuning engine starts with the opening spec and keeps its renderer,
+    // crop and display settings for this dialog's lifetime.
+    if (ready && spec->optionsJson() == m_openingSpec->optionsJson())
+        m_original = current;
+    const bool compare = ready && (m_holding || m_split->isChecked());
+    if (m_cancel && (!compare || frame != m_requested))
+        m_cancel->trigger();
+    if (compare && aligned(frame, m_original.frame, params.rfSamplesPerField)
+        && current.image.size() == m_original.image.size()) {
+        m_video->compare(m_original, params, !m_holding);
+        m_version->setText(m_holding ? tr("Original") : tr("Original  |  Tuned"));
+        return;
+    }
+
+    m_video->compare({}, {}, false);
+    if (compare && !m_cancel) {
+        m_cancel = std::make_shared<td::Cancel>();
+        m_requested = frame;
+        m_comparison.setFuture(QtConcurrent::run(m_engine->comparisonJob(m_openingSpec, frame->begin, m_cancel)));
+    }
+    if (compare)
+        m_version->setText(tr("Tuned · Loading original…"));
+    else if (!ready && (m_split->isChecked() || (frame && frame == m_unavailable)))
+        m_version->setText(tr("Tuned · %1").arg(reason));
+    else
+        m_version->setText(tr("Tuned"));
 }
 
 void RfSpectrumWindow::refresh()
@@ -966,14 +1215,7 @@ void RfSpectrumWindow::refresh()
         updateFilters();
     const auto spec = m_design.spec && source == m_source ? m_design.spec : m_engine->spec();
     const auto frame = m_engine->currentFrame();
-    if (!source || !spec || !frame) {
-        m_video->clearFrame();
-        m_video->setMessage(!source ? tr("Open an RF capture in the main window")
-                                    : tr("Waiting for decoded picture"));
-    } else if (source != m_source || spec != m_spec) {
-        m_video->setMessage({});
-        m_video->setFrame(frame, m_engine->currentImage(), stageoptions::previewParams(*m_settings, m_engine->videoParams()));
-    }
+    updateVideo();
     if (source != m_source || !spec) {
         m_plot->endDrag();
         m_design = {};

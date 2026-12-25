@@ -73,6 +73,7 @@ public:
     bool showGuides() const { return m_guides; }
     // The image as laid out for display (before scaling), e.g. for screenshots.
     QImage composedImage() const;
+    QRectF pictureRect() const { return targetRect(layout().size()); }
     // Frame line under the cursor (for the line scope); -1 when none.
     int hoveredFrameLine() const { return m_hoverLine; }
 

@@ -174,6 +174,88 @@ private slots:
         QVERIFY(model.isDefault("video_lpf_extra"));
     }
 
+    void rfComparison()
+    {
+        const QString path = qEnvironmentVariable("TDGUI_SYNTH_SAMPLE");
+        if (path.isEmpty())
+            QSKIP("needs synthetic PAL VHS capture");
+        QString err;
+        const bool flac = path.endsWith(".flac", Qt::CaseInsensitive);
+        auto src = td::Source::open(path, flac ? td::InputFormat::Flac : td::InputFormat::U8,
+                                    flac ? 40e6 : 20e6, &err);
+        QVERIFY2(src, qPrintable(err));
+        auto spec = td::Spec::create(src, "PAL_VHS", "{}", &err);
+        QVERIFY2(spec, qPrintable(err));
+        SettingsModel model;
+        model.loadBuiltinSchemas();
+        model.setProfileDefaults(QJsonDocument::fromJson(td::profileDefaultsJson("PAL_VHS")).object());
+        PreviewEngine engine;
+        engine.setDecodeThreads(2);
+        engine.setInput(src, spec);
+        engine.seek(src->lengthSamples() / 2);
+        RfSpectrumWindow window(&engine, &model, nullptr);
+        window.show();
+        auto *view = window.findChild<VideoView *>();
+        auto *original = view->findChild<VideoView *>();
+        auto *split = window.findChild<QPushButton *>("rfCompare");
+        auto *hold = window.findChild<QPushButton *>("rfHold");
+        auto *divider = window.findChild<QWidget *>("rfDivider");
+        auto *version = window.findChild<QLabel *>("rfVersion");
+        QVERIFY(original && split && hold && divider && version);
+        QTRY_VERIFY_WITH_TIMEOUT(hold->isEnabled(), 30000);
+        const auto opening = view->composedImage();
+        QVERIFY(!opening.isNull());
+        window.findChild<QDoubleSpinBox *>("rf_video_lpf_extra")->setValue(5.5);
+        QVERIFY(!hold->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(hold->isEnabled() && engine.spec() != spec, 10000);
+        const auto draft = model.allValues();
+        split->click();
+        QTRY_VERIFY_WITH_TIMEOUT(divider->isVisible(), 10000);
+        QCOMPARE(original->composedImage(), opening);
+        QVERIFY(view->composedImage() != opening);
+        const auto center = view->pictureRect().center().toPoint();
+        QVERIFY(qAbs(divider->geometry().center().x() - center.x()) <= 1);
+        const auto moved = center + QPoint(40, 0);
+        QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, center);
+        QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, moved);
+        QCOMPARE(divider->geometry().center().x(), moved.x());
+        QCOMPARE(original->mask().boundingRect().width(), moved.x());
+        QTest::keyPress(view, Qt::Key_Space);
+        QVERIFY(!divider->isVisible() && original->isVisible() && original->mask().isEmpty());
+        QCOMPARE(version->text(), "Original");
+        QTest::keyRelease(view, Qt::Key_Space);
+        QVERIFY(divider->isVisible());
+        window.setPlaying(true);
+        QVERIFY(!split->isEnabled() && !original->isVisible());
+        window.setPlaying(false);
+        QVERIFY(divider->isVisible());
+
+        const auto start = engine.currentFrame()->begin;
+        QTest::keyClick(view, Qt::Key_Right);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.currentFrame()->begin > start && divider->isVisible(), 10000);
+        QCOMPARE(divider->geometry().center().x(), moved.x());
+        split->click();
+        QVERIFY(!original->isVisible());
+        QTest::mousePress(hold, Qt::LeftButton);
+        QVERIFY(original->isVisible()); // cached, no event loop or new decode
+        QTest::mouseRelease(hold, Qt::LeftButton);
+        QVERIFY(!original->isVisible());
+        QTest::keyClick(view, Qt::Key_Left);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.currentFrame()->begin == start && hold->isEnabled(), 10000);
+        QTest::keyClick(view, Qt::Key_Space);
+        QTest::qWait(250);
+        QVERIFY(!original->isVisible());
+        QCOMPARE(model.allValues(), draft);
+        split->click();
+        QTRY_VERIFY_WITH_TIMEOUT(divider->isVisible(), 10000);
+        QCOMPARE(divider->geometry().center().x(), moved.x());
+        split->click();
+        QTest::keyClick(view, Qt::Key_Right);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.currentFrame()->begin > start && hold->isEnabled(), 10000);
+        split->click();
+        window.close(); // pending worker must not touch the closed dialog
+    }
+
     void rfPreview()
     {
         const QString path = qEnvironmentVariable("TDGUI_SYNTH_SAMPLE");

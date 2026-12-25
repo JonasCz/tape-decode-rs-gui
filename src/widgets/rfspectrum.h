@@ -6,14 +6,13 @@
 #include <QSet>
 #include <QJsonObject>
 
-#include "engine/tdcore.h"
+#include "engine/previewengine.h"
 
 class QLabel;
 class QPushButton;
-class PreviewEngine;
+class RfVideo;
 class RfPlot;
 class SettingsModel;
-class VideoView;
 
 class RfSpectrumWindow : public QDialog
 {
@@ -21,6 +20,7 @@ class RfSpectrumWindow : public QDialog
 public:
     RfSpectrumWindow(PreviewEngine *engine, SettingsModel *settings, QWidget *parent, QAction *play = nullptr);
     static QStringList filterKeys();
+    void setPlaying(bool playing);
     td::SpecPtr acceptedSpec() const { return m_design.spec; }
 
 signals:
@@ -60,7 +60,20 @@ private:
     bool m_acceptRequested = false;
     PreviewEngine *m_engine;
     SettingsModel *m_settings;
-    VideoView *m_video;
+    void updateVideo();
+    RfVideo *m_video;
+    QPushButton *m_hold;
+    QPushButton *m_split;
+    QLabel *m_version;
+    bool m_playing = false;
+    bool m_holding = false;
+    const td::SourcePtr m_openingSource;
+    PreviewEngine::Picture m_original;
+    FramePtr m_displayed;
+    FramePtr m_requested;
+    FramePtr m_unavailable;
+    td::CancelPtr m_cancel;
+    QFutureWatcher<PreviewEngine::Picture> m_comparison;
     RfPlot *m_plot;
     QLabel *m_status;
     QTimer m_timer;
