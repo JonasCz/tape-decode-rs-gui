@@ -13,6 +13,8 @@
 #include <QGroupBox>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
+#include <QShortcut>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -26,6 +28,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace {
 enum Trace { Raw, Luma, Burst, LumaFilter, BurstFilter, Count };
@@ -72,6 +75,7 @@ public:
         QJsonObject original;
     } drag;
     SettingsModel *model;
+    std::function<void(QJsonObject)> dragFinished;
     bool dragging() const { return drag.index >= 0; }
 
     void addHandles(const QHash<QString, QDoubleSpinBox *> &fields)
@@ -234,20 +238,25 @@ public:
         if (dragging() && e->button() == Qt::LeftButton) {
             cursorPos = e->pos();
             moveHandle(e);
+            dragFinished(drag.original);
             endDrag();
         }
     }
 
     void keyPressEvent(QKeyEvent *e) override
     {
-        if (dragging() && e->key() == Qt::Key_Escape) {
-            const auto values = drag.original;
-            endDrag();
-            for (auto it = values.begin(); it != values.end(); ++it)
-                model->setValue(it.key(), it.value());
+        if (dragging() && (e->key() == Qt::Key_Escape || e->matches(QKeySequence::Undo))) {
+            cancelDrag();
             return;
         }
         QWidget::keyPressEvent(e);
+    }
+
+    void cancelDrag()
+    {
+        const auto values = drag.original;
+        endDrag();
+        model->setValues(values);
     }
 
     void drawMarkers(QPainter &p, int active)
@@ -455,6 +464,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     split->setSizes({490, 670});
     auto *layout = new QVBoxLayout(page);
     m_plot = new RfPlot(settings);
+    m_plot->dragFinished = [this](const QJsonObject &before) { recordUndo(before); };
     layout->addWidget(m_plot, 1);
     auto *legend = new QHBoxLayout;
     layout->addLayout(legend);
@@ -493,6 +503,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
             spin->setProperty("settingKey", key);
             fields.insert(key, spin);
             spin->setKeyboardTracking(false);
+            spin->installEventFilter(this);
             spin->setDecimals(def->type == "int" ? 0 : scale == 1 ? 2 : 6);
             spin->setRange(def->min / scale, def->max / scale);
             spin->setSingleStep(def->step > 0 ? def->step / scale : 1);
@@ -523,9 +534,16 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
                     sync();
             });
             connect(spin, &QDoubleSpinBox::valueChanged, this, [=](double v) {
+                const auto before = settings->value(key);
                 settings->setValue(key, scale == 1 ? v : std::round(v * scale));
+                if (!m_plot->dragging())
+                    recordUndo({{key, before}});
             });
-            connect(revert, &QPushButton::clicked, this, [=] { settings->reset(key); });
+            connect(revert, &QPushButton::clicked, this, [=] {
+                const auto before = settings->value(key);
+                settings->reset(key);
+                recordUndo({{key, before}});
+            });
             sync();
         }
     }
@@ -552,9 +570,21 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     m_status->setWordWrap(true);
     m_status->setTextFormat(Qt::PlainText);
     bar->addWidget(m_status, 1);
-    connect(button(tr("Reset RF filters")), &QPushButton::clicked, this, [=] {
-        for (const auto &key : filterKeys())
+    m_undo = button(tr("Undo"));
+    m_undo->setObjectName("rfUndo");
+    m_undo->setEnabled(false);
+    m_undo->setToolTip(tr("Undo the last filter edit (Ctrl+Z)"));
+    connect(m_undo, &QPushButton::clicked, this, &RfSpectrumWindow::undo);
+    new QShortcut(QKeySequence::Undo, this, [this] { undo(); });
+    auto *reset = button(tr("Reset RF filters"));
+    reset->setObjectName("rfReset");
+    connect(reset, &QPushButton::clicked, this, [=] {
+        QJsonObject before;
+        for (const auto &key : filterKeys()) {
+            before.insert(key, settings->value(key));
             settings->reset(key);
+        }
+        recordUndo(before);
     });
     connect(button(tr("Save preset as…")), &QPushButton::clicked, this, &RfSpectrumWindow::savePreset);
     auto *cancel = button(tr("Cancel"));
@@ -613,6 +643,46 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         if (m_plot->data.error.isEmpty())
             emit spectrumReady(m_start);
     });
+}
+
+void RfSpectrumWindow::recordUndo(QJsonObject before)
+{
+    for (auto it = before.begin(); it != before.end();) {
+        if (it.value() == m_settings->value(it.key()))
+            it = before.erase(it);
+        else
+            ++it;
+    }
+    if (before.isEmpty())
+        return;
+    if (m_history.size() >= 100)
+        m_history.removeFirst();
+    m_history.append(before);
+    m_undo->setEnabled(true);
+}
+
+void RfSpectrumWindow::undo()
+{
+    if (m_plot->dragging()) {
+        m_plot->cancelDrag();
+    } else if (!m_history.isEmpty()) {
+        m_settings->setValues(m_history.takeLast());
+        m_undo->setEnabled(!m_history.isEmpty());
+    }
+}
+
+bool RfSpectrumWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    // Spin boxes otherwise consume Undo even after a value has been committed.
+    if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->matches(QKeySequence::Undo)
+        && qobject_cast<QDoubleSpinBox *>(watched) && !m_history.isEmpty()) {
+        auto *editor = watched->findChild<QLineEdit *>();
+        if (editor && editor->isUndoAvailable() && editor->isModified())
+            return false;
+        undo();
+        return true;
+    }
+    return QDialog::eventFilter(watched, event);
 }
 
 void RfSpectrumWindow::savePreset()

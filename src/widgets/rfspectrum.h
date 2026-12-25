@@ -3,6 +3,7 @@
 #include <QDialog>
 #include <QFutureWatcher>
 #include <QTimer>
+#include <QJsonObject>
 
 #include "engine/tdcore.h"
 
@@ -32,6 +33,11 @@ protected:
 private:
     struct RfGroup;
     static QList<RfGroup> rfGroups();
+    void recordUndo(QJsonObject before);
+    void undo();
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    QList<QJsonObject> m_history;
+    QPushButton *m_undo;
     void refresh();
     void updateFilters();
     void savePreset();

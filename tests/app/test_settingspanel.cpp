@@ -42,6 +42,21 @@ private slots:
         QVERIFY(low);
         model.setProfileDefaults({{"video_lpf_extra", 6750000}});
         QCOMPARE(low->value(), 6.75);
+        window.show();
+        auto *undo = window.findChild<QPushButton *>("rfUndo");
+        auto *reset = window.findChild<QPushButton *>("rfReset");
+        QVERIFY(undo && reset && !undo->isEnabled());
+        low->setValue(5.25);
+        low->setValue(5.5);
+        QTest::keyClick(low, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(low->value(), 5.25);
+        reset->click();
+        QCOMPARE(low->value(), 6.75);
+        undo->click();
+        QCOMPARE(low->value(), 5.25);
+        undo->click();
+        QVERIFY(!undo->isEnabled());
+        QVERIFY(model.isDefault("video_lpf_extra"));
         low->setValue(5.25);
         QCOMPARE(model.changedValues("decoder").value("video_lpf_extra").toInt(), 5250000);
         model.reset("video_lpf_extra");
@@ -123,8 +138,11 @@ private slots:
         QVERIFY(std::abs(cutoff->value() - before + delta / 10) < 1e-6);
         QCOMPARE(qRound((cutoff->value() - hpf->value()) * 1e6), qRound((before - bottom) * 1e6));
         QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty(), 5000);
-        QTest::keyClick(plot, Qt::Key_Escape);
-        QTest::mouseRelease(plot, Qt::LeftButton, Qt::NoModifier, left);
+        dragTo(left - QPoint(2, 0), Qt::ControlModifier);
+        QTest::mouseRelease(plot, Qt::LeftButton, Qt::ControlModifier, left - QPoint(2, 0));
+        QVERIFY(!model.isDefault("video_lpf_extra") && !model.isDefault("video_hpf_extra"));
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(!window.findChild<QPushButton *>("rfUndo")->isEnabled());
         QVERIFY(model.isDefault("video_lpf_extra") && model.isDefault("video_hpf_extra"));
         QCOMPARE(cutoff->value(), before);
         QCOMPARE(hpf->value(), bottom);
@@ -148,6 +166,11 @@ private slots:
         auto options = QJsonDocument(model.changedValues("decoder")).toJson(QJsonDocument::Compact);
         ready.clear();
         QTRY_VERIFY_WITH_TIMEOUT(engine.spec()->optionsJson() == options && !ready.isEmpty()
+                                 && !engine.seekPending(), 10000);
+        ready.clear();
+        QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(cutoff->value(), before);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.spec()->optionsJson() == spec->optionsJson() && !ready.isEmpty()
                                  && !engine.seekPending(), 10000);
         window.close();
         window.show();
