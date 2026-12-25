@@ -598,6 +598,50 @@ pub unsafe extern "C" fn td_spec_new(
     })
 }
 
+/// Number of one-sided bins (including DC and Nyquist) per RF trace.
+#[no_mangle]
+pub extern "C" fn td_rf_bins() -> usize {
+    tape_decode::DecoderSpec::RF_FFT_SIZE / 2 + 1
+}
+
+/// Write linear gains and optional raw amplitudes to distinct arrays of
+/// td_rf_bins() floats. Pass NULL for raw to reuse cached input analysis.
+/// Returns -1 on error, 0 for luma only, 1 with a chroma burst path.
+#[no_mangle]
+pub unsafe extern "C" fn td_rf_spectrum(
+    source: *const td_source,
+    spec: *const td_spec,
+    start: u64,
+    raw: *mut f32,
+    luma: *mut f32,
+    burst: *mut f32,
+    err_out: *mut *mut c_char,
+) -> c_int {
+    guard(err_out, -1, || {
+        let source = &handle(source, "source")?.0;
+        let spec = &handle(spec, "spec")?.0;
+        if source.rf_hz != spec.rf_hz || luma.is_null() || burst.is_null() {
+            bail!("Invalid RF analysis arguments");
+        }
+        let bins = td_rf_bins();
+        if !raw.is_null() {
+            let mut reader = source.open_reader()?;
+            reader.seek_samples(start)?;
+            let n = tape_decode::DecoderSpec::RF_FFT_SIZE;
+            let mut samples = vec![0.0; (spec.info.rf_samples_per_field as usize).min(8 * n)];
+            let count = reader.read(&mut samples)?;
+            if count < 32 {
+                bail!("Not enough RF samples at this position");
+            }
+            spec.spec.rf_amplitudes(&samples[..count], std::slice::from_raw_parts_mut(raw, bins));
+        }
+        Ok(spec.spec.rf_gains(
+            std::slice::from_raw_parts_mut(luma, bins),
+            std::slice::from_raw_parts_mut(burst, bins),
+        ) as c_int)
+    })
+}
+
 /// Release a spec.
 #[no_mangle]
 pub unsafe extern "C" fn td_spec_free(spec: *mut td_spec) {

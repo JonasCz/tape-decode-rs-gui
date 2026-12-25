@@ -361,6 +361,24 @@ struct td_spec *td_spec_new(const struct td_source *source,
                             char **err_out);
 
 /**
+ * Number of one-sided bins (including DC and Nyquist) per RF trace.
+ */
+size_t td_rf_bins(void);
+
+/**
+ * Write linear gains and optional raw amplitudes to distinct arrays of
+ * td_rf_bins() floats. Pass NULL for raw to reuse cached input analysis.
+ * Returns -1 on error, 0 for luma only, 1 with a chroma burst path.
+ */
+int td_rf_spectrum(const struct td_source *source,
+                   const struct td_spec *spec,
+                   uint64_t start,
+                   float *raw,
+                   float *luma,
+                   float *burst,
+                   char **err_out);
+
+/**
  * Release a spec.
  */
 void td_spec_free(struct td_spec *spec);

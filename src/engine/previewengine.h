@@ -37,6 +37,11 @@ public:
     // frame cache and re-seeks the current position. Does not wait for the
     // decode threads: decodes of the old spec are cancelled and their output is discarded.
     void setSpec(td::SpecPtr spec);
+
+    // Lend decoding to a temporary preview, retaining our cache and position.
+    // Destroy the temporary preview before resuming or applying a new spec.
+    void suspendForTuning(PreviewEngine &preview);
+    void resumeAfterTuning();
     // Renderer / view settings. Both bump the render version: renders of
     // older versions are abandoned (RenderSettings::superseded()) and the
     // current frame is rendered again, newest settings first. When the new

@@ -1,0 +1,723 @@
+#include "widgets/rfspectrum.h"
+
+#include "engine/previewengine.h"
+#include "app/profiles.h"
+#include <QFileDialog>
+#include <QMessageBox>
+#include "settings/settingsmodel.h"
+#include "widgets/videoview.h"
+
+#include <QCheckBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSplitter>
+#include <QTabWidget>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QtConcurrentRun>
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+enum Trace { Raw, Luma, Burst, LumaFilter, BurstFilter, Count };
+const QColor colors[Count] = {0xe3e9f1, 0x94ef57, 0xffd453, 0x49baff, 0xff686d};
+
+double db(float a)
+{
+    return 20.0 * std::log10(std::max(1e-8, std::abs(double(a))));
+}
+}
+
+class RfPlot : public QWidget
+{
+public:
+    explicit RfPlot(SettingsModel *settings) : model(settings)
+    {
+        setMinimumSize(380, 240);
+        setMouseTracking(true);
+        setObjectName("rfPlot");
+        setFocusPolicy(Qt::ClickFocus);
+    }
+
+    QCheckBox *toggle[Count] = {};
+    td::RfSpectrum data;
+    double nyquist = 0, low = 0, high = 0;
+    QPoint cursorPos{-1, -1};
+
+    // Each handle edits the same MHz control as the numeric panel. Keep the
+    // configured cutoff on the x axis even if another stage masks its knee.
+    struct Handle {
+        QString label;
+        Trace trace;
+        QDoubleSpinBox *freq;
+        QDoubleSpinBox *other = nullptr;
+        QDoubleSpinBox *gain = nullptr;
+        bool lower = false;
+    };
+    QVector<Handle> handles;
+    struct Drag {
+        int index = -1;
+        QPointF last;
+        double freq = 0, gain = 0, width = 0, y = 0;
+        bool linked = false;
+        QJsonObject original;
+    } drag;
+    SettingsModel *model;
+    bool dragging() const { return drag.index >= 0; }
+
+    void addHandles(const QHash<QString, QDoubleSpinBox *> &fields)
+    {
+        auto pair = [&](Trace t, const QString &lo, const QString &hi, const QString &a, const QString &b) {
+            handles.append({a, t, fields.value(lo), fields.value(hi), nullptr, true});
+            handles.append({b, t, fields.value(hi), fields.value(lo)});
+        };
+        pair(LumaFilter, "video_hpf_extra", "video_lpf_extra", tr("RF high-pass"), tr("RF low-pass"));
+        pair(LumaFilter, "video_bpf_low", "video_bpf_high", tr("Luma bandpass low"), tr("Luma bandpass high"));
+        pair(BurstFilter, "chroma_bpf_lower", "chroma_bpf_upper", tr("Chroma low"), tr("Chroma high"));
+        handles.append({tr("Chroma notch"), BurstFilter, fields.value("chroma_audio_notch_freq")});
+        handles.append({tr("RF peak"), LumaFilter, fields.value("video_rf_peak_freq"), nullptr,
+                        fields.value("video_rf_peak_gain")});
+        connect(model, &SettingsModel::stateChanged, this, qOverload<>(&QWidget::update));
+        connect(model, &SettingsModel::valueChanged, this, qOverload<>(&QWidget::update));
+    }
+
+    struct Marker {
+        int index;
+        QPointF anchor, center;
+    };
+
+    QVector<Marker> markers() const
+    {
+        QVector<Marker> result;
+        if (data.raw.isEmpty() || high <= low)
+            return result;
+        const QRect r = area();
+        for (int i = 0; i < handles.size(); ++i) {
+            const auto &h = handles[i];
+            const auto &curve = h.trace == LumaFilter ? data.lumaGain : data.burstGain;
+            if (!h.freq || (!h.freq->isEnabled() && drag.index != i) || !toggle[h.trace]->isChecked() || curve.isEmpty())
+                continue;
+            const double f = h.freq->value();
+            if (f <= 0 || f < low || f > high)
+                continue;
+            const double x = r.left() + (f - low) / (high - low) * (r.width() - 1);
+            const int bin = qRound(f / nyquist * (curve.size() - 1));
+            const double level = std::clamp(db(curve[bin]), -110.0, 10.0);
+            const double y = r.top() + (10 - level) * (r.height() - 1) / 120;
+            // Stack nearby targets vertically, keeping a leader to the curve.
+            const double top = r.top() + 8, bottom = r.bottom() - 8;
+            // Keep the grabbed point under the pointer while a recalculated
+            // curve is in flight, especially on very steep roll-offs.
+            if (i == drag.index) {
+                result.append({i, {x, y}, {x, std::clamp(drag.y, top, bottom)}});
+                continue;
+            }
+            QPointF center(x, std::clamp(y, top, bottom));
+            for (int n = 1; n <= 2 * handles.size() && std::any_of(result.begin(), result.end(), [&](const Marker &m) {
+                     return QLineF(center, m.center).length() < 18;
+                 }); ++n) {
+                const double offset = ((n + 1) / 2) * (n % 2 ? 19 : -19);
+                center.setY(std::clamp(y + offset, top, bottom));
+            }
+            result.append({i, {x, y}, center});
+        }
+        return result;
+    }
+
+    int hit(QPointF pos) const
+    {
+        int index = -1;
+        double distance = 11;
+        for (const auto &m : markers()) {
+            const double d = QLineF(m.center, pos).length();
+            if (d < distance) {
+                index = m.index;
+                distance = d;
+            }
+        }
+        return index;
+    }
+
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() != Qt::LeftButton || dragging())
+            return;
+        const int i = hit(e->position());
+        if (i < 0)
+            return;
+        const auto &h = handles[i];
+        cursorPos = e->pos();
+        for (const auto &m : markers())
+            if (m.index == i)
+                drag.y = m.center.y();
+        drag.index = i;
+        drag.last = e->position();
+        drag.freq = h.freq->value();
+        drag.gain = h.gain ? h.gain->value() : 0;
+        drag.linked = h.other && h.other->isEnabled() && e->modifiers().testFlag(Qt::ControlModifier);
+        drag.width = drag.linked ? h.other->value() - drag.freq : 0;
+        for (auto *spin : {h.freq, h.gain, drag.linked ? h.other : nullptr}) {
+            if (spin) {
+                const auto key = spin->property("settingKey").toString();
+                drag.original.insert(key, model->value(key));
+            }
+        }
+        setFocus(Qt::MouseFocusReason);
+        setCursor(Qt::ClosedHandCursor);
+        update();
+    }
+
+    void moveHandle(QMouseEvent *event)
+    {
+        const auto &h = handles[drag.index];
+        const double fine = event->modifiers().testFlag(Qt::ShiftModifier) ? 0.1 : 1;
+        const QPointF delta = (event->position() - drag.last) * fine;
+        drag.last = event->position();
+        // One Hz inside the legal digital-filter range; never reverse a pair.
+        const double min = 1e-6;
+        const double max = std::min(h.freq->maximum(), (std::ceil(nyquist * 1e6) - 1) / 1e6);
+        double lo = std::max({low, min, min - drag.width});
+        double hi = std::min({high, max, max - drag.width});
+        if (h.other && !drag.linked) {
+            if (h.lower)
+                hi = std::min(hi, h.other->value() - min);
+            else
+                lo = std::max(lo, h.other->value() + min);
+        }
+        if (lo > hi)
+            return;
+        drag.freq = std::clamp(drag.freq + delta.x() * (high - low) / (area().width() - 1), lo, hi);
+        if (delta.isNull())
+            return;
+        h.freq->setValue(drag.freq);
+        if (drag.linked)
+            h.other->setValue(drag.freq + drag.width);
+        if (h.gain && delta.y() != 0) {
+            const double lastGain = drag.gain;
+            drag.gain = std::clamp(drag.gain - delta.y() * 120 / area().height(),
+                                   h.gain->minimum(), h.gain->maximum());
+            drag.y += (lastGain - drag.gain) * area().height() / 120;
+            h.gain->setValue(drag.gain);
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        cursorPos = e->pos();
+        if (dragging())
+            moveHandle(e);
+        else if (hit(e->position()) >= 0)
+            setCursor(Qt::OpenHandCursor);
+        else
+            unsetCursor();
+        update();
+    }
+
+    void endDrag()
+    {
+        drag = {};
+        unsetCursor();
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (dragging() && e->button() == Qt::LeftButton) {
+            cursorPos = e->pos();
+            moveHandle(e);
+            endDrag();
+        }
+    }
+
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if (dragging() && e->key() == Qt::Key_Escape) {
+            const auto values = drag.original;
+            endDrag();
+            for (auto it = values.begin(); it != values.end(); ++it)
+                model->setValue(it.key(), it.value());
+            return;
+        }
+        QWidget::keyPressEvent(e);
+    }
+
+    void drawMarkers(QPainter &p, int active)
+    {
+        p.setClipping(false);
+        p.setRenderHint(QPainter::Antialiasing);
+        for (const auto &m : markers()) {
+            const auto &h = handles[m.index];
+            const QColor color = colors[h.trace];
+            const bool hot = m.index == active;
+            const QPointF c = m.center;
+            p.setPen(QPen(color, 1, Qt::DotLine));
+            p.drawLine(m.anchor, c);
+            if (hot || (dragging() && drag.linked && h.freq == handles[drag.index].other))
+                p.drawLine(QPointF(c.x(), area().top()), QPointF(c.x(), area().bottom()));
+            p.setPen(QPen(hot ? QColor(Qt::white) : color, 2));
+            p.setBrush(hot ? color : QColor(0x0b121a));
+            const int radius = hot ? 7 : 6;
+            p.drawEllipse(c, radius, radius);
+            p.setPen(Qt::NoPen);
+            p.setBrush(hot ? QColor(0x0b121a) : color);
+            p.drawEllipse(c, 2, 2);
+        }
+        if (active < 0)
+            return;
+        const auto &h = handles[active];
+        QString text = tr("%1   %2 MHz").arg(h.label).arg(h.freq->value(), 0, 'f', 6);
+        if (h.gain)
+            text += tr("   %1 dB").arg(h.gain->value(), 0, 'f', 2);
+        if (dragging() && drag.linked)
+            text += tr("   ·   %1 MHz span").arg(std::abs(drag.width), 0, 'f', 4);
+        const QRect r = area();
+        QRect label = r;
+        label.setHeight(fontMetrics().height() + 10);
+        if (cursorPos.y() < r.center().y())
+            label.moveBottom(r.bottom());
+        p.fillRect(label, QColor(0x101d29));
+        p.setPen(colors[h.trace]);
+        p.drawText(label, Qt::AlignCenter, text);
+    }
+
+    void resetRange()
+    {
+        low = 0;
+        high = nyquist;
+        update();
+    }
+
+    QRect area() const { return rect().adjusted(48, 25, -24, -31); }
+
+    void wheelEvent(QWheelEvent *event) override
+    {
+        if (dragging() || !nyquist || !area().contains(event->position().toPoint()))
+            return;
+        const double ratio = (event->position().x() - area().left()) / area().width();
+        const double span = std::clamp((high - low) * (event->angleDelta().y() > 0 ? 0.75 : 4.0 / 3),
+                                       nyquist / 512, nyquist);
+        low = std::clamp(low + ratio * (high - low - span), 0.0, nyquist - span);
+        high = low + span;
+        update();
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *e) override
+    {
+        if (hit(e->position()) < 0)
+            resetRange();
+        else
+            mousePressEvent(e);
+    }
+    void leaveEvent(QEvent *) override { cursorPos = {-1, -1}; update(); }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), QColor(0x0b121a));
+        p.setPen(Qt::white);
+        if (data.raw.isEmpty()) {
+            p.drawText(rect(), Qt::AlignCenter, tr("Waiting for RF samples"));
+            return;
+        }
+        const QRect r = area();
+        auto y = [&](double level) { return r.top() + (10 - level) * r.height() / 120; };
+        for (int level = -110; level <= 10; level += 10) {
+            const int py = qRound(y(level));
+            p.setPen(QColor(level ? 0x283642 : 0x556676));
+            p.drawLine(r.left(), py, r.right(), py);
+            p.setPen(QColor(0xa7baca));
+            p.drawText(0, py - 10, r.left() - 7, 20, Qt::AlignRight | Qt::AlignVCenter, QString::number(level));
+        }
+        // Use 1, 2 or 5 times a power of ten for readable frequency divisions.
+        const double spacing = (high - low) * 55 / r.width();
+        const double base = std::pow(10.0, std::floor(std::log10(spacing)));
+        const double step = base * (spacing <= base ? 1 : spacing <= 2 * base ? 2 : spacing <= 5 * base ? 5 : 10);
+        const int decimals = std::max(0, -int(std::floor(std::log10(step))));
+        for (int i = int(std::ceil(low / step)); i * step <= high; ++i) {
+            const int px = r.left() + qRound((i * step - low) * (r.width() - 1) / (high - low));
+            p.setPen(QColor(0x283642));
+            p.drawLine(px, r.top(), px, r.bottom());
+            p.setPen(QColor(0xa7baca));
+            p.drawText(px - 34, r.bottom() + 4, 68, 20, Qt::AlignCenter,
+                       QString::number(i * step, 'f', decimals));
+        }
+        p.drawText(9, 17, tr("RF · dBFS     Gain · dB     Frequency · MHz"));
+        p.setClipRect(r);
+        const int last = int(data.raw.size()) - 1;
+        auto bin = [&](int x) { return (low + (high - low) * x / r.width()) * last / nyquist; };
+        auto amplitude = [&](int t, int i) {
+            switch (t) {
+            case Luma: return data.raw[i] * data.lumaGain[i];
+            case Burst: return data.raw[i] * data.burstGain[i];
+            case LumaFilter: return data.lumaGain[i];
+            case BurstFilter: return data.burstGain[i];
+            default: return data.raw[i];
+            }
+        };
+        // Keep both extrema per column so narrow carriers and notches survive zooming out.
+        for (int t = 0; t < Count; ++t) {
+            if (!toggle[t]->isChecked() || ((t == Burst || t == BurstFilter) && data.burstGain.isEmpty()))
+                continue;
+            QPainterPath path;
+            for (int x = 0; x < r.width(); ++x) {
+                const int first = std::min(last, int(bin(x)));
+                const int end = x + 1 == r.width() ? last + 1 : int(bin(x + 1));
+                float a = amplitude(t, first), b = a;
+                for (int i = first + 1; i < end; ++i) {
+                    const float v = amplitude(t, i);
+                    a = std::min(a, v);
+                    b = std::max(b, v);
+                }
+                const int px = r.left() + x;
+                if (x == 0)
+                    path.moveTo(px, y(db(a)));
+                else
+                    path.lineTo(px, y(db(a)));
+                if (a != b)
+                    path.lineTo(px, y(db(b)));
+            }
+            p.setRenderHint(QPainter::Antialiasing, t >= LumaFilter);
+            p.setPen(QPen(colors[t], t >= LumaFilter ? 1.8 : 1.0));
+            p.drawPath(path);
+        }
+        const int active = dragging() ? drag.index : hit(cursorPos);
+        if (active < 0 && r.contains(cursorPos)) {
+            p.setPen(QPen(QColor(0xa7baca), 1, Qt::DashLine));
+            p.drawLine(cursorPos.x(), r.top(), cursorPos.x(), r.bottom());
+            p.drawLine(r.left(), cursorPos.y(), r.right(), cursorPos.y());
+            const int i = qRound(bin(cursorPos.x() - r.left()));
+            const QString readout = tr("%1 MHz    Raw %2 dBFS    Luma gain %3 dB")
+                .arg(nyquist * i / last, 0, 'f', 4).arg(db(data.raw[i]), 0, 'f', 1)
+                .arg(db(data.lumaGain[i]), 0, 'f', 1);
+            QRect label(r.left(), r.top(), r.width(), 23);
+            p.fillRect(label, QColor(0x101d29));
+            p.setPen(Qt::white);
+            p.drawText(label, Qt::AlignCenter, readout);
+        }
+        drawMarkers(p, active);
+    }
+};
+
+RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *settings, QWidget *parent, QAction *play)
+    : QDialog(parent, Qt::Window), m_engine(engine), m_settings(settings)
+{
+    setWindowTitle(tr("RF Filter Tuning"));
+    setObjectName("rfSpectrumWindow");
+    resize(1190, 670);
+    auto *outer = new QVBoxLayout(this);
+    auto *split = new QSplitter;
+    outer->addWidget(split, 1);
+    m_video = new VideoView;
+    m_video->setMinimumSize(250, 200);
+    m_video->setPlaying(true);
+    split->addWidget(m_video);
+    auto *tabs = new QTabWidget;
+    auto *page = new QWidget;
+    tabs->addTab(page, tr("RF Spectrum"));
+    split->addWidget(tabs);
+    split->setSizes({490, 670});
+    auto *layout = new QVBoxLayout(page);
+    m_plot = new RfPlot(settings);
+    layout->addWidget(m_plot, 1);
+    auto *legend = new QHBoxLayout;
+    layout->addLayout(legend);
+    const QStringList names{tr("Raw RF"), tr("Luma RF"), tr("Burst RF"), tr("Luma filter"), tr("Burst filter")};
+    for (int i = 0; i < Count; ++i) {
+        auto *check = new QCheckBox(names[i]);
+        QPixmap swatch(14, 5);
+        swatch.fill(colors[i]);
+        check->setIcon(QIcon(swatch));
+        check->setChecked(true);
+        m_plot->toggle[i] = check;
+        connect(check, &QCheckBox::toggled, m_plot, qOverload<>(&QWidget::update));
+        legend->addWidget(check);
+    }
+    auto *hint = new QLabel(tr("Drag points to tune · Shift for fine adjustment · Ctrl-drag to move a band · Drag peak vertically for gain\nWheel to zoom · Double-click to fit · Filtered RF estimated before adaptive boost"));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto *groups = new QHBoxLayout;
+    outer->addLayout(groups);
+    QStringList keys;
+    QHash<QString, QDoubleSpinBox *> fields;
+    auto group = [&](const QString &title, std::initializer_list<std::pair<QString, QString>> entries) {
+        auto *box = new QGroupBox(title);
+        groups->addWidget(box);
+        auto *form = new QFormLayout(box);
+        for (const auto &entry : entries) {
+            const QString key = entry.first;
+            const auto *def = settings->def(key);
+            if (!def)
+                continue;
+            keys << key;
+            const double scale = def->unit == "Hz" ? 1e6 : 1;
+            auto *spin = new QDoubleSpinBox;
+            spin->setObjectName("rf_" + key);
+            spin->setProperty("settingKey", key);
+            fields.insert(key, spin);
+            spin->setKeyboardTracking(false);
+            spin->setDecimals(def->type == "int" ? 0 : scale == 1 ? 2 : 6);
+            spin->setRange(def->min / scale, def->max / scale);
+            spin->setSingleStep(def->step > 0 ? def->step / scale : 1);
+            if (!def->unit.isEmpty())
+                spin->setSuffix(scale == 1 ? " " + def->unit : " MHz");
+            spin->setToolTip(def->help);
+            auto *revert = new QPushButton(tr("↺"));
+            revert->setToolTip(tr("Restore profile value"));
+            revert->setAccessibleName(tr("Reset %1").arg(def->label));
+            revert->setFixedWidth(30);
+            revert->setAutoDefault(false);
+            auto *row = new QHBoxLayout;
+            row->addWidget(spin, 1);
+            row->addWidget(revert);
+            form->addRow(entry.second, row);
+            auto sync = [=] {
+                QSignalBlocker block(spin);
+                auto value = settings->value(key);
+                if (!value.isDouble())
+                    value = settings->profileDefault(key);
+                spin->setValue(value.toDouble() / scale);
+                spin->setEnabled(settings->isEnabled(key) && settings->isVisible(key));
+                revert->setEnabled(!settings->isDefault(key));
+            };
+            connect(settings, &SettingsModel::stateChanged, spin, sync);
+            connect(settings, &SettingsModel::valueChanged, spin, [=](const QString &k) {
+                if (k == key)
+                    sync();
+            });
+            connect(spin, &QDoubleSpinBox::valueChanged, this, [=](double v) {
+                settings->setValue(key, scale == 1 ? v : std::round(v * scale));
+            });
+            connect(revert, &QPushButton::clicked, this, [=] { settings->reset(key); });
+            sync();
+        }
+    };
+    group(tr("Luma bandpass"), {{"video_bpf_low", tr("Low")}, {"video_bpf_high", tr("High")},
+                               {"video_bpf_order", tr("Order")}});
+    group(tr("RF cutoffs"), {{"video_hpf_extra", tr("High-pass")}, {"video_hpf_extra_order", tr("Order")},
+                             {"video_lpf_extra", tr("Low-pass")}, {"video_lpf_extra_order", tr("Order")}});
+    group(tr("RF peaking"), {{"video_rf_peak_freq", tr("Centre")}, {"video_rf_peak_gain", tr("Gain")},
+                             {"video_rf_peak_bandwidth", tr("Width")}});
+    group(tr("Chroma burst"), {{"chroma_bpf_lower", tr("Low")}, {"chroma_bpf_upper", tr("High")},
+                               {"chroma_bpf_order", tr("Order")}, {"chroma_audio_notch_freq", tr("Notch")}});
+
+    m_plot->addHandles(fields);
+    auto *bar = new QHBoxLayout;
+    outer->addLayout(bar);
+    auto button = [&](const QString &text) {
+        auto *b = new QPushButton(text);
+        b->setAutoDefault(false);
+        bar->addWidget(b);
+        return b;
+    };
+    connect(button(tr("Previous frame")), &QPushButton::clicked, engine, &PreviewEngine::stepBack);
+    if (play) {
+        auto *transport = new QToolButton;
+        transport->setDefaultAction(play);
+        transport->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        bar->addWidget(transport);
+    }
+    auto *next = button(tr("Next frame"));
+    next->setObjectName("rfNext");
+    connect(next, &QPushButton::clicked, engine, &PreviewEngine::stepForward);
+    m_status = new QLabel;
+    m_status->setWordWrap(true);
+    m_status->setTextFormat(Qt::PlainText);
+    bar->addWidget(m_status, 1);
+    connect(button(tr("Reset RF filters")), &QPushButton::clicked, this, [=] {
+        for (const auto &key : keys)
+            settings->reset(key);
+    });
+    connect(button(tr("Save preset as…")), &QPushButton::clicked, this, &RfSpectrumWindow::savePreset);
+    auto *cancel = button(tr("Cancel"));
+    cancel->setObjectName("rfCancel");
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    m_apply = button(tr("Apply && Close"));
+    m_apply->setObjectName("rfApply");
+    connect(m_apply, &QPushButton::clicked, this, [this] {
+        m_acceptRequested = true;
+        m_apply->setEnabled(false);
+        m_redecode.stop();
+        updateFilters();
+    });
+
+    m_redecode.setSingleShot(true);
+    m_redecode.setInterval(350);
+    connect(&m_redecode, &QTimer::timeout, this, &RfSpectrumWindow::updateFilters);
+    connect(&m_builder, &QFutureWatcher<Design>::finished, this, [this] {
+        m_building = false;
+        if (!isVisible())
+            return;
+        m_design = m_builder.result();
+        updateFilters();
+        if (isVisible())
+            refresh();
+    });
+
+    connect(engine, &PreviewEngine::frameChanged, this, [this](const FramePtr &frame, const QImage &image) {
+        if (isVisible() && frame) {
+            m_video->setMessage({});
+            m_video->setFrame(frame, image, m_engine->videoParams());
+        }
+    });
+    connect(&m_timer, &QTimer::timeout, this, &RfSpectrumWindow::refresh);
+    // Keep a single worker, even during a fast sweep. Let it pick up the
+    // newest controls on the next tick without queuing a job for every pixel.
+    connect(settings, &SettingsModel::valueChanged, this, [this] {
+        emit filtersChanging();
+        m_acceptRequested = false;
+        m_apply->setEnabled(true);
+        m_redecode.start();
+        if (m_plot->dragging() && m_timer.interval() != 50)
+            m_timer.start(50);
+    });
+    connect(&m_worker, &QFutureWatcher<td::RfSpectrum>::finished, this, [this] {
+        m_pending = false;
+        if (!isVisible() || m_source != m_engine->source() || !m_spec)
+            return;
+        m_plot->data = m_worker.result();
+        m_status->setText(m_plot->data.error.isEmpty()
+                              ? tr("%1 MS/s · RF sample %2").arg(m_source->rfHz() / 1e6).arg(m_start)
+                              : m_plot->data.error);
+        for (int t : {Burst, BurstFilter})
+            m_plot->toggle[t]->setEnabled(!m_plot->data.burstGain.isEmpty());
+        m_plot->update();
+        if (m_plot->data.error.isEmpty())
+            emit spectrumReady(m_start);
+    });
+}
+
+void RfSpectrumWindow::savePreset()
+{
+    const auto spec = m_engine->spec();
+    if (!spec)
+        return;
+    const auto path = QFileDialog::getSaveFileName(this, tr("Save RF preview preset"),
+                                                  profiles::presetDir(), tr("Tape Decode preset (*.tdpreset)"));
+    if (path.isEmpty())
+        return;
+    profiles::Preset preset;
+    preset.base = spec->profile();
+    preset.settings = m_settings->presetValues();
+    QString error;
+    if (!profiles::savePresetFile(path, preset, &error))
+        QMessageBox::warning(this, tr("Save RF preview preset"), error);
+}
+
+void RfSpectrumWindow::updateFilters()
+{
+    const auto source = m_engine->source();
+    const auto current = m_engine->spec();
+    if (!isVisible() || !source || !current)
+        return;
+    const auto options = QJsonDocument(m_settings->changedValues("decoder")).toJson(QJsonDocument::Compact);
+    if (current->optionsJson() == options) {
+        m_design = {options, current, {}};
+    } else if (m_design.options != options) {
+        if (!m_building) {
+            m_building = true;
+            m_status->setText(tr("Checking filter settings…"));
+            m_builder.setFuture(QtConcurrent::run([source, current, options] {
+                Design result;
+                result.options = options;
+                result.spec = td::Spec::create(source, current->profile(), options, &result.error);
+                return result;
+            }));
+        }
+        return;
+    }
+    if (!m_design.spec) {
+        m_status->setText(m_design.error);
+        m_apply->setEnabled(true);
+        m_acceptRequested = false;
+        return;
+    }
+    // While dragging, draw the new response over the cached raw samples.
+    // Only restart the preview after a pause or an explicit Apply.
+    if (m_acceptRequested)
+        accept();
+    else if (!m_redecode.isActive() && current != m_design.spec)
+        m_engine->setSpec(m_design.spec);
+}
+
+void RfSpectrumWindow::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    m_timer.start(200);
+    refresh();
+}
+
+void RfSpectrumWindow::hideEvent(QHideEvent *event)
+{
+    m_timer.stop();
+    m_redecode.stop();
+    m_plot->endDrag();
+    m_video->clearFrame();
+    m_source.reset();
+    m_spec.reset();
+    m_plot->data = {};
+    QDialog::hideEvent(event);
+}
+
+void RfSpectrumWindow::refresh()
+{
+    const auto source = m_engine->source();
+    if (m_plot->dragging() && !m_building)
+        updateFilters();
+    const auto spec = m_design.spec && source == m_source ? m_design.spec : m_engine->spec();
+    const auto frame = m_engine->currentFrame();
+    if (!source || !spec || !frame) {
+        m_video->clearFrame();
+        m_video->setMessage(!source ? tr("Open an RF capture in the main window")
+                                    : tr("Waiting for decoded picture"));
+    } else if (source != m_source || spec != m_spec) {
+        m_video->setMessage({});
+        m_video->setFrame(frame, m_engine->currentImage(), m_engine->videoParams());
+    }
+    if (source != m_source || !spec) {
+        m_plot->endDrag();
+        m_design = {};
+        m_plot->data = {};
+        m_plot->nyquist = source ? source->rfHz() / 2e6 : 0;
+        m_plot->resetRange();
+    }
+    if (!source || !spec) {
+        m_source.reset();
+        m_spec.reset();
+        m_status->setText(source ? tr("Waiting for a valid decoder profile") : tr("No capture open"));
+        return;
+    }
+    const quint64 start = frame ? frame->begin : m_engine->wantedSample();
+    // At most one background read. Coalesce playback frames and reuse the raw
+    // analysis when a new spec is applied at the same RF position.
+    if (!m_plot->dragging() && m_timer.interval() != 200)
+        m_timer.setInterval(200);
+    if (!m_pending && (source != m_source || spec != m_spec || start != m_start)) {
+        const bool reuse = source == m_source && start == m_start;
+        m_source = source;
+        m_spec = spec;
+        m_start = start;
+        m_pending = true;
+        m_worker.setFuture(QtConcurrent::run(td::rfSpectrum, source, spec, start,
+                                             reuse ? m_plot->data.raw : QVector<float>{}));
+    }
+    if (m_building || m_redecode.isActive())
+        m_status->setText(tr("Previewing filter changes…"));
+    else if (!m_design.error.isEmpty())
+        m_status->setText(m_design.error);
+    else if (!m_plot->data.error.isEmpty())
+        m_status->setText(m_plot->data.error);
+    else if (m_pending)
+        m_status->setText(tr("Analyzing RF sample %1…").arg(m_start));
+    else
+        m_status->setText(tr("Preview only · %1 MS/s · RF sample %2").arg(source->rfHz() / 1e6).arg(m_start));
+}

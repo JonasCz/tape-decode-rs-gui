@@ -14,6 +14,43 @@ unsafe fn take_string(s: *mut c_char) -> String {
 }
 
 #[test]
+fn rf_spectrum() {
+    unsafe {
+        let file = scratch_dir("ffi-spectrum").join("tone.s16");
+        let n = 2 * (td_rf_bins() - 1);
+        // 5 MHz at 40 MS/s, half scale, preceded by silence to test seeking.
+        let mut samples = vec![0; n];
+        samples.extend((0..2 * n).map(|i| {
+            (16384.0 * (std::f64::consts::TAU * (i % 8) as f64 / 8.0).sin()).round() as i16
+        }));
+        write_s16(&file, &samples);
+        let path = CString::new(file.to_str().unwrap()).unwrap();
+        let mut err = ptr::null_mut();
+        let src = td_source_open(path.as_ptr(), td_input_format::TD_FORMAT_S16LE, 40e6, &mut err);
+        let profile = CString::new("PAL_VHS").unwrap();
+        let spec = td_spec_new(src, profile.as_ptr(), ptr::null(), &mut err);
+        assert!(!spec.is_null(), "{}", take_string(err));
+        let mut raw = vec![0.0; td_rf_bins()];
+        let mut y = raw.clone();
+        let mut c = raw.clone();
+        let status = td_rf_spectrum(src, spec, n as u64, raw.as_mut_ptr(), y.as_mut_ptr(), c.as_mut_ptr(), &mut err);
+        assert_eq!(status, 1);
+        assert!((raw[n / 8] - 0.5).abs() < 0.0001);
+        assert!(raw[n / 4] < 0.0001);
+        assert!(y[n / 8] > y[n / 2] && c[n / 64] > c[n / 8]);
+        let old = y[n / 8];
+        let opts = CString::new(r#"{"video_lpf_extra":2000000}"#).unwrap();
+        let tuned = td_spec_new(src, profile.as_ptr(), opts.as_ptr(), &mut err);
+        assert!(!tuned.is_null(), "{}", take_string(err));
+        assert_eq!(td_rf_spectrum(src, tuned, 0, ptr::null_mut(), y.as_mut_ptr(), c.as_mut_ptr(), &mut err), 1);
+        assert!(y[n / 8] < old);
+        td_spec_free(tuned);
+        td_spec_free(spec);
+        td_source_free(src);
+    }
+}
+
+#[test]
 fn format_guess() {
     unsafe {
         let mut fmt = td_input_format::TD_FORMAT_U8;

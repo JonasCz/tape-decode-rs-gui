@@ -48,6 +48,7 @@
 #include <QToolButton>
 #include "engine/previewengine.h"
 #include "widgets/scopes.h"
+#include "widgets/rfspectrum.h"
 #include "widgets/timeline.h"
 #include "widgets/videoview.h"
 #include "widgets/busyspinner.h"
@@ -880,6 +881,10 @@ void MainWindow::buildMenus()
     m_timeline->setCommandActions({setIn, setOut, clearIo /*, marker, removeMarker*/});
     view->addSeparator();
     view->addActions({showSettings, showScopes, showTimeline});
+    auto *rf = act(none, tr("RF Spectrum…"), {}, tr("Preview RF filters before applying them"), true,
+                   [this] { tuneRf(); });
+    rf->setObjectName("tuneRf");
+    view->addAction(rf);
     view->addSeparator();
     // Picture-only full screen; the keys keep working (every menu action is also on the window, below).
     QList<QKeySequence> fullKeys{Qt::Key_F11};
@@ -2388,6 +2393,59 @@ void MainWindow::applyFrameCache()
     c.ramLimitBytes = qint64(m_settings->value(QStringLiteral("frame_cache_ram_mb")).toInt()) << 20;
     c.diskLimitBytes = qint64(m_settings->value(QStringLiteral("frame_cache_disk_mb")).toInt()) << 20;
     m_engine->setCacheConfig(c);
+}
+
+void MainWindow::tuneRf()
+{
+    const auto original = m_engine->spec();
+    if (!original || m_respecTimer.isActive() || m_specWatcher.isRunning() || m_specPending
+        || original->profile() != m_open.profile
+        || QJsonDocument::fromJson(original->optionsJson()).object() != m_settings->changedValues("decoder")) {
+        showStatus(tr("RF tuning needs a valid decoder. Wait for pending changes or check the settings."), 5000);
+        return;
+    }
+    m_playback->stop();
+    m_seekTimer.stop();
+    m_seekPending = false;
+    SettingsModel draft;
+    draft.loadBuiltinSchemas();
+    draft.setValues(m_settings->allValues());
+    draft.setContext(m_settings->system(), original->videoParams().colorSystem.toUpper() != "MONOCHROME");
+    draft.setProfileDefaults(m_settings->profileDefaults());
+
+    td::SpecPtr accepted;
+    {
+        PreviewEngine preview;
+        m_engine->suspendForTuning(preview);
+        PlaybackController playback(&preview, m_audio);
+        playback.setBufferSeconds(0.5);
+        QAction play(icons::play(), tr("Play"));
+        connect(&play, &QAction::triggered, &playback, &PlaybackController::toggle);
+        connect(&playback, &PlaybackController::stateChanged, &play, [&play](PlaybackController::State state) {
+            const bool stopped = state == PlaybackController::State::Stopped;
+            play.setIcon(stopped ? icons::play() : icons::pause());
+            play.setText(stopped ? tr("Play") : tr("Pause"));
+        });
+        RfSpectrumWindow dialog(&preview, &draft, this, &play);
+        connect(&dialog, &RfSpectrumWindow::filtersChanging, &playback, &PlaybackController::stop);
+        if (dialog.exec() == QDialog::Accepted)
+            accepted = dialog.acceptedSpec();
+        playback.stop();
+    } // Stop temporary workers before handing the decoder back to the main preview.
+
+    if (!accepted || accepted->optionsJson() == original->optionsJson()) {
+        m_engine->resumeAfterTuning();
+        return;
+    }
+    // Include explicit resets to profile defaults. No draft edit reaches
+    // presets, autosave, export or the main picture before acceptance.
+    QJsonObject changes;
+    for (const auto &d : draft.defs())
+        if (d.consumer == "decoder" && draft.value(d.key) != m_settings->value(d.key))
+            changes.insert(d.key, draft.value(d.key));
+    m_settings->setValues(changes);
+    m_respecTimer.stop();
+    applySpec(accepted, accepted->optionsJson());
 }
 
 void MainWindow::rebuildSpec()

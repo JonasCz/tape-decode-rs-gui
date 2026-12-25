@@ -19,6 +19,36 @@ A more useful GUI for videotape decoding, based on [a my own performance optimiz
 * Export (FFV1, ProRes, ... most of what tbc-video-export had, this has too.). This tool isn't intended to produce or consume .tbc files, it's direct RF -> video file.
 * Job queue for multiple exports
 
+## RF Spectrum
+
+Open a capture, then choose **View → RF Spectrum…**. The main preview pauses
+on its current frame. The RF window starts at that position with a copy of
+your settings. Play or step through the RF preview independently. Hover over
+the graph to read frequency, raw amplitude and luma gain. Use the wheel to zoom
+around the pointer and double-click to restore the full band.
+
+Drag a point horizontally to tune its frequency. Hover to identify the filter.
+Hold **Shift** for one-tenth speed or **Ctrl** when grabbing an edge to move
+both edges together. Drag the peaking point vertically to change gain. Press
+**Esc** during a drag to restore the previous settings. Points appear for
+active filters whose response curves are visible.
+
+You can also edit the bandpass, extra cutoffs, peaking or chroma burst filters in MHz.
+The RF picture refreshes after a short pause. Use the arrow beside a control
+to restore its profile value. **Save preset as…** writes a separate preset
+file without changing the main settings.
+
+**Apply & Close** validates the filters and updates the main preview at its
+original position. These filters also apply to future exports. **Cancel**,
+**Esc** outside a drag, or closing the window discards the edits. Any preset
+files you explicitly saved are kept.
+
+The raw trace shows one-sided amplitudes in dBFS, averaged in power across
+up to eight 32,768-sample Hann windows starting at the displayed frame.
+Filter curves show gain in dB. Luma RF and Burst RF estimate the filtered
+spectrum by applying the decoder's static gains to the raw bins. Adaptive
+high boost is excluded. Burst traces are available for colour-under profiles.
+
 ## Install:
 
 Download the installer for your platform from the **[releases page](https://github.com/JonasCz/tape-decode-rs-gui/releases)**. Everything required is included. Note the installers are not code-signed, Windows or MacOS might prompt you to trash, not install, etc. Search the web, or see [here](https://github.com/JonasCz/MarvinCapture#installation--usage) (the process is similar).

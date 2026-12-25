@@ -12,7 +12,15 @@
 #include <QToolButton>
 
 #include "app/profiles.h"
+#include "app/mainwindow.h"
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QSettings>
+#include <QTemporaryDir>
 #include "engine/tdcore.h"
+#include "engine/previewengine.h"
+#include "widgets/rfspectrum.h"
+#include "widgets/videoview.h"
 #include "settings/preferencesdialog.h"
 #include "settings/settingsmodel.h"
 #include "settings/settingspanel.h"
@@ -24,6 +32,215 @@ class SettingsPanelTest : public QObject
 {
     Q_OBJECT
 private slots:
+    void rfControls()
+    {
+        SettingsModel model;
+        model.loadBuiltinSchemas();
+        PreviewEngine engine;
+        RfSpectrumWindow window(&engine, &model, nullptr);
+        auto *low = window.findChild<QDoubleSpinBox *>("rf_video_lpf_extra");
+        QVERIFY(low);
+        model.setProfileDefaults({{"video_lpf_extra", 6750000}});
+        QCOMPARE(low->value(), 6.75);
+        low->setValue(5.25);
+        QCOMPARE(model.changedValues("decoder").value("video_lpf_extra").toInt(), 5250000);
+        model.reset("video_lpf_extra");
+        QCOMPARE(low->value(), 6.75);
+        QVERIFY(model.isDefault("video_lpf_extra"));
+    }
+
+    void rfPreview()
+    {
+        const QString path = qEnvironmentVariable("TDGUI_SYNTH_SAMPLE");
+        if (!path.endsWith(".u8", Qt::CaseInsensitive))
+            QSKIP("needs $TDGUI_SYNTH_SAMPLE (synthetic PAL VHS capture, u8 20 MHz)");
+        QString err;
+        auto src = td::Source::open(path, td::InputFormat::U8, 20e6, &err);
+        QVERIFY2(src, qPrintable(err));
+        auto spec = td::Spec::create(src, "PAL_VHS", "{}", &err);
+        QVERIFY2(spec, qPrintable(err));
+        SettingsModel model;
+        model.loadBuiltinSchemas();
+        model.setProfileDefaults(QJsonDocument::fromJson(td::profileDefaultsJson("PAL_VHS")).object());
+        PreviewEngine engine;
+        engine.setDecodeThreads(2);
+        engine.setInput(src, spec);
+        RfSpectrumWindow window(&engine, &model, nullptr);
+        QSignalSpy ready(&window, &RfSpectrumWindow::spectrumReady);
+        window.show();
+        engine.seek(src->lengthSamples() / 2);
+        auto *view = window.findChild<VideoView *>();
+        QVERIFY(view);
+        QTRY_VERIFY_WITH_TIMEOUT(!view->composedImage().isNull(), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty() && ready.last().first().toULongLong() == engine.currentFrame()->begin, 10000);
+        QVERIFY(!window.grab().isNull());
+        const auto first = engine.currentFrame()->begin;
+        engine.stepForward();
+        QTRY_VERIFY_WITH_TIMEOUT(engine.currentFrame() && engine.currentFrame()->begin > first, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.last().first().toULongLong(), engine.currentFrame()->begin, 10000);
+        auto *cutoff = window.findChild<QDoubleSpinBox *>("rf_video_lpf_extra");
+        QVERIFY(cutoff);
+        auto *plot = window.findChild<QWidget *>("rfPlot");
+        auto *hpf = window.findChild<QDoubleSpinBox *>("rf_video_hpf_extra");
+        auto *peak = window.findChild<QDoubleSpinBox *>("rf_video_rf_peak_freq");
+        auto *gain = window.findChild<QDoubleSpinBox *>("rf_video_rf_peak_gain");
+        QVERIFY(plot && hpf && peak && gain);
+        // Locate the visible target at a known frequency without assuming
+        // a particular gain (which also depends on the other filter stages).
+        const QRect graph = plot->rect().adjusted(48, 25, -24, -31);
+        auto pointAt = [&](double mhz) {
+            const int x = graph.left() + qRound((graph.width() - 1) * mhz / 10);
+            for (int y = graph.top(); y <= graph.bottom(); y += 3) {
+                QTest::mouseMove(plot, {x, y});
+                if (plot->cursor().shape() == Qt::OpenHandCursor)
+                    return QPoint(x, y + 6);
+            }
+            return QPoint();
+        };
+        auto dragTo = [&](QPoint pos, Qt::KeyboardModifiers mods) {
+            QMouseEvent move(QEvent::MouseMove, QPointF(pos), QPointF(plot->mapToGlobal(pos)),
+                             Qt::NoButton, Qt::LeftButton, mods);
+            QApplication::sendEvent(plot, &move);
+        };
+        const double before = cutoff->value();
+        const double bottom = hpf->value();
+        const QPoint pos = pointAt(before);
+        QVERIFY(!pos.isNull());
+        // A single edge must not cross its partner or reach Nyquist.
+        QTest::mousePress(plot, Qt::LeftButton, Qt::NoModifier, pos);
+        dragTo(pos - QPoint(graph.width(), 0), Qt::NoModifier);
+        QVERIFY(cutoff->value() > bottom && cutoff->value() < bottom + 0.001);
+        dragTo(pos + QPoint(graph.width(), 0), Qt::NoModifier);
+        QVERIFY(cutoff->value() < 10 && cutoff->value() > 9.99);
+        QTest::keyClick(plot, Qt::Key_Escape);
+        QTest::mouseRelease(plot, Qt::LeftButton, Qt::NoModifier, pos);
+        QCOMPARE(cutoff->value(), before);
+        const QPoint left = pos - QPoint(30, 0);
+        const double delta = 30 * 10.0 / (graph.width() - 1);
+        ready.clear();
+        QTest::mousePress(plot, Qt::LeftButton, Qt::ControlModifier, pos);
+        dragTo(left, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(std::abs(cutoff->value() - before + delta / 10) < 1e-6);
+        QCOMPARE(qRound((cutoff->value() - hpf->value()) * 1e6), qRound((before - bottom) * 1e6));
+        QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty(), 5000);
+        QTest::keyClick(plot, Qt::Key_Escape);
+        QTest::mouseRelease(plot, Qt::LeftButton, Qt::NoModifier, left);
+        QVERIFY(model.isDefault("video_lpf_extra") && model.isDefault("video_hpf_extra"));
+        QCOMPARE(cutoff->value(), before);
+        QCOMPARE(hpf->value(), bottom);
+
+        const QPoint peakPos = pointAt(peak->value());
+        QVERIFY(!peakPos.isNull());
+        const double oldGain = gain->value();
+        QTest::mousePress(plot, Qt::LeftButton, Qt::NoModifier, peakPos);
+        dragTo(peakPos - QPoint(0, 6), Qt::NoModifier);
+        QVERIFY(gain->value() > oldGain);
+        QTest::keyClick(plot, Qt::Key_Escape);
+        QTest::mouseRelease(plot, Qt::LeftButton, Qt::NoModifier, peakPos);
+        QCOMPARE(gain->value(), oldGain);
+
+        const QPoint start = pointAt(before);
+        QVERIFY(!start.isNull());
+        QTest::mousePress(plot, Qt::LeftButton, Qt::NoModifier, start);
+        QTest::mouseRelease(plot, Qt::LeftButton, Qt::NoModifier, start - QPoint(30, 0));
+        QVERIFY(std::abs(cutoff->value() - before + delta) < 1e-6);
+        QCOMPARE(hpf->value(), bottom);
+        auto options = QJsonDocument(model.changedValues("decoder")).toJson(QJsonDocument::Compact);
+        ready.clear();
+        QTRY_VERIFY_WITH_TIMEOUT(engine.spec()->optionsJson() == options && !ready.isEmpty()
+                                 && !engine.seekPending(), 10000);
+        window.close();
+        window.show();
+        QVERIFY(!view->composedImage().isNull());
+        engine.setInput(nullptr, nullptr);
+        QTRY_VERIFY(view->composedImage().isNull());
+    }
+
+    void rfSession()
+    {
+        const QString path = qEnvironmentVariable("TDGUI_SYNTH_SAMPLE");
+        if (!path.endsWith(".u8", Qt::CaseInsensitive))
+            QSKIP("needs $TDGUI_SYNTH_SAMPLE (synthetic PAL VHS capture, u8 20 MHz)");
+        QStandardPaths::setTestModeEnabled(true);
+        QTemporaryDir preferences;
+        QVERIFY(preferences.isValid());
+        const auto format = QSettings::defaultFormat();
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, preferences.path());
+        const auto restore = qScopeGuard([format] { QSettings::setDefaultFormat(format); });
+        MainWindow main;
+        main.show();
+        OpenRequest request;
+        request.path = path;
+        request.format = td::InputFormat::U8;
+        request.rfHz = 20e6;
+        QString error;
+        QVERIFY2(main.openCapture(request, &error, false), qPrintable(error));
+        QTRY_VERIFY_WITH_TIMEOUT(!main.view()->composedImage().isNull() && !main.engine()->seekPending(), 10000);
+        auto *action = main.findChild<QAction *>("tuneRf");
+        QVERIFY(action && action->isEnabled());
+        const auto initial = main.engine()->spec();
+        const auto image = main.view()->composedImage();
+        const auto values = main.settings()->allValues();
+        const auto position = main.engine()->currentFrame()->begin;
+        for (const QString mode : {QString("cancel"), QString("close"), QString("apply")}) {
+            bool opened = false;
+            QObject session;
+            QTimer::singleShot(0, &session, [&] {
+                auto *dialog = main.findChild<RfSpectrumWindow *>();
+                QVERIFY(dialog);
+                auto cleanup = qScopeGuard([&] { dialog->reject(); });
+                auto *cutoff = dialog->findChild<QDoubleSpinBox *>("rf_video_lpf_extra");
+                auto *apply = dialog->findChild<QPushButton *>("rfApply");
+                auto *cancel = dialog->findChild<QPushButton *>("rfCancel");
+                auto *video = dialog->findChild<VideoView *>();
+                QVERIFY(cutoff && apply && cancel && video);
+                opened = true;
+                if (mode == "cancel") {
+                    QTRY_VERIFY_WITH_TIMEOUT(!video->composedImage().isNull(), 10000);
+                    const auto old = video->composedImage();
+                    cutoff->setValue(5.1);
+                    QTRY_VERIFY_WITH_TIMEOUT(video->composedImage() != old, 10000);
+                    auto *next = dialog->findChild<QPushButton *>("rfNext");
+                    QVERIFY(next);
+                    const auto tuned = video->composedImage();
+                    next->click();
+                    QTRY_VERIFY_WITH_TIMEOUT(video->composedImage() != tuned, 10000);
+                    QCOMPARE(main.engine()->currentFrame()->begin, position);
+                } else if (mode == "close") {
+                    cutoff->setValue(15); // invalid at a 20 MS/s capture rate
+                    apply->click();
+                    QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled() && dialog->isVisible(), 5000);
+                } else {
+                    cutoff->setValue(5.25);
+                }
+                QCOMPARE(main.settings()->allValues(), values);
+                QCOMPARE(main.engine()->spec(), initial);
+                QCOMPARE(main.view()->composedImage(), image);
+                cleanup.dismiss();
+                if (mode == "apply") {
+                    QTimer::singleShot(10000, dialog, &QDialog::reject);
+                    apply->click();
+                } else if (mode == "close") {
+                    dialog->close();
+                } else {
+                    cancel->click();
+                }
+            });
+            action->trigger();
+            QVERIFY(opened);
+            if (mode != "apply") {
+                QCOMPARE(main.settings()->allValues(), values);
+                QCOMPARE(main.engine()->spec(), initial);
+                QCOMPARE(main.view()->composedImage(), image);
+                QCOMPARE(main.engine()->currentFrame()->begin, position);
+            }
+        }
+        QCOMPARE(main.settings()->value("video_lpf_extra").toInt(), 5250000);
+        QTRY_VERIFY_WITH_TIMEOUT(!main.engine()->seekPending() && main.view()->composedImage() != image, 10000);
+        QCOMPARE(main.engine()->currentFrame()->begin, position);
+    }
+
     void changedCountAndText()
     {
         SettingsModel m;

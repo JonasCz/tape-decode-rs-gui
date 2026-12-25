@@ -274,6 +274,28 @@ std::shared_ptr<Spec> Spec::create(const SourcePtr &source, const QString &profi
     return s;
 }
 
+RfSpectrum rfSpectrum(const SourcePtr &source, const SpecPtr &spec, quint64 start, QVector<float> cachedRaw)
+{
+    RfSpectrum result;
+    const auto bins = qsizetype(td_rf_bins());
+    const bool reuse = cachedRaw.size() == bins;
+    result.raw = std::move(cachedRaw);
+    result.raw.resize(bins);
+    result.lumaGain.resize(bins);
+    result.burstGain.resize(bins);
+    char *err = nullptr;
+    const int status = td_rf_spectrum(source->handle(), spec->handle(), start,
+                                      reuse ? nullptr : result.raw.data(), result.lumaGain.data(),
+                                      result.burstGain.data(), &err);
+    if (status < 0) {
+        result = {};
+        result.error = takeString(err);
+    } else if (!status) {
+        result.burstGain.clear();
+    }
+    return result;
+}
+
 Spec::~Spec()
 {
     if (m_handle)

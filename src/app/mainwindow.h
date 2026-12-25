@@ -113,6 +113,7 @@ protected:
 private:
     void buildUi();
     void buildMenus();
+    void tuneRf();
     // File ▸ Open: choose an RF capture or project, then openFile().
     void openFileDialog();
     // The Source panel's format or rate changed: (re)open the capture with them.

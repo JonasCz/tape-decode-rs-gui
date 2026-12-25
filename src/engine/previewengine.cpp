@@ -204,6 +204,28 @@ void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
         startWorker();
 }
 
+void PreviewEngine::suspendForTuning(PreviewEngine &preview)
+{
+    stopWorker();
+    preview.setDecodeThreads(m_threads);
+    preview.setConvergeFields(m_convergeFields);
+    preview.setRenderer(m_renderer);
+    preview.setRenderSettings(m_settings);
+    preview.setInput(m_source, m_spec);
+    preview.seek(m_current ? m_current->begin : m_want);
+}
+
+void PreviewEngine::resumeAfterTuning()
+{
+    if (!m_source || !m_spec || m_thread.joinable())
+        return;
+    startWorker();
+    if (seekPending())
+        seek(wantedSample());
+    else if (!atEnd())
+        restartDecodeAhead();
+}
+
 void PreviewEngine::setSpec(td::SpecPtr spec)
 {
     if (!m_thread.joinable()) {

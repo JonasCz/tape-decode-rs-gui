@@ -121,6 +121,13 @@ private:
 };
 using SpecPtr = std::shared_ptr<Spec>;
 
+struct RfSpectrum {
+    QVector<float> raw, lumaGain, burstGain;
+    QString error;
+};
+RfSpectrum rfSpectrum(const SourcePtr &source, const SpecPtr &spec, quint64 start,
+                      QVector<float> cachedRaw = {});
+
 struct DecodeChunk
 {
     QVector<FieldPtr> fields;
