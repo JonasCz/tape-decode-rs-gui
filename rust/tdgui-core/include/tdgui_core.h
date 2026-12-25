@@ -352,6 +352,12 @@ char *td_profile_names(void);
 char *td_profile_defaults_json(const char *profile, char **err_out);
 
 /**
+ * Flatten a tape profile and apply the profile tuning keys from options_json.
+ * Returns a standalone tape-decode profile JSON string or NULL on error.
+ */
+char *td_export_profile_json(const char *profile, const char *options_json, char **err_out);
+
+/**
  * Build a decoder spec. `profile_name_or_path`: an embedded profile name or a
  * path to a profile JSON file. `options_json`: a JSON object of decoder options
  * (keys as in resources/decoder-options.json; missing keys take the

@@ -184,6 +184,15 @@ QByteArray profileDefaultsJson(const QString &profile)
     return out.isEmpty() ? QByteArray("{}") : out;
 }
 
+QByteArray exportProfileJson(const QString &profile, const QByteArray &optionsJson, QString *error)
+{
+    char *err = nullptr;
+    const auto json = takeBytes(td_export_profile_json(profile.toUtf8().constData(), optionsJson.constData(), &err));
+    if (err)
+        *error = takeString(err);
+    return json;
+}
+
 // --- Cancel ---
 
 Cancel::Cancel() : m_handle(td_cancel_new()) {}

@@ -44,7 +44,6 @@ private:
     QPushButton *m_redo;
     void refresh();
     void updateFilters();
-    void savePreset();
     QPushButton *m_apply;
     QTimer m_redecode;
     struct Design {

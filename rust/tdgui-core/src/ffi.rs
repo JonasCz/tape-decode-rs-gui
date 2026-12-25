@@ -575,6 +575,22 @@ pub unsafe extern "C" fn td_profile_defaults_json(
     })
 }
 
+/// Flatten a tape profile and apply the profile tuning keys from options_json.
+/// Returns a standalone tape-decode profile JSON string or NULL on error.
+#[no_mangle]
+pub unsafe extern "C" fn td_export_profile_json(
+    profile: *const c_char,
+    options_json: *const c_char,
+    err_out: *mut *mut c_char,
+) -> *mut c_char {
+    guard(err_out, std::ptr::null_mut(), || {
+        let args = DecodeArgs::from_json(opt_str_arg(options_json, "options_json")?)?;
+        let mut json = crate::spec::load_profile_json(str_arg(profile, "profile")?)?;
+        crate::tuning::apply(&args.tuning, &mut json)?;
+        Ok(string_out(serde_json::to_string_pretty(&json)?))
+    })
+}
+
 /// Build a decoder spec. `profile_name_or_path`: an embedded profile name or a
 /// path to a profile JSON file. `options_json`: a JSON object of decoder options
 /// (keys as in resources/decoder-options.json; missing keys take the

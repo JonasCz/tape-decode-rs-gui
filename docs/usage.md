@@ -204,6 +204,12 @@ one on that the profile does not have needs all of its members. *Sub de-emphasis
 *Sub de-emphasis* option: while it is on (as for S-VHS), that option is greyed out and on; set it to Off to let the
 option decide.
 
+Use *Export RF profile…* in **RF Filter Tuning** or *Preset ▸ Export RF Profile…* to save a standalone
+tape-decode JSON profile. It includes the current filter edits (even before *Apply & Close*) and the other
+*Profile* settings. Inherited values are included, so the original profile file is no longer needed.
+Open it with *Custom Profile File…* or use `tape-decode decode --profile-file tuned.json` with your usual
+capture arguments. Use a preset to keep other settings such as preview and export options.
+
 The settings are named like vhs-decode's parameters, so a vhs-decode parameters file can be applied with *Preset ▸
 Import vhs-decode Parameters…*: the parameters it names (`rf_params` and `sys_params`) are set, the other Profile
 settings go back to *Auto*, a `null` becomes the value that turns that stage off, and parameters without a setting

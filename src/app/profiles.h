@@ -51,6 +51,8 @@ QVector<TapeInfo> formats(const QString &system, const QStringList &ids);
 // when the format could not be kept (empty otherwise).
 QString pickForSystem(const QString &system, const QString &currentId, const QStringList &ids, QString *note = nullptr);
 
+void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings);
+
 // --- Presets ---
 
 struct Preset
@@ -138,7 +140,7 @@ private:
     QString m_tape;
     bool m_modified = false;
     QAction *m_save = nullptr, *m_saveAs = nullptr, *m_delete = nullptr, *m_revert = nullptr, *m_resetAll = nullptr,
-            *m_load = nullptr, *m_export = nullptr, *m_folder = nullptr, *m_importVhs = nullptr;
+            *m_load = nullptr, *m_export = nullptr, *m_folder = nullptr, *m_importVhs = nullptr, *m_exportRf = nullptr;
 };
 
 } // namespace profiles

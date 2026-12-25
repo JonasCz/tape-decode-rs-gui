@@ -35,6 +35,39 @@ class SettingsPanelTest : public QObject
 {
     Q_OBJECT
 private slots:
+    void rfProfileExport()
+    {
+        SettingsModel model;
+        model.loadBuiltinSchemas();
+        model.setValue("video_lpf_extra", 5250000);
+        model.setValue("video_bpf_low", 610000);
+        model.setValue("video_bpf_high", 8000000);
+        model.setValue("video_bpf_order", 4);
+        model.setValue("video_rf_peak_gain", 0);
+        const auto options = QJsonDocument(model.changedValues("decoder")).toJson();
+        QString error;
+        const auto json = td::exportProfileJson("PAL_VHS", options, &error);
+        QVERIFY2(!json.isEmpty(), qPrintable(error));
+        const auto profile = QJsonDocument::fromJson(json).object();
+        QVERIFY(!profile.contains("format") && !profile.contains("tdpreset"));
+        QVERIFY(profile.value("sys_params").isObject());
+        const auto params = profile.value("decoder_params").toObject();
+        QCOMPARE(params.value("video_lpf_extra").toInt(), 5250000);
+        QVERIFY(params.value("video_rf_peak").isNull());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile file(dir.filePath("tuned.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(json), json.size());
+        file.close();
+        const auto defaults = QJsonDocument::fromJson(td::profileDefaultsJson(file.fileName())).object();
+        QCOMPARE(defaults.value("video_bpf_low").toInt(), 610000);
+        QCOMPARE(defaults.value("video_lpf_extra").toInt(), 5250000);
+        QVERIFY(td::exportProfileJson("PAL_SVHS", R"({"video_bpf_high":8000000})", &error).isEmpty());
+        QVERIFY(!error.isEmpty());
+    }
+
     void rfControls()
     {
         SettingsModel model;

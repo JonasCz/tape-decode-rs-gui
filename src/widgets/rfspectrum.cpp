@@ -2,8 +2,6 @@
 
 #include "engine/previewengine.h"
 #include "app/profiles.h"
-#include <QFileDialog>
-#include <QMessageBox>
 #include "settings/settingsmodel.h"
 #include "settings/stageoptions.h"
 #include "widgets/videoview.h"
@@ -698,7 +696,13 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
         }
         recordUndo(before);
     });
-    connect(button(tr("Save preset as…")), &QPushButton::clicked, this, &RfSpectrumWindow::savePreset);
+    auto *exportRf = button(tr("Export RF profile…"));
+    exportRf->setObjectName("rfExportProfile");
+    exportRf->setToolTip(tr("Save these filter edits and other Profile settings as tape-decode JSON"));
+    connect(exportRf, &QPushButton::clicked, this, [this] {
+        if (const auto spec = m_engine->spec())
+            profiles::exportRfProfile(this, spec->profile(), *m_settings);
+    });
     auto *cancel = button(tr("Cancel"));
     cancel->setObjectName("rfCancel");
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
@@ -824,23 +828,6 @@ bool RfSpectrumWindow::eventFilter(QObject *watched, QEvent *event)
         return true;
     }
     return QDialog::eventFilter(watched, event);
-}
-
-void RfSpectrumWindow::savePreset()
-{
-    const auto spec = m_engine->spec();
-    if (!spec)
-        return;
-    const auto path = QFileDialog::getSaveFileName(this, tr("Save RF preview preset"),
-                                                  profiles::presetDir(), tr("Tape Decode preset (*.tdpreset)"));
-    if (path.isEmpty())
-        return;
-    profiles::Preset preset;
-    preset.base = spec->profile();
-    preset.settings = m_settings->presetValues();
-    QString error;
-    if (!profiles::savePresetFile(path, preset, &error))
-        QMessageBox::warning(this, tr("Save RF preview preset"), error);
 }
 
 void RfSpectrumWindow::updateFilters()
