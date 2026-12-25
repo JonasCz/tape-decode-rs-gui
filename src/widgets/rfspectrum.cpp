@@ -894,6 +894,7 @@ void RfSpectrumWindow::hideEvent(QHideEvent *event)
     m_plot->endDrag();
     m_plot->wheelTarget = -1;
     m_video->clearFrame();
+    m_reader.reset();
     m_source.reset();
     m_spec.reset();
     m_plot->data = {};
@@ -923,6 +924,7 @@ void RfSpectrumWindow::refresh()
         m_plot->resetRange();
     }
     if (!source || !spec) {
+        m_reader.reset();
         m_source.reset();
         m_spec.reset();
         m_status->setText(source ? tr("Waiting for a valid decoder profile") : tr("No capture open"));
@@ -935,12 +937,17 @@ void RfSpectrumWindow::refresh()
         m_timer.setInterval(200);
     if (!m_pending && (source != m_source || spec != m_spec || start != m_start)) {
         const bool reuse = source == m_source && start == m_start;
+        if (source != m_source)
+            m_reader = std::make_shared<td::RfReader>(source);
         m_source = source;
         m_spec = spec;
         m_start = start;
         m_pending = true;
-        m_worker.setFuture(QtConcurrent::run(td::rfSpectrum, source, spec, start,
-                                             reuse ? m_plot->data.raw : QVector<float>{}));
+        // The worker retains the session if the dialog closes during a read.
+        m_worker.setFuture(QtConcurrent::run([reader = m_reader, spec, start,
+                                              raw = reuse ? m_plot->data.raw : QVector<float>{}] {
+            return reader->spectrum(spec, start, raw);
+        }));
     }
     if (m_building || m_redecode.isActive())
         m_status->setText(tr("Previewing filter changes…"));

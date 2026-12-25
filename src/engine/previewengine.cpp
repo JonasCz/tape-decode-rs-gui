@@ -31,6 +31,7 @@ constexpr double kNoSignalFields = 8.0;
 constexpr int kConvergeThreads = 2;
 // Fields the worker takes from the decoder at a time.
 constexpr int kChunkFields = 4;
+constexpr int kMinHistory = 10;
 // The read-ahead (the buffer) is at least this long, when the buffer is, so
 // stepping and scrubbing find frames decoded on a machine fast enough to need
 // only a short buffer for playback; and frames on top of what playback needs.
@@ -207,6 +208,12 @@ void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
 void PreviewEngine::suspendForTuning(PreviewEngine &preview)
 {
     stopWorker();
+    // The main cache stays resident. Keep only the playback buffer and a
+    // short stepping history in the temporary engine, with no disk store.
+    CacheConfig cache;
+    cache.ramLimitBytes = 0;
+    preview.setCacheConfig(cache);
+    preview.setBufferSeconds(0.5);
     preview.setDecodeThreads(m_threads);
     preview.setConvergeFields(m_convergeFields);
     preview.setRenderer(m_renderer);
@@ -458,7 +465,10 @@ void PreviewEngine::updateMaxCacheLocked()
 {
     // Follows the read-ahead (the buffer): that, at most 100 frames of history
     // (a frame takes several MB) and some slack.
-    m_maxCache = std::max(160, m_readAhead + std::min(m_readAhead, 100) + 20);
+    if (!m_cacheConfig.disk && m_cacheConfig.ramLimitBytes == 0)
+        m_maxCache = m_readAhead + kChunkFields + 1 + kMinHistory;
+    else
+        m_maxCache = std::max(160, m_readAhead + std::min(m_readAhead, 100) + 20);
 }
 
 void PreviewEngine::setCacheConfig(const CacheConfig &config)
@@ -484,6 +494,7 @@ void PreviewEngine::setCacheConfig(const CacheConfig &config)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_cacheConfig = c;
+        updateMaxCacheLocked();
         if (!c.disk) {
             old = std::move(m_diskStore);
         } else if (newStore) {
@@ -945,7 +956,6 @@ void PreviewEngine::evictLocked()
         const quint64 cur = m_current->begin;
         // 1. History behind the current frame (keep the nearest few for
         //    stepping back), least recently shown first.
-        constexpr int kMinHistory = 10;
         {
             std::vector<It> history;
             for (It it = m_cache.begin(); it != m_cache.end() && it->first < cur; ++it)

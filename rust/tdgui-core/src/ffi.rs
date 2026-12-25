@@ -604,12 +604,41 @@ pub extern "C" fn td_rf_bins() -> usize {
     tape_decode::DecoderSpec::RF_FFT_SIZE / 2 + 1
 }
 
+/// One spectrum session. Use from one thread at a time.
+pub struct td_rf_reader {
+    reader: crate::reader::DecodeReader,
+    rf_hz: f64,
+}
+
+/// Open an independent reader for repeated spectrum measurements.
+#[no_mangle]
+pub unsafe extern "C" fn td_rf_reader_open(
+    source: *const td_source,
+    err_out: *mut *mut c_char,
+) -> *mut td_rf_reader {
+    guard(err_out, std::ptr::null_mut(), || {
+        let source = &handle(source, "source")?.0;
+        Ok(Box::into_raw(Box::new(td_rf_reader {
+            reader: source.open_analysis_reader()?,
+            rf_hz: source.rf_hz,
+        })))
+    })
+}
+
+/// Release the spectrum reader after its last measurement.
+#[no_mangle]
+pub unsafe extern "C" fn td_rf_reader_free(reader: *mut td_rf_reader) {
+    if !reader.is_null() {
+        guard_quiet((), || drop(Box::from_raw(reader)));
+    }
+}
+
 /// Write linear gains and optional raw amplitudes to distinct arrays of
 /// td_rf_bins() floats. Pass NULL for raw to reuse cached input analysis.
 /// Returns -1 on error, 0 for luma only, 1 with a chroma burst path.
 #[no_mangle]
-pub unsafe extern "C" fn td_rf_spectrum(
-    source: *const td_source,
+pub unsafe extern "C" fn td_rf_reader_spectrum(
+    session: *mut td_rf_reader,
     spec: *const td_spec,
     start: u64,
     raw: *mut f32,
@@ -618,14 +647,14 @@ pub unsafe extern "C" fn td_rf_spectrum(
     err_out: *mut *mut c_char,
 ) -> c_int {
     guard(err_out, -1, || {
-        let source = &handle(source, "source")?.0;
+        let session = handle_mut(session, "RF reader")?;
         let spec = &handle(spec, "spec")?.0;
-        if source.rf_hz != spec.rf_hz || luma.is_null() || burst.is_null() {
+        if session.rf_hz != spec.rf_hz || luma.is_null() || burst.is_null() {
             bail!("Invalid RF analysis arguments");
         }
         let bins = td_rf_bins();
         if !raw.is_null() {
-            let mut reader = source.open_reader()?;
+            let reader = &mut session.reader;
             reader.seek_samples(start)?;
             let n = tape_decode::DecoderSpec::RF_FFT_SIZE;
             let mut samples = vec![0.0; (spec.info.rf_samples_per_field as usize).min(8 * n)];

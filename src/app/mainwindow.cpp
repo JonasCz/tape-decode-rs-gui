@@ -2453,7 +2453,7 @@ void MainWindow::tuneRf()
         PreviewEngine preview;
         m_engine->suspendForTuning(preview);
         PlaybackController playback(&preview, m_audio);
-        playback.setBufferSeconds(0.5);
+        playback.setBufferSeconds(preview.bufferSeconds());
         QAction play(icons::play(), tr("Play"));
         connect(&play, &QAction::triggered, &playback, &PlaybackController::toggle);
         connect(&playback, &PlaybackController::stateChanged, &play, [&play](PlaybackController::State state) {

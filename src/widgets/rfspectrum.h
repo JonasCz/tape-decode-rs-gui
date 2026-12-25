@@ -63,6 +63,7 @@ private:
     QLabel *m_status;
     QTimer m_timer;
     QFutureWatcher<td::RfSpectrum> m_worker;
+    std::shared_ptr<td::RfReader> m_reader;
     td::SourcePtr m_source;
     td::SpecPtr m_spec;
     quint64 m_start = 0;

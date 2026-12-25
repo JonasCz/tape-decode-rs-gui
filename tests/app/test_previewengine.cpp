@@ -313,6 +313,39 @@ private slots:
         QVERIFY(e->decodingLumaOnly());
     }
 
+    void tuningKeepsOnlyShortHistory()
+    {
+        auto main = openEngine(3);
+        QVERIFY(main->waitForFrame(30000));
+        const auto original = main->currentFrame();
+        const auto config = main->cacheConfig();
+        {
+            PreviewEngine preview;
+            main->suspendForTuning(preview);
+            QCOMPARE(preview.cacheConfig().ramLimitBytes, qint64(0));
+            QVERIFY(preview.diskCacheDirectory().isEmpty());
+            QVERIFY(preview.waitForFrame(30000));
+            const auto first = preview.currentFrame();
+            int advanced = 0;
+            QElapsedTimer timer;
+            timer.start();
+            while (advanced < 60 && timer.elapsed() < 60000) {
+                if (preview.advanceIfReady())
+                    ++advanced;
+                else
+                    QThread::msleep(2);
+            }
+            QCOMPARE(advanced, 60);
+            // The first frame should be evicted well before the usual 160-frame floor.
+            preview.seek(first->begin);
+            QVERIFY(preview.waitForFrame(30000));
+            QVERIFY(preview.currentFrame()->runId != first->runId);
+        }
+        main->resumeAfterTuning();
+        QCOMPARE(main->currentFrame(), original);
+        QCOMPARE(main->cacheConfig().ramLimitBytes, config.ramLimitBytes);
+    }
+
     // Disk frame cache: frames played past leave memory for the disk store and
     // are read back (same decode run, not decoded again) when seeking back.
     void diskCacheRestoresFrames()

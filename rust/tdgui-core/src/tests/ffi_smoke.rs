@@ -33,7 +33,9 @@ fn rf_spectrum() {
         let mut raw = vec![0.0; td_rf_bins()];
         let mut y = raw.clone();
         let mut c = raw.clone();
-        let status = td_rf_spectrum(src, spec, n as u64, raw.as_mut_ptr(), y.as_mut_ptr(), c.as_mut_ptr(), &mut err);
+        let reader = td_rf_reader_open(src, &mut err);
+        assert!(!reader.is_null(), "{}", take_string(err));
+        let status = td_rf_reader_spectrum(reader, spec, n as u64, raw.as_mut_ptr(), y.as_mut_ptr(), c.as_mut_ptr(), &mut err);
         assert_eq!(status, 1);
         assert!((raw[n / 8] - 0.5).abs() < 0.0001);
         assert!(raw[n / 4] < 0.0001);
@@ -42,11 +44,19 @@ fn rf_spectrum() {
         let opts = CString::new(r#"{"video_lpf_extra":2000000}"#).unwrap();
         let tuned = td_spec_new(src, profile.as_ptr(), opts.as_ptr(), &mut err);
         assert!(!tuned.is_null(), "{}", take_string(err));
-        assert_eq!(td_rf_spectrum(src, tuned, 0, ptr::null_mut(), y.as_mut_ptr(), c.as_mut_ptr(), &mut err), 1);
+        assert_eq!(td_rf_reader_spectrum(reader, tuned, 0, ptr::null_mut(), y.as_mut_ptr(), c.as_mut_ptr(), &mut err), 1);
         assert!(y[n / 8] < old);
+        // The same handle seeks backwards and forwards without reopening the file.
+        td_source_free(src);
+        std::fs::rename(&file, file.with_extension("moved")).unwrap();
+        for (start, amplitude) in [(0, 0.5 * (2.0_f32 / 3.0).sqrt()), (2 * n, 0.5)] {
+            assert_eq!(td_rf_reader_spectrum(reader, tuned, start as u64, raw.as_mut_ptr(),
+                                            y.as_mut_ptr(), c.as_mut_ptr(), &mut err), 1);
+            assert!((raw[n / 8] - amplitude).abs() < 0.0001);
+        }
+        td_rf_reader_free(reader);
         td_spec_free(tuned);
         td_spec_free(spec);
-        td_source_free(src);
     }
 }
 

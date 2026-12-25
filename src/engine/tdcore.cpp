@@ -274,19 +274,32 @@ std::shared_ptr<Spec> Spec::create(const SourcePtr &source, const QString &profi
     return s;
 }
 
-RfSpectrum rfSpectrum(const SourcePtr &source, const SpecPtr &spec, quint64 start, QVector<float> cachedRaw)
+RfReader::~RfReader()
+{
+    if (m_handle)
+        td_rf_reader_free(m_handle);
+}
+
+RfSpectrum RfReader::spectrum(const SpecPtr &spec, quint64 start, QVector<float> cachedRaw)
 {
     RfSpectrum result;
+    char *err = nullptr;
+    // Open on the analysis worker, never on the GUI thread.
+    if (!m_handle)
+        m_handle = td_rf_reader_open(m_source->handle(), &err);
+    if (!m_handle) {
+        result.error = takeString(err);
+        return result;
+    }
     const auto bins = qsizetype(td_rf_bins());
     const bool reuse = cachedRaw.size() == bins;
     result.raw = std::move(cachedRaw);
     result.raw.resize(bins);
     result.lumaGain.resize(bins);
     result.burstGain.resize(bins);
-    char *err = nullptr;
-    const int status = td_rf_spectrum(source->handle(), spec->handle(), start,
-                                      reuse ? nullptr : result.raw.data(), result.lumaGain.data(),
-                                      result.burstGain.data(), &err);
+    const int status = td_rf_reader_spectrum(m_handle, spec->handle(), start,
+                                             reuse ? nullptr : result.raw.data(), result.lumaGain.data(),
+                                             result.burstGain.data(), &err);
     if (status < 0) {
         result = {};
         result.error = takeString(err);

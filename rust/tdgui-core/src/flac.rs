@@ -30,7 +30,13 @@ use frame::FrameDecoder;
 
 /// Decode `source` as a FLAC sample source.
 pub fn open(source: ReadAhead) -> Result<Box<dyn SampleSource>> {
-    Ok(Box::new(FlacSource::new(source)?))
+    Ok(Box::new(FlacSource::new(source, decode_threads())?))
+}
+
+/// Spectrum analysis seeks for each short read. Queue just one job at a
+/// time so the next seek does not discard a playback buffer of decoded FLAC.
+pub fn open_analysis(source: ReadAhead) -> Result<Box<dyn SampleSource>> {
+    Ok(Box::new(FlacSource::new(source, 1)?))
 }
 
 /// Packets decoded as one job: enough that handing a job to a thread costs
@@ -95,7 +101,7 @@ struct FlacSource {
 }
 
 impl FlacSource {
-    fn new(source: ReadAhead) -> Result<Self> {
+    fn new(source: ReadAhead, threads: usize) -> Result<Self> {
         let source = StreamInfoTotalHidden::wrap(Box::new(source))?;
         let mss = MediaSourceStream::new(source, Default::default());
         let reader =
@@ -124,7 +130,7 @@ impl FlacSource {
         }
 
         let spares = SpareBuffers::default();
-        let decoders = (0..decode_threads())
+        let decoders = (0..threads)
             .map(|_| {
                 let (jobs_tx, jobs) = sync_channel(JOBS_IN_FLIGHT_PER_THREAD);
                 let spares = spares.clone();
@@ -152,7 +158,7 @@ impl FlacSource {
     /// Hand jobs to the decode threads until each has its share in flight or
     /// the packets end.
     fn dispatch(&mut self) -> Result<()> {
-        let in_flight = JOBS_IN_FLIGHT_PER_THREAD * self.decoders.len();
+        let in_flight = if self.decoders.len() == 1 { 1 } else { JOBS_IN_FLIGHT_PER_THREAD * self.decoders.len() };
         while !self.packets_ended && self.in_flight.len() < in_flight {
             let mut packets = Vec::with_capacity(PACKETS_PER_JOB);
             while packets.len() < PACKETS_PER_JOB {

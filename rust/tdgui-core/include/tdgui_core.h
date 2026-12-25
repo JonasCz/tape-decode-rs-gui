@@ -55,6 +55,11 @@ typedef struct td_field td_field;
 typedef struct td_hifi td_hifi;
 
 /**
+ * One spectrum session. Use from one thread at a time.
+ */
+typedef struct td_rf_reader td_rf_reader;
+
+/**
  * An RF capture: path, format, rate and length. Immutable; shareable.
  */
 typedef struct td_source td_source;
@@ -366,17 +371,27 @@ struct td_spec *td_spec_new(const struct td_source *source,
 size_t td_rf_bins(void);
 
 /**
+ * Open an independent reader for repeated spectrum measurements.
+ */
+struct td_rf_reader *td_rf_reader_open(const struct td_source *source, char **err_out);
+
+/**
+ * Release the spectrum reader after its last measurement.
+ */
+void td_rf_reader_free(struct td_rf_reader *reader);
+
+/**
  * Write linear gains and optional raw amplitudes to distinct arrays of
  * td_rf_bins() floats. Pass NULL for raw to reuse cached input analysis.
  * Returns -1 on error, 0 for luma only, 1 with a chroma burst path.
  */
-int td_rf_spectrum(const struct td_source *source,
-                   const struct td_spec *spec,
-                   uint64_t start,
-                   float *raw,
-                   float *luma,
-                   float *burst,
-                   char **err_out);
+int td_rf_reader_spectrum(struct td_rf_reader *session,
+                          const struct td_spec *spec,
+                          uint64_t start,
+                          float *raw,
+                          float *luma,
+                          float *burst,
+                          char **err_out);
 
 /**
  * Release a spec.

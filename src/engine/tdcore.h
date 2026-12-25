@@ -7,11 +7,13 @@
 #include <QVector>
 
 #include <memory>
+#include <utility>
 
 #include "engine/fielddata.h"
 
 struct td_source;
 struct td_spec;
+struct td_rf_reader;
 struct td_stream;
 struct td_tbc_writer;
 struct td_cancel;
@@ -125,8 +127,20 @@ struct RfSpectrum {
     QVector<float> raw, lumaGain, burstGain;
     QString error;
 };
-RfSpectrum rfSpectrum(const SourcePtr &source, const SpecPtr &spec, quint64 start,
-                      QVector<float> cachedRaw = {});
+// One per RF window and capture. Only one measurement may run at a time.
+class RfReader
+{
+public:
+    explicit RfReader(SourcePtr source) : m_source(std::move(source)) {}
+    ~RfReader();
+    RfReader(const RfReader &) = delete;
+    RfReader &operator=(const RfReader &) = delete;
+    RfSpectrum spectrum(const SpecPtr &spec, quint64 start, QVector<float> cachedRaw = {});
+
+private:
+    SourcePtr m_source;
+    td_rf_reader *m_handle = nullptr;
+};
 
 struct DecodeChunk
 {
