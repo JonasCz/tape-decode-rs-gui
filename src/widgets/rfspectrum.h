@@ -3,6 +3,7 @@
 #include <QDialog>
 #include <QFutureWatcher>
 #include <QTimer>
+#include <QSet>
 #include <QJsonObject>
 
 #include "engine/tdcore.h"
@@ -44,6 +45,8 @@ private:
     QPushButton *m_redo;
     void refresh();
     void updateFilters();
+    QSet<QString> m_changedKeys;
+    QLabel *m_changeCount;
     QPushButton *m_apply;
     QTimer m_redecode;
     struct Design {

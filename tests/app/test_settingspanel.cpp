@@ -110,6 +110,27 @@ private slots:
         QVERIFY(!td::exportProfileJson(path, cutoff, 40e6, &error).isEmpty());
     }
 
+    void rfOpeningOverride()
+    {
+        SettingsModel model;
+        model.loadBuiltinSchemas();
+        model.setProfileDefaults({{"video_lpf_extra", 6750000}});
+        model.setValue("video_lpf_extra", 6750000);
+        PreviewEngine engine;
+        RfSpectrumWindow window(&engine, &model, nullptr);
+        auto *count = window.findChild<QLabel *>("rfChangeCount");
+        auto *label = window.findChild<QLabel *>("rfLabel_video_lpf_extra");
+        QCOMPARE(count->text(), "0 changed");
+        window.findChild<QPushButton *>("rfReset")->click();
+        QCOMPARE(count->text(), "1 changed");
+        QVERIFY(label->text().endsWith('*'));
+        QVERIFY(label->toolTip().contains("Current: Auto"));
+        QVERIFY(label->toolTip().contains("Difference: +0"));
+        window.findChild<QPushButton *>("rfUndo")->click();
+        QCOMPARE(count->text(), "0 changed");
+        QVERIFY(!label->text().endsWith('*'));
+    }
+
     void rfControls()
     {
         SettingsModel model;
@@ -270,15 +291,19 @@ private slots:
         dragTo(left - QPoint(2, 0), Qt::ControlModifier);
         QTest::mouseRelease(plot, Qt::LeftButton, Qt::ControlModifier, left - QPoint(2, 0));
         QVERIFY(!model.isDefault("video_lpf_extra") && !model.isDefault("video_hpf_extra"));
+        auto *count = window.findChild<QLabel *>("rfChangeCount");
+        QCOMPARE(count->text(), "2 changed");
         const auto linked = model.allValues();
         QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
         QVERIFY(!window.findChild<QPushButton *>("rfUndo")->isEnabled());
         QVERIFY(model.isDefault("video_lpf_extra") && model.isDefault("video_hpf_extra"));
+        QCOMPARE(count->text(), "0 changed");
         QCOMPARE(cutoff->value(), before);
         QCOMPARE(hpf->value(), bottom);
 
         QTest::keyClick(plot, Qt::Key_Y, Qt::ControlModifier);
         QCOMPARE(model.allValues(), linked);
+        QCOMPARE(count->text(), "2 changed");
         QTest::keyClick(plot, Qt::Key_Z, Qt::ControlModifier);
         const QPoint peakPos = pointAt(peak->value());
         QVERIFY(!peakPos.isNull());

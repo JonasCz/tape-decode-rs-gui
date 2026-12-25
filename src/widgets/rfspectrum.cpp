@@ -583,6 +583,8 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     auto *groups = new QHBoxLayout;
     outer->addLayout(groups);
 
+    m_changeCount = new QLabel;
+    m_changeCount->setObjectName("rfChangeCount");
     QHash<QString, QDoubleSpinBox *> fields;
     for (const auto &[title, entries] : rfGroups()) {
         auto *box = new QGroupBox(title);
@@ -606,7 +608,6 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
             spin->setSingleStep(def->step > 0 ? def->step / scale : 1);
             if (!def->unit.isEmpty())
                 spin->setSuffix(scale == 1 ? " " + def->unit : " MHz");
-            spin->setToolTip(def->help);
             auto *revert = new QPushButton(tr("↺"));
             revert->setToolTip(tr("Restore profile value"));
             revert->setAccessibleName(tr("Reset %1").arg(def->label));
@@ -615,12 +616,45 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
             auto *row = new QHBoxLayout;
             row->addWidget(spin, 1);
             row->addWidget(revert);
-            form->addRow(entry.second, row);
-            auto sync = [=] {
+            const QString title = entry.second;
+            auto *label = new QLabel(title);
+            label->setObjectName("rfLabel_" + key);
+            label->setBuddy(spin);
+            form->addRow(label, row);
+            const auto opening = settings->value(key);
+            const auto original = opening.isDouble() ? opening : settings->profileDefault(key);
+            auto sync = [=, this] {
                 QSignalBlocker block(spin);
-                auto value = settings->value(key);
-                if (!value.isDouble())
-                    value = settings->profileDefault(key);
+                const auto stored = settings->value(key);
+                const auto value = stored.isDouble() ? stored : settings->profileDefault(key);
+                const bool changed = stored != opening;
+                if (changed)
+                    m_changedKeys.insert(key);
+                else
+                    m_changedKeys.remove(key);
+                m_changeCount->setText(tr("%1 changed").arg(m_changedKeys.size()));
+                label->setText(changed ? title + " *" : title);
+                const bool dark = palette().color(QPalette::Window).lightness() < 128;
+                label->setStyleSheet(changed ? QString("font-weight: bold; color: %1")
+                                                   .arg(dark ? "#ffc04a" : "#915200") : QString());
+
+                auto number = [spin](double v) {
+                    return spin->locale().toString(v, 'f', spin->decimals()) + spin->suffix();
+                };
+                auto describe = [&](QJsonValue raw, QJsonValue resolved) {
+                    if (!resolved.isDouble())
+                        return tr("Auto");
+                    const auto text = number(resolved.toDouble() / scale);
+                    return raw.isDouble() ? text : tr("Auto (%1)").arg(text);
+                };
+                QString tip = def->help + tr("\nOriginal: %1\nCurrent: %2")
+                                              .arg(describe(opening, original), describe(stored, value));
+                if (original.isDouble() && value.isDouble()) {
+                    const double delta = (value.toDouble() - original.toDouble()) / scale;
+                    tip += tr("\nDifference: %1%2").arg(delta >= 0 ? "+" : "", number(delta));
+                }
+                spin->setToolTip(tip);
+                label->setToolTip(tip);
                 spin->setValue(value.toDouble() / scale);
                 spin->setEnabled(settings->isEnabled(key) && settings->isVisible(key));
                 revert->setEnabled(!settings->isDefault(key));
@@ -713,6 +747,7 @@ RfSpectrumWindow::RfSpectrumWindow(PreviewEngine *engine, SettingsModel *setting
     auto *cancel = button(tr("Cancel"));
     cancel->setObjectName("rfCancel");
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    bar->addWidget(m_changeCount);
     m_apply = button(tr("Apply && Close"));
     m_apply->setObjectName("rfApply");
     connect(m_apply, &QPushButton::clicked, this, [this] {
