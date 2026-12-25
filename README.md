@@ -13,63 +13,12 @@ A more useful GUI for videotape decoding, based on [a my own performance optimiz
 * Seekable preview through the input file, with audio, scopes, different display modes (fields/frame/full/active), realtime preview playback (if your computer is fast enough, otherwise playback with configurable pre-buffer)
 * Synced audio during preview, with waveform display, baseband, or hifi (hifi decoding **not tested**).
 * Live preview of settings changes, exposes all settings from tape-decode-rs / some settings for export.
+* Tune RF filters in **View → RF Spectrum** with live video preview and export the settings as a tape-decode JSON profile.
 * Profiles/presets, including bundled ones from tape-decode-rs and saving custom settings as presets.
 * Chroma decoders from tbc-tools
 * Timeline, with scrub, click, setting in and out points.
 * Export (FFV1, ProRes, ... most of what tbc-video-export had, this has too.). This tool isn't intended to produce or consume .tbc files, it's direct RF -> video file.
 * Job queue for multiple exports
-
-## RF Spectrum
-
-Open a capture, then choose **View → RF Spectrum…**. The main preview pauses
-on its current frame. The RF window starts at that position with a copy of
-your settings. Press **Left** or **Right** to pause RF playback and step one
-frame backward or forward. While editing a number, the arrows move the text
-cursor. Click the preview to resume frame navigation. Hover over the graph
-to read frequency, raw amplitude and luma gain.
-
-Hover over the **RF peak** point or the nearby luma response curve, or drag
-the peak, and scroll up to increase Q (narrower) or down to decrease Q
-(wider). **Ctrl+wheel** adjusts gain. Hold **Shift** for one-tenth steps.
-The readout shows the decoder’s Q and bandwidth in MHz. Wheel changes during
-a drag belong to the same undo step.
-
-Hover over a **cutoff point** and scroll up or down to change the filter
-order by one per notch. Both edges of a luma or chroma bandpass share an
-order. The extra RF high-pass and low-pass have independent orders.
-Elsewhere the wheel zooms around the pointer. Double-click empty space to
-restore the full band.
-
-Drag a point horizontally to tune its frequency. Hover to identify the filter.
-Hold **Shift** for one-tenth speed or **Ctrl** when grabbing an edge to move
-both edges together. Drag the peaking point vertically to change gain. Press
-**Esc** during a drag to restore the previous settings. Points appear for
-active filters whose response curves are visible.
-
-Use **Ctrl+Z** or **Undo** to reverse up to 100 edits in the current RF
-window. Each drag, numeric change or reset counts as one edit, even when
-it changes both edges of a band. Use **Ctrl+Y** or **Redo** to reapply an
-undone edit. Both actions refresh the RF preview. Making a new edit clears
-the redo history.
-
-You can also edit the bandpass, extra cutoffs, peaking or chroma burst filters in MHz.
-The RF picture refreshes after a short pause. Use the arrow beside a control
-to restore its profile value. **Save preset as…** writes a separate preset
-file without changing the main settings.
-
-**Apply & Close** validates the filters and updates the main preview at its
-original position. RF settings apply to exports of this capture. A fresh
-launch or a different capture uses the selected preset’s RF values or the
-tape profile defaults. Saved and auto-restored projects keep their own RF
-settings. **Cancel**,
-**Esc** outside a drag, or closing the window discards the edits. Any preset
-files you explicitly saved are kept.
-
-The raw trace shows one-sided amplitudes in dBFS, averaged in power across
-up to eight 32,768-sample Hann windows starting at the displayed frame.
-Filter curves show gain in dB. Luma RF and Burst RF estimate the filtered
-spectrum by applying the decoder's static gains to the raw bins. Adaptive
-high boost is excluded. Burst traces are available for colour-under profiles.
 
 ## Install:
 
