@@ -7,11 +7,13 @@
 #include <QVector>
 
 #include <memory>
+#include <utility>
 
 #include "engine/fielddata.h"
 
 struct td_source;
 struct td_spec;
+struct td_rf_reader;
 struct td_stream;
 struct td_tbc_writer;
 struct td_cancel;
@@ -54,6 +56,7 @@ QString coreVersion();
 QStringList profileNames();
 // Resolved option defaults of a profile, as a JSON object string (may be "{}").
 QByteArray profileDefaultsJson(const QString &profile);
+QByteArray exportProfileJson(const QString &profile, const QByteArray &optionsJson, double rfHz, QString *error);
 
 // Thread-safe cancellation flag shared with the Rust core. Triggering it stops
 // the streams opened with it, for good, without waiting for them.
@@ -120,6 +123,25 @@ private:
     QByteArray m_options;
 };
 using SpecPtr = std::shared_ptr<Spec>;
+
+struct RfSpectrum {
+    QVector<float> raw, lumaGain, burstGain;
+    QString error;
+};
+// One per RF window and capture. Only one measurement may run at a time.
+class RfReader
+{
+public:
+    explicit RfReader(SourcePtr source) : m_source(std::move(source)) {}
+    ~RfReader();
+    RfReader(const RfReader &) = delete;
+    RfReader &operator=(const RfReader &) = delete;
+    RfSpectrum spectrum(const SpecPtr &spec, quint64 start, QVector<float> cachedRaw = {});
+
+private:
+    SourcePtr m_source;
+    td_rf_reader *m_handle = nullptr;
+};
 
 struct DecodeChunk
 {

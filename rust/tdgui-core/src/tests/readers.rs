@@ -149,6 +149,16 @@ fn flac_misrc_untagged_ffmpeg() {
     assert!(got == expected, "untagged FLAC: full read differs");
     check_seeks(&source, &expected);
 
+    let mut analysis = source.open_analysis_reader().unwrap();
+    let mut block = vec![0.0; 8 * 32768];
+    for start in [500_000, 12_345, n - 4000, 0] {
+        analysis.seek_samples(start as u64).unwrap();
+        let count = analysis.read(&mut block).unwrap();
+        assert_eq!(count, block.len().min(n - start));
+        assert_eq!(&block[..count], &expected[start..start + count]);
+    }
+    drop(analysis);
+
     // Finalized STREAMINFO (total / 1000) without the tags.
     let misrc = dir.join("misrc.flac");
     std::fs::copy(&flac, &misrc).unwrap();

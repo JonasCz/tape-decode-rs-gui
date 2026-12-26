@@ -575,6 +575,25 @@ pub unsafe extern "C" fn td_profile_defaults_json(
     })
 }
 
+/// Flatten a tape profile and apply the profile tuning keys from options_json.
+/// Validate at the input sample rate before returning standalone JSON or NULL on error.
+#[no_mangle]
+pub unsafe extern "C" fn td_export_validated_profile_json(
+    profile: *const c_char,
+    options_json: *const c_char,
+    rf_hz: f64,
+    err_out: *mut *mut c_char,
+) -> *mut c_char {
+    guard(err_out, std::ptr::null_mut(), || {
+        let args = DecodeArgs::from_json(opt_str_arg(options_json, "options_json")?)?;
+        let mut json = crate::spec::load_profile_json(str_arg(profile, "profile")?)?;
+        let tuned = crate::tuning::apply(&args.tuning, &mut json)?;
+        let request = crate::request::build_request(&args, tuned, rf_hz / 1e6);
+        tape_decode::DecoderSpec::new(&request).context("invalid decoder settings")?;
+        Ok(string_out(serde_json::to_string_pretty(&json)?))
+    })
+}
+
 /// Build a decoder spec. `profile_name_or_path`: an embedded profile name or a
 /// path to a profile JSON file. `options_json`: a JSON object of decoder options
 /// (keys as in resources/decoder-options.json; missing keys take the
@@ -595,6 +614,79 @@ pub unsafe extern "C" fn td_spec_new(
         let options = opt_str_arg(options_json, "options_json")?;
         let spec = Spec::new(&source.0, profile, options)?;
         Ok(Box::into_raw(Box::new(td_spec(Arc::new(spec)))))
+    })
+}
+
+/// Number of one-sided bins (including DC and Nyquist) per RF trace.
+#[no_mangle]
+pub extern "C" fn td_rf_bins() -> usize {
+    tape_decode::DecoderSpec::RF_FFT_SIZE / 2 + 1
+}
+
+/// One spectrum session. Use from one thread at a time.
+pub struct td_rf_reader {
+    reader: crate::reader::DecodeReader,
+    rf_hz: f64,
+}
+
+/// Open an independent reader for repeated spectrum measurements.
+#[no_mangle]
+pub unsafe extern "C" fn td_rf_reader_open(
+    source: *const td_source,
+    err_out: *mut *mut c_char,
+) -> *mut td_rf_reader {
+    guard(err_out, std::ptr::null_mut(), || {
+        let source = &handle(source, "source")?.0;
+        Ok(Box::into_raw(Box::new(td_rf_reader {
+            reader: source.open_analysis_reader()?,
+            rf_hz: source.rf_hz,
+        })))
+    })
+}
+
+/// Release the spectrum reader after its last measurement.
+#[no_mangle]
+pub unsafe extern "C" fn td_rf_reader_free(reader: *mut td_rf_reader) {
+    if !reader.is_null() {
+        guard_quiet((), || drop(Box::from_raw(reader)));
+    }
+}
+
+/// Write linear gains and optional raw amplitudes to distinct arrays of
+/// td_rf_bins() floats. Pass NULL for raw to reuse cached input analysis.
+/// Returns -1 on error, 0 for luma only, 1 with a chroma burst path.
+#[no_mangle]
+pub unsafe extern "C" fn td_rf_reader_spectrum(
+    session: *mut td_rf_reader,
+    spec: *const td_spec,
+    start: u64,
+    raw: *mut f32,
+    luma: *mut f32,
+    burst: *mut f32,
+    err_out: *mut *mut c_char,
+) -> c_int {
+    guard(err_out, -1, || {
+        let session = handle_mut(session, "RF reader")?;
+        let spec = &handle(spec, "spec")?.0;
+        if session.rf_hz != spec.rf_hz || luma.is_null() || burst.is_null() {
+            bail!("Invalid RF analysis arguments");
+        }
+        let bins = td_rf_bins();
+        if !raw.is_null() {
+            let reader = &mut session.reader;
+            reader.seek_samples(start)?;
+            let n = tape_decode::DecoderSpec::RF_FFT_SIZE;
+            let mut samples = vec![0.0; (spec.info.rf_samples_per_field as usize).min(8 * n)];
+            let count = reader.read(&mut samples)?;
+            if count < 32 {
+                bail!("Not enough RF samples at this position");
+            }
+            spec.spec.rf_amplitudes(&samples[..count], std::slice::from_raw_parts_mut(raw, bins));
+        }
+        Ok(spec.spec.rf_gains(
+            std::slice::from_raw_parts_mut(luma, bins),
+            std::slice::from_raw_parts_mut(burst, bins),
+        ) as c_int)
     })
 }
 

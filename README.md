@@ -13,6 +13,7 @@ A more useful GUI for videotape decoding, based on [a my own performance optimiz
 * Seekable preview through the input file, with audio, scopes, different display modes (fields/frame/full/active), realtime preview playback (if your computer is fast enough, otherwise playback with configurable pre-buffer)
 * Synced audio during preview, with waveform display, baseband, or hifi (hifi decoding **not tested**).
 * Live preview of settings changes, exposes all settings from tape-decode-rs / some settings for export.
+* Tune RF filters in **View → RF Spectrum** with live video preview and export the settings as a tape-decode JSON profile.
 * Profiles/presets, including bundled ones from tape-decode-rs and saving custom settings as presets.
 * Chroma decoders from tbc-tools
 * Timeline, with scrub, click, setting in and out points.

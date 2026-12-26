@@ -48,6 +48,7 @@
 #include <QToolButton>
 #include "engine/previewengine.h"
 #include "widgets/scopes.h"
+#include "widgets/rfspectrum.h"
 #include "widgets/timeline.h"
 #include "widgets/videoview.h"
 #include "widgets/busyspinner.h"
@@ -193,7 +194,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_restoring = false;
     m_playback->setBufferSeconds(m_settings->value(QStringLiteral("playback_buffer_seconds")).toDouble());
     applyFrameCache();
-    applyPreviewLook();
+    m_view->applyPreviewLook(*m_settings);
     // The tape profile ("profile/tape"; formerly "profile/last", which could
     // name a user profile, now a preset) and the preset.
     const QString legacyProfile = s.value(QStringLiteral("profile/last")).toString();
@@ -211,6 +212,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     m_sourcePanel->setTapeProfile(tape);
     m_presets->setTapeProfile(tape);
     m_presets->restore(legacyProfile);
+    // Older builds stored capture-specific RF values in settings/last.
+    m_settings->setValues(rfDefaults());
+    m_respecTimer.stop();
     updateProfileDefaults();
     updateExportChoices();
     m_rememberTimer.setSingleShot(true);
@@ -320,6 +324,10 @@ void MainWindow::buildUi()
     m_settingsPanel->addFilterAction(resetAll);
     m_settingsDock->setWidget(m_settingsPanel);
     connect(m_sourcePanel, &SourcePanel::tapeProfileChosen, this, &MainWindow::selectProfile);
+    connect(m_presets, &profiles::PresetController::exportRfRequested, this, [this] {
+        const auto source = m_engine->source();
+        profiles::exportRfProfile(this, m_open.profile, *m_settings, source ? source->rfHz() : m_sourcePanel->rfHz());
+    });
     connect(m_presets, &profiles::PresetController::tapeProfileRequested, this, &MainWindow::selectProfile);
     connect(m_presets, &profiles::PresetController::message, this, [this](const QString &text) { showStatus(text, 5000); });
     connect(m_presets, &profiles::PresetController::stateChanged, this, &MainWindow::updateWindowTitle);
@@ -511,17 +519,7 @@ void MainWindow::buildMenus()
     m_recentMenu = file->addMenu(tr("Open &Recent"));
     connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentMenu);
     file->addSeparator();
-    file->addAction(act(none, tr("&Save Project"), {QKeySequence::Save}, tr("Save the project (next to the capture unless saved under another name; Preferences can save it automatically)"), true,
-                        [this] {
-                            QString err;
-                            if (m_projectPath.isEmpty())
-                                return;
-                            if (saveProject(m_projectPath, &err))
-                                showStatus(tr("Saved %1").arg(QFileInfo(m_projectPath).fileName()), 4000, m_projectPath);
-                            else
-                                QMessageBox::critical(this, tr("Save Project"), err);
-                        }));
-    file->addAction(act(none, tr("Save Project &As…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_S}, tr("Save the project under a new name"), true, [this] {
+    const auto saveAs = [this] {
         const QString f = QFileDialog::getSaveFileName(this, tr("Save Project As"), m_projectPath, tr("Tape-decode GUI projects (*.tdproj)"));
         QString err;
         if (f.isEmpty())
@@ -533,7 +531,20 @@ void MainWindow::buildMenus()
         } else {
             QMessageBox::critical(this, tr("Save Project As"), err);
         }
-    }));
+    };
+    file->addAction(act(none, tr("&Save Project"), {QKeySequence::Save}, tr("Save the project (next to the capture unless saved under another name; Preferences can save it automatically)"), true,
+                        [this, saveAs] {
+                            QString err;
+                            if (m_projectPath.isEmpty()) {
+                                saveAs();
+                                return;
+                            }
+                            if (saveProject(m_projectPath, &err))
+                                showStatus(tr("Saved %1").arg(QFileInfo(m_projectPath).fileName()), 4000, m_projectPath);
+                            else
+                                QMessageBox::critical(this, tr("Save Project"), err);
+                        }));
+    file->addAction(act(none, tr("Save Project &As…"), {Qt::CTRL | Qt::SHIFT | Qt::Key_S}, tr("Save the project under a new name"), true, saveAs));
     file->addAction(act(none, tr("&Close Capture"), {QKeySequence::Close}, tr("Close the RF capture"), true,
                         [this] { closeCapture(); }));
     file->addSeparator();
@@ -880,6 +891,10 @@ void MainWindow::buildMenus()
     m_timeline->setCommandActions({setIn, setOut, clearIo /*, marker, removeMarker*/});
     view->addSeparator();
     view->addActions({showSettings, showScopes, showTimeline});
+    auto *rf = act(none, tr("RF Spectrum…"), {}, tr("Preview RF filters before applying them"), true,
+                   [this] { tuneRf(); });
+    rf->setObjectName("tuneRf");
+    view->addAction(rf);
     view->addSeparator();
     // Picture-only full screen; the keys keep working (every menu action is also on the window, below).
     QList<QKeySequence> fullKeys{Qt::Key_F11};
@@ -1019,7 +1034,12 @@ void MainWindow::openFile(const QString &path, const QString &sidecar, const QSt
         r.hifi << h; // (no rate given: open without the HiFi track)
     QSettings().setValue(QStringLiteral("open/dir"), QFileInfo(path).absolutePath());
     QString error;
-    if (!openCapture(r, &error)) {
+    if (!openCaptureImpl(r, &error, RestoreMode::Interactive)) {
+        if (error.isEmpty()) { // Cancelled recovery. Keep the current capture.
+            if (m_engine->source())
+                m_sourcePanel->setInput(m_open.path, m_open.format, m_open.rfHz);
+            return;
+        }
         closeCapture();
         m_sourcePanel->setInput(path, g.format, g.rfHz); // (closeCapture cleared it) correct and retry from there
         m_sourcePanel->setHint(hint);
@@ -1047,9 +1067,9 @@ void MainWindow::applySourceInput()
             r.profile = m_open.profile;
             r.sidecar = captureguess::guessSidecar(path);
             QString error;
-            if (openCapture(r, &error)) {
+            if (openCaptureImpl(r, &error, RestoreMode::Interactive)) {
                 m_sourcePanel->rememberInput();
-            } else {
+            } else if (!error.isEmpty()) {
                 reportError(error);
                 m_view->setMessage(tr("%1\nCheck the input format, sample rate and tape profile in the Source panel.").arg(error),
                                    tr("Show the source options"));
@@ -1246,10 +1266,27 @@ void MainWindow::updateExportChoices()
     //     false);
 }
 
+QJsonObject MainWindow::rfDefaults() const
+{
+    const auto saved = m_presets->savedSettings();
+    QJsonObject changes;
+    for (const auto &key : RfSpectrumWindow::filterKeys()) {
+        if (const auto *def = m_settings->def(key)) {
+            const auto value = saved.contains(key) ? saved.value(key) : def->def;
+            if (value != m_settings->value(key))
+                changes.insert(key, value);
+        }
+    }
+    return changes;
+}
+
 void MainWindow::rememberSettings()
 {
     QSettings s;
-    s.setValue(QStringLiteral("settings/last"), QJsonDocument(m_settings->presetValues()).toJson(QJsonDocument::Compact));
+    auto last = m_settings->presetValues();
+    for (const auto &key : RfSpectrumWindow::filterKeys())
+        last.remove(key);
+    s.setValue(QStringLiteral("settings/last"), QJsonDocument(last).toJson(QJsonDocument::Compact));
     s.setValue(QStringLiteral("preferences/machine"), QJsonDocument(m_settings->machineValues()).toJson(QJsonDocument::Compact));
 }
 
@@ -1356,6 +1393,8 @@ void MainWindow::closeCapture()
     m_projectPath.clear();
     const QString profile = m_open.profile;
     m_open = OpenRequest();
+    m_settings->setValues(rfDefaults());
+    m_respecTimer.stop();
     m_open.profile = profile;
     m_bufferText.clear();
     m_sourcePanel->setInput(QString(), m_sourcePanel->format(), m_sourcePanel->rfHz());
@@ -1950,6 +1989,12 @@ void MainWindow::dropEvent(QDropEvent *event)
 
 bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool resumeAutoSave)
 {
+    return openCaptureImpl(request, error, resumeAutoSave ? RestoreMode::Restore : RestoreMode::Skip);
+}
+
+bool MainWindow::openCaptureImpl(const OpenRequest &request, QString *error, RestoreMode mode, const Project *project)
+{
+    const bool resumeAutoSave = mode != RestoreMode::Skip;
     QString err;
     td::SourcePtr source = td::Source::open(request.path, request.format, request.rfHz, &err);
     if (!source) {
@@ -1957,15 +2002,63 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
             *error = tr("Cannot open %1: %2").arg(request.path, err);
         return false;
     }
-    if (request.optionsJson.size() > 2)
-        m_settings->setValues(QJsonDocument::fromJson(request.optionsJson).object());
-    const QByteArray options = QJsonDocument(m_settings->changedValues(QStringLiteral("decoder"))).toJson(QJsonDocument::Compact);
+    // A matching project owns the full settings snapshot. Validate it before
+    // changing the current capture, even if the selected preset cannot open this file.
+    const QString autoPath = Project::autoSavePath(request.path);
+    Project saved;
+    const bool hasAutoSave = resumeAutoSave && QFileInfo::exists(autoPath);
+    if (hasAutoSave && Project::load(autoPath, &saved, nullptr)
+        && QFileInfo(saved.rfPath) == QFileInfo(request.path) && saved.profile == request.profile) {
+        adaptProjectToInput(&saved, request.format, request.rfHz);
+        project = &saved;
+    }
+    auto changes = project ? project->settings : QJsonDocument::fromJson(request.optionsJson).object();
+    if (!project && m_engine->source() && QFileInfo(request.path) != QFileInfo(m_open.path)) {
+        const auto defaults = rfDefaults();
+        for (auto it = defaults.begin(); it != defaults.end(); ++it)
+            if (!changes.contains(it.key()))
+                changes.insert(it.key(), it.value());
+    }
+    auto decoder = m_settings->changedValues(QStringLiteral("decoder"));
+    if (project || !changes.isEmpty()) {
+        SettingsModel candidate;
+        candidate.loadBuiltinSchemas();
+        if (!project)
+            candidate.setValues(m_settings->allValues());
+        candidate.setValues(changes);
+        decoder = candidate.changedValues(QStringLiteral("decoder"));
+    }
+    const QByteArray options = QJsonDocument(decoder).toJson(QJsonDocument::Compact);
     td::SpecPtr spec = td::Spec::create(source, request.profile, options, &err);
     if (!spec) {
+        if (mode == RestoreMode::Interactive && project == &saved) {
+            const auto answer = QMessageBox::question(
+                this, tr("Cannot restore project"),
+                tr("Cannot restore %1.\n%2\n\nOpen the capture without the saved project? "
+                   "Automatic saving will pause until you save under a new name.").arg(autoPath, err),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (answer != QMessageBox::Yes) {
+                if (error)
+                    error->clear();
+                return false;
+            }
+            if (!openCaptureImpl(request, error, RestoreMode::Skip))
+                return false;
+            // Keep the rejected project safe from both autosave and Ctrl+S.
+            m_projectPath.clear();
+            return true;
+        }
         if (error)
             *error = tr("Cannot build decoder for profile %1: %2").arg(request.profile, err);
         return false;
     }
+    if (project) {
+        m_restoring = true;
+        m_settings->resetAll();
+    }
+    if (!changes.isEmpty())
+        m_settings->setValues(changes);
+    m_respecTimer.stop();
     const QString sourceWarnings = source->warnings();
     if (!sourceWarnings.isEmpty())
         reportError(tr("%1: %2").arg(QFileInfo(request.path).fileName(),
@@ -2004,18 +2097,13 @@ bool MainWindow::openCapture(const OpenRequest &request, QString *error, bool re
     }
     checkTracks();
     updateSourceState();
-    // Resume an existing (auto-saved) project for this capture.
-    m_projectPath = Project::autoSavePath(request.path);
-    Project saved;
-    if (!resumeAutoSave) {
-        seekTo(0);
-    } else if (QFileInfo::exists(m_projectPath) && Project::load(m_projectPath, &saved, nullptr)
-        && QFileInfo(saved.rfPath) == QFileInfo(request.path) && saved.profile == request.profile) {
-        adaptProjectToInput(&saved, request.format, request.rfHz); // opened with other options than last time
-        applyProjectState(saved);
-        showStatus(tr("Restored the project %1").arg(QFileInfo(m_projectPath).fileName()), 8000, m_projectPath);
+    m_projectPath = autoPath;
+    if (project) {
+        applyProjectState(*project);
+        if (resumeAutoSave)
+            showStatus(tr("Restored the project %1").arg(QFileInfo(autoPath).fileName()), 8000, autoPath);
     } else {
-        if (QFileInfo::exists(m_projectPath) && saved.profile != request.profile)
+        if (hasAutoSave && saved.profile != request.profile)
             showStatus(tr("Project %1 uses profile %2; not restored").arg(QFileInfo(m_projectPath).fileName(), saved.profile),
                        15000, m_projectPath);
         seekTo(0);
@@ -2077,14 +2165,9 @@ bool MainWindow::openProject(const QString &path, QString *error)
     }
     r.rfHz = p.rfHz;
     r.profile = p.profile;
-    m_restoring = true;
-    m_settings->resetAll();
-    m_settings->setValues(p.settings);
-    m_restoring = false;
-    if (!openCapture(r, error))
+    if (!openCaptureImpl(r, error, RestoreMode::Skip, &p))
         return false;
     m_projectPath = path;
-    applyProjectState(p);
     addRecent(path);
     updateWindowTitle();
     return true;
@@ -2093,12 +2176,6 @@ bool MainWindow::openProject(const QString &path, QString *error)
 void MainWindow::applyProjectState(const Project &p)
 {
     m_restoring = true;
-    if (m_settings->allValues() != p.settings) {
-        m_settings->resetAll();
-        m_settings->setValues(p.settings);
-        m_respecTimer.stop();
-        rebuildSpec();
-    }
     m_audio->clearTracks();
     for (const ProjectTrack &t : p.tracks) {
         QString err;
@@ -2167,7 +2244,7 @@ void MainWindow::requestSeek(quint64 sample)
 void MainWindow::onFrame(const FramePtr &frame, const QImage &image)
 {
     m_frame = frame;
-    m_view->setFrame(frame, image, previewParams());
+    m_view->setFrame(frame, image, stageoptions::previewParams(*m_settings, m_engine->videoParams()));
     {
         // Pre-scaled for the view by the engine's render threads, if ready.
         quint64 serial = 0;
@@ -2337,7 +2414,7 @@ void MainWindow::updateScopes()
     ScopeInput in;
     in.frame = m_frame;
     in.rgb = m_image;
-    in.params = previewParams();
+    in.params = stageoptions::previewParams(*m_settings, m_engine->videoParams());
     m_scopes->setInput(in); // only the shown scopes compute; the others catch up when shown
 }
 
@@ -2355,7 +2432,7 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
     if (exportOf.contains(key) && !m_restoring && !m_settings->isApplyingMany())
         m_settings->setValue(exportOf.value(key), m_settings->value(key));
     if (key == QLatin1String("preview_anamorphic") || key == QLatin1String("preview_black_level")) {
-        applyPreviewLook();
+        m_view->applyPreviewLook(*m_settings);
         return;
     }
     if (consumer == QLatin1String("decoder"))
@@ -2373,13 +2450,6 @@ void MainWindow::onSettingChanged(const QString &key, const QString &consumer)
         applyFrameCache(); // at startup: once, after all are restored
 }
 
-void MainWindow::applyPreviewLook()
-{
-    m_view->setWidescreen(m_settings->flag(QStringLiteral("preview_anamorphic")));
-    const QString black = m_settings->value(QStringLiteral("preview_black_level")).toString();
-    m_view->setBlackLevel(black == QLatin1String("auto") ? 0 : black.toInt());
-}
-
 void MainWindow::applyFrameCache()
 {
     PreviewEngine::CacheConfig c;
@@ -2388,6 +2458,62 @@ void MainWindow::applyFrameCache()
     c.ramLimitBytes = qint64(m_settings->value(QStringLiteral("frame_cache_ram_mb")).toInt()) << 20;
     c.diskLimitBytes = qint64(m_settings->value(QStringLiteral("frame_cache_disk_mb")).toInt()) << 20;
     m_engine->setCacheConfig(c);
+}
+
+void MainWindow::tuneRf()
+{
+    const auto original = m_engine->spec();
+    if (!original || m_respecTimer.isActive() || m_specWatcher.isRunning() || m_specPending
+        || original->profile() != m_open.profile
+        || QJsonDocument::fromJson(original->optionsJson()).object() != m_settings->changedValues("decoder")) {
+        showStatus(tr("RF tuning needs a valid decoder. Wait for pending changes or check the settings."), 5000);
+        return;
+    }
+    m_playback->stop();
+    m_seekTimer.stop();
+    m_seekPending = false;
+    SettingsModel draft;
+    draft.loadBuiltinSchemas();
+    draft.setValues(m_settings->allValues());
+    draft.setContext(m_settings->system(), original->videoParams().colorSystem.toUpper() != "MONOCHROME");
+    draft.setProfileDefaults(m_settings->profileDefaults());
+
+    td::SpecPtr accepted;
+    {
+        PreviewEngine preview;
+        m_engine->suspendForTuning(preview);
+        PlaybackController playback(&preview, m_audio);
+        playback.setBufferSeconds(preview.bufferSeconds());
+        QAction play(icons::play(), tr("Play"));
+        connect(&play, &QAction::triggered, &playback, &PlaybackController::toggle);
+        connect(&playback, &PlaybackController::stateChanged, &play, [&play](PlaybackController::State state) {
+            const bool stopped = state == PlaybackController::State::Stopped;
+            play.setIcon(stopped ? icons::play() : icons::pause());
+            play.setText(stopped ? tr("Play") : tr("Pause"));
+        });
+        RfSpectrumWindow dialog(&preview, &draft, this, &play);
+        connect(&playback, &PlaybackController::stateChanged, &dialog, [&dialog](PlaybackController::State state) {
+            dialog.setPlaying(state != PlaybackController::State::Stopped);
+        });
+        connect(&dialog, &RfSpectrumWindow::pauseRequested, &playback, &PlaybackController::stop);
+        if (dialog.exec() == QDialog::Accepted)
+            accepted = dialog.acceptedSpec();
+        playback.stop();
+    } // Stop temporary workers before handing the decoder back to the main preview.
+
+    if (!accepted || accepted->optionsJson() == original->optionsJson()) {
+        m_engine->resumeAfterTuning();
+        return;
+    }
+    // Include explicit resets to profile defaults. No draft edit reaches
+    // presets, autosave, export or the main picture before acceptance.
+    QJsonObject changes;
+    for (const auto &key : RfSpectrumWindow::filterKeys())
+        if (draft.value(key) != m_settings->value(key))
+            changes.insert(key, draft.value(key));
+    m_settings->setValues(changes);
+    m_respecTimer.stop();
+    applySpec(accepted, accepted->optionsJson());
 }
 
 void MainWindow::rebuildSpec()
@@ -2449,17 +2575,6 @@ void MainWindow::applyDecodeThreads()
 {
     m_engine->setDecodeThreads(m_settings->value(QStringLiteral("decode_threads")).toInt());
     m_engine->setConvergeFields(m_settings->value(QStringLiteral("preview_converge_fields")).toInt());
-}
-
-// The capture's video parameters as the preview shows them: the active area
-// moved by the Framing setting, as the chroma stage moves it, so the view's
-// active-area crop and guides and the scopes follow it.
-VideoParams MainWindow::previewParams() const
-{
-    const VideoParams vp = m_engine->videoParams();
-    if (!vp.isValid() || m_settings->flag(QStringLiteral("full_frame")))
-        return vp;
-    return ChromaStage::withActiveAreaShift(vp, m_settings->value(QStringLiteral("active_area_shift")).toInt());
 }
 
 void MainWindow::updateRenderer()

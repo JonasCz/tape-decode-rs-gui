@@ -21,6 +21,7 @@
 
 #include <algorithm>
 
+#include "engine/tdcore.h"
 #include "settings/settingsmodel.h"
 
 namespace profiles {
@@ -414,6 +415,8 @@ PresetController::PresetController(SettingsModel *model, QWidget *window) : QObj
                               "tracks and Preferences are kept)"));
     m_load = add(tr("Load Preset from File…"), &PresetController::loadFromFile);
     m_export = add(tr("Export Preset to File…"), &PresetController::exportToFile);
+    m_exportRf = add(tr("Export RF Profile…"), &PresetController::exportRfRequested);
+    m_exportRf->setToolTip(tr("Save the tape profile with current Profile settings as tape-decode JSON"));
     m_importVhs = add(tr("Import vhs-decode Parameters…"), &PresetController::importVhsDecodeParams);
     m_importVhs->setToolTip(tr("Set the Profile settings from a vhs-decode parameters file (its rf_params and "
                                "sys_params); the tape profile is kept"));
@@ -437,6 +440,7 @@ void PresetController::populateMenu(QMenu *menu) const
     menu->addSeparator();
     menu->addAction(m_load);
     menu->addAction(m_export);
+    menu->addAction(m_exportRf);
     menu->addAction(m_importVhs);
     menu->addAction(m_folder);
 }
@@ -726,6 +730,35 @@ void PresetController::importVhsDecodeParams()
     if (!ignored.isEmpty())
         QMessageBox::information(m_window, title,
                                  tr("These parameters have no setting here and were left out:\n\n%1").arg(ignored.join(QStringLiteral(", "))));
+}
+
+void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings, double rfHz)
+{
+    const QString title = QObject::tr("Export RF Profile");
+    const auto options = QJsonDocument(settings.changedValues("decoder")).toJson(QJsonDocument::Compact);
+    QString error;
+    const auto json = td::exportProfileJson(tape, options, rfHz, &error);
+    if (json.isEmpty()) {
+        QMessageBox::warning(parent, title, error);
+        return;
+    }
+
+    const QString dirKey = QStringLiteral("profile/exportDir");
+    QFileDialog dialog(parent, title, QSettings().value(dirKey, QDir::homePath()).toString(),
+                       QObject::tr("Tape-decode profile (*.json)"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix(QStringLiteral("json"));
+    dialog.selectFile(QFileInfo(tape).completeBaseName() + QStringLiteral("-tuned.json"));
+    if (!dialog.exec())
+        return;
+
+    const QString path = dialog.selectedFiles().first();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size() || !file.commit()) {
+        QMessageBox::warning(parent, title, file.errorString());
+        return;
+    }
+    QSettings().setValue(dirKey, QFileInfo(path).absolutePath());
 }
 
 void PresetController::exportToFile()

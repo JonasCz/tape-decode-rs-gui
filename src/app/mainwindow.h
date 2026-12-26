@@ -113,6 +113,7 @@ protected:
 private:
     void buildUi();
     void buildMenus();
+    void tuneRf();
     // File ▸ Open: choose an RF capture or project, then openFile().
     void openFileDialog();
     // The Source panel's format or rate changed: (re)open the capture with them.
@@ -139,14 +140,14 @@ private:
     void rebuildSpec();
     void applySpec(const td::SpecPtr &spec, const QByteArray &options);
     void updateRenderer();
-    VideoParams previewParams() const;
     void updateSourceModes(const VideoParams &p);
     void applyDecodeThreads();
     // Preferences ▸ Decoded Frame Cache -> the preview engine (applies at once).
     void applyFrameCache();
-    void applyPreviewLook(); // 16:9 and black level of the preview
     void scheduleAutoSave();
     bool autoSaveEnabled() const; // the "autosave_project" preference (off by default)
+    enum class RestoreMode { Skip, Restore, Interactive };
+    bool openCaptureImpl(const OpenRequest &request, QString *error, RestoreMode mode, const Project *project = nullptr);
     void applyProjectState(const Project &p);
     void onSettingChanged(const QString &key, const QString &consumer);
     // The tape profile (built-in name or profile file) from the Source panel or a preset.
@@ -160,6 +161,7 @@ private:
     // busyChanged): show "Decoding…" if it takes a moment.
     void watchPendingFrame();
     void rememberSettings();
+    QJsonObject rfDefaults() const;
     void fillRecentMenu();
     void addRecent(const QString &path);
     // Recent files that still exist (QSettings "recent/files"), newest first.

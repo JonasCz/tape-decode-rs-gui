@@ -212,6 +212,57 @@ pub struct DecoderSpec {
 }
 
 impl DecoderSpec {
+    /// LOCAL: inspection of the linear RF paths used by demodblock, before
+    /// envelope-dependent high boost. Gains are amplitude ratios, DC to Nyquist.
+    pub fn rf_gains(&self, luma: &mut [f32], burst: &mut [f32]) -> bool {
+        assert_eq!(luma.len(), BLOCKSIZE / 2 + 1);
+        for (i, dst) in luma.iter_mut().enumerate() {
+            *dst = self.video_rf_filter[i] * self.video_notch_filter.as_ref().map_or(1.0, |v| v[i]);
+        }
+        if let Some(gain) = &self.chroma_burst_block_fft_gain {
+            burst.copy_from_slice(gain);
+            true
+        } else {
+            burst.fill(0.0);
+            false
+        }
+    }
+
+    pub const RF_FFT_SIZE: usize = BLOCKSIZE;
+
+    /// LOCAL: one-sided peak amplitudes, RMS averaged across Hann-windowed blocks.
+    /// A bin-centred full-scale sine reads 1.0. Short captures are zero padded.
+    pub fn rf_amplitudes(&self, samples: &[f32], out: &mut [f32]) {
+        let n = BLOCKSIZE;
+        let fft = &self.fft_block_r2c_f32;
+        let mut input = fft.make_input_vec();
+        let mut spectrum = fft.make_output_vec();
+        let mut scratch = fft.make_scratch_vec();
+        let len = samples.len().min(n);
+        let window: Vec<_> = (0..len)
+            .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / len as f32).cos())
+            .collect();
+        let blocks = (samples.len() / n).max(1);
+        out.fill(0.0);
+        for block in samples.chunks(n).take(blocks) {
+            input.fill(0.0);
+            for ((x, w), y) in block.iter().zip(&window).zip(&mut input) {
+                *y = x * w;
+            }
+            fft.process_with_scratch(&mut input, &mut spectrum, &mut scratch)
+                .expect("buffers sized by the RF FFT plan");
+            for (dst, bin) in out.iter_mut().zip(&spectrum) {
+                *dst += bin.norm_sqr();
+            }
+        }
+        let scale = 2.0 / (window.iter().sum::<f32>() * (blocks as f32).sqrt());
+        for v in out.iter_mut() {
+            *v = v.sqrt() * scale;
+        }
+        out[0] *= 0.5;
+        out[n / 2] *= 0.5;
+    }
+
     pub fn new(request: &DecodeRequest) -> Result<Self> {
         let sys_params = &request.decode_profile.sys_params;
         let decoder_params = &request.decode_profile.decoder_params;

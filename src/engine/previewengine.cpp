@@ -31,6 +31,7 @@ constexpr double kNoSignalFields = 8.0;
 constexpr int kConvergeThreads = 2;
 // Fields the worker takes from the decoder at a time.
 constexpr int kChunkFields = 4;
+constexpr int kMinHistory = 10;
 // The read-ahead (the buffer) is at least this long, when the buffer is, so
 // stepping and scrubbing find frames decoded on a machine fast enough to need
 // only a short buffer for playback; and frames on top of what playback needs.
@@ -190,6 +191,7 @@ void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
         m_cache.clear();
         m_current.reset();
         m_currentImage = QImage();
+        m_currentNeighbours = {};
         m_jobPending = false;
         m_runActive = false;
         m_want = 0;
@@ -202,6 +204,48 @@ void PreviewEngine::setInput(td::SourcePtr source, td::SpecPtr spec)
     m_index.clear(m_source ? m_source->lengthSamples() : 0, p.rfSamplesPerField);
     if (m_source && m_spec)
         startWorker();
+}
+
+void PreviewEngine::suspendForTuning(PreviewEngine &preview)
+{
+    stopWorker();
+    // The main cache stays resident. Keep only the playback buffer and a
+    // short stepping history in the temporary engine, with no disk store.
+    CacheConfig cache;
+    cache.ramLimitBytes = 0;
+    preview.m_tuning = true;
+    preview.setCacheConfig(cache);
+    preview.setBufferSeconds(0.5);
+    preview.setDecodeThreads(m_threads);
+    preview.setConvergeFields(m_convergeFields);
+    preview.setRenderer(m_renderer);
+    preview.setRenderSettings(m_settings);
+    preview.setInput(m_source, m_spec);
+    if (!m_current) {
+        preview.seek(m_want);
+        return;
+    }
+    // A fresh decoder may pair fields differently. Request the displayed
+    // frame by identity so the field-order retry also runs on dialog open.
+    {
+        std::lock_guard<std::mutex> lock(preview.m_mutex);
+        preview.m_want = m_current->begin;
+        preview.m_wantExact = true;
+        ++preview.m_wantSerial;
+        preview.startJobLocked(preview.m_want);
+    }
+    preview.m_cv.notify_all();
+}
+
+void PreviewEngine::resumeAfterTuning()
+{
+    if (!m_source || !m_spec || m_thread.joinable())
+        return;
+    startWorker();
+    if (seekPending())
+        seek(wantedSample());
+    else if (!atEnd())
+        restartDecodeAhead();
 }
 
 void PreviewEngine::setSpec(td::SpecPtr spec)
@@ -436,7 +480,10 @@ void PreviewEngine::updateMaxCacheLocked()
 {
     // Follows the read-ahead (the buffer): that, at most 100 frames of history
     // (a frame takes several MB) and some slack.
-    m_maxCache = std::max(160, m_readAhead + std::min(m_readAhead, 100) + 20);
+    if (!m_cacheConfig.disk && m_cacheConfig.ramLimitBytes == 0)
+        m_maxCache = m_readAhead + kChunkFields + 1 + kMinHistory;
+    else
+        m_maxCache = std::max(160, m_readAhead + std::min(m_readAhead, 100) + 20);
 }
 
 void PreviewEngine::setCacheConfig(const CacheConfig &config)
@@ -462,6 +509,7 @@ void PreviewEngine::setCacheConfig(const CacheConfig &config)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_cacheConfig = c;
+        updateMaxCacheLocked();
         if (!c.disk) {
             old = std::move(m_diskStore);
         } else if (newStore) {
@@ -668,6 +716,19 @@ int PreviewEngine::readyAheadLocked() const
     return n;
 }
 
+bool PreviewEngine::waitingForNeighboursLocked(FramePtr frame, int ahead) const
+{
+    if (!m_runActive)
+        return false;
+    for (int i = 0; i < ahead; ++i) {
+        auto next = nextContiguousLocked(frame);
+        if (!next)
+            return !m_tuning || decodeContinuesLocked(frame); // stop waiting across a gap
+        frame = next;
+    }
+    return false;
+}
+
 FramePtr PreviewEngine::nextToRenderLocked() const
 {
     if (!m_current)
@@ -687,13 +748,7 @@ FramePtr PreviewEngine::nextToRenderLocked() const
         if (e.renderToken != 0 && e.renderingVersion == m_settings.version)
             continue; // another thread renders it
         // A 3D decoder needs its look-ahead frames decoded first (unless at the end).
-        FramePtr probe = f;
-        bool haveAhead = true;
-        for (int i = 0; i < lookAhead && haveAhead; ++i) {
-            probe = nextContiguousLocked(probe);
-            haveAhead = probe != nullptr;
-        }
-        if (!haveAhead && m_runActive)
+        if (waitingForNeighboursLocked(f, lookAhead))
             break;
         return f;
     }
@@ -850,12 +905,12 @@ void PreviewEngine::insertFrameLocked(const FramePtr &frame, bool countRate)
         updateReadAheadLocked(false); // the buffer follows the speed
     }
     Entry &e = m_cache[frame->begin];
-    const bool samePictures = e.frame && e.frame->first == frame->first && e.frame->second == frame->second;
-    if (samePictures && m_current == e.frame)
+    const bool unchanged = samePictures(e.frame, frame);
+    if (unchanged && m_current == e.frame)
         m_current = frame; // the same frame with a refined end
     e.frame = frame;
     e.lastUse = ++m_useTick;
-    if (!samePictures) {
+    if (!unchanged) {
         e.image = QImage();
         e.display = QImage();
         e.displaySerial = 0;
@@ -912,7 +967,9 @@ void PreviewEngine::evictLocked()
             evict(it);
         }
     };
-    if (m_current) {
+    // A tuning seek has a small RAM cache. Protect the incoming render
+    // window instead of filling the cache with the old playback buffer.
+    if (m_current && !(m_tuning && m_deliveredSerial != m_wantSerial)) {
         // Never evict the current frame or the frames decoded contiguously
         // after it (what playback shows next): the decoders have moved past
         // them, so a hole there would not be decoded again and playback would
@@ -923,7 +980,6 @@ void PreviewEngine::evictLocked()
         const quint64 cur = m_current->begin;
         // 1. History behind the current frame (keep the nearest few for
         //    stepping back), least recently shown first.
-        constexpr int kMinHistory = 10;
         {
             std::vector<It> history;
             for (It it = m_cache.begin(); it != m_cache.end() && it->first < cur; ++it)
@@ -971,12 +1027,7 @@ void PreviewEngine::evictLocked()
     }
 }
 
-static bool samePictures(const FramePtr &a, const FramePtr &b)
-{
-    return a && b && a->first == b->first && a->second == b->second;
-}
-
-QImage PreviewEngine::renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame)
+PreviewEngine::Picture PreviewEngine::renderLocked(std::unique_lock<std::mutex> &lock, const FramePtr &frame)
 {
     for (;;) {
         auto it = m_cache.find(frame->begin);
@@ -984,7 +1035,7 @@ QImage PreviewEngine::renderLocked(std::unique_lock<std::mutex> &lock, const Fra
             break;
         const Entry &e = it->second;
         if (e.renderVersion == m_settings.version && !e.image.isNull())
-            return e.image;
+            return {frame, e.image, false, e.neighbours};
         // Another thread is rendering these pictures with the current
         // settings: wait for it (renders always finish; render threads clear
         // the token and notify before they can exit).
@@ -1031,7 +1082,7 @@ void PreviewEngine::prepareRenderLocked(const FramePtr &frame, RenderJob &job)
     }
 }
 
-QImage PreviewEngine::runRenderLocked(std::unique_lock<std::mutex> &lock, const RenderJob &job)
+PreviewEngine::Picture PreviewEngine::runRenderLocked(std::unique_lock<std::mutex> &lock, const RenderJob &job)
 {
     lock.unlock();
     QElapsedTimer rt;
@@ -1041,10 +1092,20 @@ QImage PreviewEngine::runRenderLocked(std::unique_lock<std::mutex> &lock, const 
     if (debugTiming)
         qDebug("render %llu: %lld ms", job.frame->begin, rt.elapsed());
     lock.lock();
+    // Keep the actual render context with the image. Its cache entry
+    // can be replaced while the renderer runs without the lock.
+    Picture picture{job.frame, img, false, {}};
+    if (m_tuning) {
+        const auto present = [](const FramePtr &f) { return bool(f); };
+        const auto target = job.window.cbegin() + job.target;
+        picture.neighbours = {std::count_if(job.window.cbegin(), target, present),
+                              std::count_if(target + 1, job.window.cend(), present)};
+    }
     auto it = m_cache.find(job.frame->begin);
     if (it != m_cache.end() && samePictures(it->second.frame, job.frame)) {
         if (job.settings.version == m_settings.version) {
             it->second.image = img;
+            it->second.neighbours = picture.neighbours;
             it->second.display = QImage(); // of the old render
             it->second.displaySerial = 0;
             it->second.renderVersion = job.settings.version;
@@ -1062,7 +1123,7 @@ QImage PreviewEngine::runRenderLocked(std::unique_lock<std::mutex> &lock, const 
         }
     }
     m_cv.notify_all(); // a thread may wait for this render
-    return img;
+    return picture;
 }
 
 void PreviewEngine::setDisplayTransform(DisplayTransform transform, quint64 serial)
@@ -1161,10 +1222,13 @@ bool PreviewEngine::prescaleAheadLocked(std::unique_lock<std::mutex> &lock)
     return false;
 }
 
-void PreviewEngine::deliverLocked(const FramePtr &frame, const QImage &image)
+void PreviewEngine::deliverLocked(const Picture &picture)
 {
+    const auto &frame = picture.frame;
+    const auto &image = picture.image;
     m_current = frame;
     m_currentImage = image;
+    m_currentNeighbours = picture.neighbours;
     m_deliveredSerial = m_wantSerial;
     auto it = m_cache.find(frame->begin);
     if (it != m_cache.end())
@@ -1299,6 +1363,7 @@ bool PreviewEngine::advanceIfReady()
     ++m_wantSerial;
     m_current = next;
     m_currentImage = it->second.image;
+    m_currentNeighbours = it->second.neighbours;
     m_deliveredSerial = m_wantSerial;
     it->second.lastUse = ++m_useTick;
     const QImage img = m_currentImage;
@@ -1334,10 +1399,14 @@ bool PreviewEngine::serviceWant(std::unique_lock<std::mutex> &lock)
     FramePtr frame = wantedFrameLocked();
     if (!frame)
         return false;
-    QImage img = renderLocked(lock, frame);
+    // Both sides of an RF comparison need the same temporal context as
+    // buffered playback. Ordinary seeks still show their first image ASAP.
+    if (m_tuning && waitingForNeighboursLocked(frame, m_renderer->lookAheadFrames()))
+        return false;
+    const auto picture = renderLocked(lock, frame);
     if (serial != m_wantSerial)
         return true; // superseded while rendering; caller loops again
-    deliverLocked(frame, img);
+    deliverLocked(picture);
     return true;
 }
 
@@ -1380,11 +1449,46 @@ void PreviewEngine::workerLoop()
     }
 }
 
-void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
+PreviewEngine::Picture PreviewEngine::currentPicture() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return {m_current, m_currentImage, m_deliveredSerial != m_wantSerial, m_currentNeighbours};
+}
+
+std::function<PreviewEngine::Picture()> PreviewEngine::comparisonJob(td::SpecPtr spec, quint64 begin,
+                                                                     td::CancelPtr cancel) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return [source = m_source, renderer = m_renderer, settings = m_settings, threads = m_threads,
+            spec, begin, cancel]() -> Picture {
+        if (!source || !spec || !cancel || cancel->isTriggered())
+            return {};
+        // Use the normal exact-frame seek, including its field-order retry,
+        // without starting a playback pool, disk cache or converge thread.
+        PreviewEngine decoder;
+        decoder.m_tuning = true;
+        decoder.m_source = source;
+        decoder.m_spec = spec;
+        decoder.m_threads = threads;
+        decoder.setRenderer(renderer);
+        decoder.setRenderSettings(settings);
+        decoder.m_index.clear(source->lengthSamples(), spec->videoParams().rfSamplesPerField);
+        decoder.m_want = begin;
+        decoder.m_wantExact = true;
+        decoder.runDecode(begin, decoder.m_jobGen, 0, cancel);
+        if (decoder.m_jobPending && !cancel->isTriggered()) {
+            decoder.m_jobPending = false;
+            decoder.runDecode(begin, decoder.m_jobGen, decoder.m_jobExtraFields, cancel);
+        }
+        return cancel->isTriggered() ? Picture{} : decoder.currentPicture();
+    };
+}
+
+void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields, const td::CancelPtr &singleFrame)
 {
     td::SourcePtr source;
     td::SpecPtr spec;
-    td::CancelPtr cancel = std::make_shared<td::Cancel>();
+    td::CancelPtr cancel = singleFrame ? singleFrame : std::make_shared<td::Cancel>();
     quint64 runId;
     quint64 decodeGen;
     bool lumaOnly;
@@ -1400,14 +1504,21 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
         spec = m_spec;
         decodeGen = m_decodeGen;
         lumaOnly = m_lumaDecode;
-        m_cancel = cancel;
+        if (!singleFrame)
+            m_cancel = cancel;
         runId = ++m_runId;
         m_runActive = true;
         m_runFrom = target;
         m_runPos = target;
         spf = std::max(1000.0, spec->videoParams().rfSamplesPerField);
-        const quint64 warmup = quint64((kFastWarmupFields + extraFields) * spf);
-        start = target > warmup ? target - warmup : 0;
+        const int history = m_tuning ? 2 * m_renderer->lookBehindFrames() : 0;
+        const quint64 warmup = quint64((kFastWarmupFields + history + extraFields) * spf);
+        // Exact-frame requests bypass seek()'s end-of-capture head start.
+        const quint64 length = source->lengthSamples();
+        const quint64 tail = quint64(kEndFields * spf);
+        const quint64 anchor = m_tuning && length && target + tail > length
+            ? (length > tail ? length - tail : 0) : target;
+        start = anchor > warmup ? anchor - warmup : 0;
         // A run that finds no field within the playback buffer (at least one
         // second) gives up, as with the wrong input format or tape profile:
         // searching on to the end of a large capture shows nothing anyway.
@@ -1459,7 +1570,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
         if (!firstFrameSeen) {
             firstFrameSeen = true;
             m_runFrom = std::min(m_runFrom, done->begin);
-            if (m_jobGen == jobGen) {
+            if (!singleFrame && m_jobGen == jobGen) {
                 // Frames decoded before this run had m_convergeFields fields of
                 // history get a second, converged decode; the same pass also
                 // fills a few frames before the seek point so stepping back is
@@ -1488,7 +1599,11 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
             std::unique_lock<std::mutex> lock(m_mutex);
             if (m_stop || m_jobGen != jobGen)
                 break;
+            if (singleFrame && singleFrame->isTriggered())
+                break;
             serviceWant(lock);
+            if (singleFrame && m_current)
+                break;
             // Frames ahead are the render threads' work: one rendered here
             // would hold up the decoder.
             // Read-ahead limit: wait while enough is buffered after the current frame.
@@ -1656,6 +1771,10 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
     }
     if (eof && m_jobGen == jobGen) {
         m_atEnd = true;
+        // At EOF no more neighbours can arrive. Honour an exact frame
+        // request before falling back to the last frame in the capture.
+        if (m_tuning)
+            serviceWant(lock);
         // Wanted sample past the last frame: show the last frame we have.
         if (m_deliveredSerial != m_wantSerial && !m_cache.empty()) {
             FramePtr frame = findFrameLocked(m_want, false);
@@ -1663,8 +1782,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields)
                 auto it = m_cache.upper_bound(m_want);
                 frame = it == m_cache.begin() ? m_cache.begin()->second.frame : std::prev(it)->second.frame;
             }
-            QImage img = renderLocked(lock, frame);
-            deliverLocked(frame, img);
+            deliverLocked(renderLocked(lock, frame));
         }
         QMetaObject::invokeMethod(this, [this] { emit endReached(); }, Qt::QueuedConnection);
     }

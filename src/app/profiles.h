@@ -51,6 +51,8 @@ QVector<TapeInfo> formats(const QString &system, const QStringList &ids);
 // when the format could not be kept (empty otherwise).
 QString pickForSystem(const QString &system, const QString &currentId, const QStringList &ids, QString *note = nullptr);
 
+void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings, double rfHz);
+
 // --- Presets ---
 
 struct Preset
@@ -95,6 +97,7 @@ public:
 
     // The selected preset: empty = Default.
     QString currentName() const { return m_name; }
+    QJsonObject savedSettings() const { return m_saved.settings; }
     // "Default", "<name>", with " (Modified)" when the settings or the tape
     // profile differ from it.
     QString displayName() const;
@@ -118,6 +121,7 @@ public:
     void showFolder();
 
 signals:
+    void exportRfRequested();
     void tapeProfileRequested(const QString &key); // a preset's base profile
     void message(const QString &text);              // a transient status message
     void stateChanged();                             // name or Modified changed
@@ -137,7 +141,7 @@ private:
     QString m_tape;
     bool m_modified = false;
     QAction *m_save = nullptr, *m_saveAs = nullptr, *m_delete = nullptr, *m_revert = nullptr, *m_resetAll = nullptr,
-            *m_load = nullptr, *m_export = nullptr, *m_folder = nullptr, *m_importVhs = nullptr;
+            *m_load = nullptr, *m_export = nullptr, *m_folder = nullptr, *m_importVhs = nullptr, *m_exportRf = nullptr;
 };
 
 } // namespace profiles

@@ -184,6 +184,15 @@ QByteArray profileDefaultsJson(const QString &profile)
     return out.isEmpty() ? QByteArray("{}") : out;
 }
 
+QByteArray exportProfileJson(const QString &profile, const QByteArray &optionsJson, double rfHz, QString *error)
+{
+    char *err = nullptr;
+    const auto json = takeBytes(td_export_validated_profile_json(profile.toUtf8().constData(), optionsJson.constData(), rfHz, &err));
+    if (err)
+        *error = takeString(err);
+    return json;
+}
+
 // --- Cancel ---
 
 Cancel::Cancel() : m_handle(td_cancel_new()) {}
@@ -272,6 +281,41 @@ std::shared_ptr<Spec> Spec::create(const SourcePtr &source, const QString &profi
     p.isWidescreen = jp.value(QLatin1String("isWidescreen")).toBool();
     p.isSubcarrierLocked = jp.value(QLatin1String("isSubcarrierLocked")).toBool();
     return s;
+}
+
+RfReader::~RfReader()
+{
+    if (m_handle)
+        td_rf_reader_free(m_handle);
+}
+
+RfSpectrum RfReader::spectrum(const SpecPtr &spec, quint64 start, QVector<float> cachedRaw)
+{
+    RfSpectrum result;
+    char *err = nullptr;
+    // Open on the analysis worker, never on the GUI thread.
+    if (!m_handle)
+        m_handle = td_rf_reader_open(m_source->handle(), &err);
+    if (!m_handle) {
+        result.error = takeString(err);
+        return result;
+    }
+    const auto bins = qsizetype(td_rf_bins());
+    const bool reuse = cachedRaw.size() == bins;
+    result.raw = std::move(cachedRaw);
+    result.raw.resize(bins);
+    result.lumaGain.resize(bins);
+    result.burstGain.resize(bins);
+    const int status = td_rf_reader_spectrum(m_handle, spec->handle(), start,
+                                             reuse ? nullptr : result.raw.data(), result.lumaGain.data(),
+                                             result.burstGain.data(), &err);
+    if (status < 0) {
+        result = {};
+        result.error = takeString(err);
+    } else if (!status) {
+        result.burstGain.clear();
+    }
+    return result;
 }
 
 Spec::~Spec()

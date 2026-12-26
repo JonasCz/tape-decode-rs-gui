@@ -48,6 +48,7 @@ qt_add_library(tdgui-app STATIC
     widgets/elidedlabel.h
     widgets/icons.cpp widgets/icons.h
     widgets/scopes.cpp widgets/scopes.h
+    widgets/rfspectrum.cpp widgets/rfspectrum.h
     widgets/timeline.cpp widgets/timeline.h
     widgets/videoview.cpp widgets/videoview.h
 )

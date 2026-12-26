@@ -10,6 +10,8 @@
 
 #include "engine/frame.h"
 
+class SettingsModel;
+
 class VideoView : public QWidget
 {
     Q_OBJECT
@@ -27,6 +29,7 @@ public:
     void setAspectCorrection(bool on);
     // Show 4:3 captures at 16:9 (with aspect correction), as an anamorphic export.
     void setWidescreen(bool on);
+    void applyPreviewLook(const SettingsModel &settings);
     // Black level as the export's colorlevels filter makes it: input level
     // `level` (0..255) becomes black and the rest is stretched; 0: unchanged.
     void setBlackLevel(int level);
@@ -70,6 +73,7 @@ public:
     bool showGuides() const { return m_guides; }
     // The image as laid out for display (before scaling), e.g. for screenshots.
     QImage composedImage() const;
+    QRectF pictureRect() const { return targetRect(layout().size()); }
     // Frame line under the cursor (for the line scope); -1 when none.
     int hoveredFrameLine() const { return m_hoverLine; }
 

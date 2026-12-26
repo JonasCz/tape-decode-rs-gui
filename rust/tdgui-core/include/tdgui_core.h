@@ -55,6 +55,11 @@ typedef struct td_field td_field;
 typedef struct td_hifi td_hifi;
 
 /**
+ * One spectrum session. Use from one thread at a time.
+ */
+typedef struct td_rf_reader td_rf_reader;
+
+/**
  * An RF capture: path, format, rate and length. Immutable; shareable.
  */
 typedef struct td_source td_source;
@@ -347,6 +352,15 @@ char *td_profile_names(void);
 char *td_profile_defaults_json(const char *profile, char **err_out);
 
 /**
+ * Flatten a tape profile and apply the profile tuning keys from options_json.
+ * Validate at the input sample rate before returning standalone JSON or NULL on error.
+ */
+char *td_export_validated_profile_json(const char *profile,
+                                       const char *options_json,
+                                       double rf_hz,
+                                       char **err_out);
+
+/**
  * Build a decoder spec. `profile_name_or_path`: an embedded profile name or a
  * path to a profile JSON file. `options_json`: a JSON object of decoder options
  * (keys as in resources/decoder-options.json; missing keys take the
@@ -359,6 +373,34 @@ struct td_spec *td_spec_new(const struct td_source *source,
                             const char *profile_name_or_path,
                             const char *options_json,
                             char **err_out);
+
+/**
+ * Number of one-sided bins (including DC and Nyquist) per RF trace.
+ */
+size_t td_rf_bins(void);
+
+/**
+ * Open an independent reader for repeated spectrum measurements.
+ */
+struct td_rf_reader *td_rf_reader_open(const struct td_source *source, char **err_out);
+
+/**
+ * Release the spectrum reader after its last measurement.
+ */
+void td_rf_reader_free(struct td_rf_reader *reader);
+
+/**
+ * Write linear gains and optional raw amplitudes to distinct arrays of
+ * td_rf_bins() floats. Pass NULL for raw to reuse cached input analysis.
+ * Returns -1 on error, 0 for luma only, 1 with a chroma burst path.
+ */
+int td_rf_reader_spectrum(struct td_rf_reader *session,
+                          const struct td_spec *spec,
+                          uint64_t start,
+                          float *raw,
+                          float *luma,
+                          float *burst,
+                          char **err_out);
 
 /**
  * Release a spec.

@@ -191,6 +191,16 @@ impl SourceDesc {
         self.open_reader_cancellable(None)
     }
 
+    pub fn open_analysis_reader(&self) -> Result<DecodeReader> {
+        if self.format != InputFormat::Flac {
+            return self.open_reader();
+        }
+        let file = File::open(&self.path)
+            .with_context(|| format!("failed to open input {}", self.path.display()))?;
+        let input = crate::readahead::ReadAhead::new(file, None)?;
+        Ok(DecodeReader::new(crate::flac::open_analysis(input)?))
+    }
+
     /// Like [`SourceDesc::open_reader`]; its reads from the disk fail once
     /// `cancel` is raised (a reader superseded by a seek stops reading).
     pub fn open_reader_cancellable(&self, cancel: Option<Arc<AtomicBool>>) -> Result<DecodeReader> {
