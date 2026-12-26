@@ -178,7 +178,7 @@ and why it is unavailable, when it is.
 | Group | Contents |
 |---|---|
 | RF & Demodulation | Chroma trap, sharpness, RF notch and Q, RF high boost, differential demod, FM audio notch, non-linear and sub de-emphasis |
-| Profile: RF Filters | Tape profile parameters (collapsed by default, *Auto* = the profile's value): video FM band-pass, extra low-/high-pass and orders, RF peaking, RF high-boost band and multiplier, linear RF boost ramp, FM audio carriers, subcarrier notch |
+| Profile: RF Filters | Tape profile parameters (collapsed by default, *Auto* = the profile's value): video FM band-pass, extra low-/high-pass and orders, RF peaking, RF high-boost band and multiplier, linear RF boost ramp, FM audio carriers, subcarrier notch. *Interactive tuning…* at the top opens **View → RF Spectrum** |
 | Profile: Luma & De-emphasis | De-emphasis gain, mid frequency and Q; whether the profile turns sub de-emphasis on; non-linear (sub) de-emphasis high-pass / band-pass, clip limits, order, amplitude low-pass, exponent, scalings, logistic midpoint and rate, static factor, deviation; video low-pass frequency, order and super-Gaussian shape; custom luma filters (JSON); Sharpness EQ band |
 | Profile: Chroma | Composite colour, colour-under carrier, chroma band-pass and order, chroma audio notch, chroma de-emphasis, conversion LO, carrier multiplier, track rotation, offset, AFC fine-tune ratio |
 | Profile: Levels | 0 IRE frequency, Hz per IRE, sync tip level, burst reference level |

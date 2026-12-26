@@ -895,6 +895,7 @@ void MainWindow::buildMenus()
                    [this] { tuneRf(); });
     rf->setObjectName("tuneRf");
     view->addAction(rf);
+    m_settingsPanel->addGroupAction(QStringLiteral("profile_rf"), tr("Video RF"), tr("Interactive tuning…"), rf);
     view->addSeparator();
     // Picture-only full screen; the keys keep working (every menu action is also on the window, below).
     QList<QKeySequence> fullKeys{Qt::Key_F11};

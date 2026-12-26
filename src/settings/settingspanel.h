@@ -33,7 +33,9 @@ public:
     void setHeader(QWidget *w);
     // An icon button at the end of the filter row (e.g. Reset All to Defaults).
     void addFilterAction(QAction *action);
-    void rebuild();
+    // A row at the top of a settings group: `label`, and a button that triggers
+    // `action` (and is enabled with it). Hidden while the filter narrows the list.
+    void addGroupAction(const QString &group, const QString &label, const QString &buttonText, QAction *action);
     // Expand a settings group and scroll to it (e.g. "framing"); clears the filter.
     void revealGroup(const QString &group);
     // Whether a capture is open (the Source section says what applies when not).
@@ -58,6 +60,7 @@ private:
         QToolButton *reset = nullptr;
         QString group;
     };
+    void rebuild();
     QWidget *makeEditor(const SettingDef &d);
     void refreshValue(const QString &key);
     void refreshState();
@@ -79,6 +82,7 @@ private:
     QVBoxLayout *m_groupsLayout = nullptr;
     QVBoxLayout *m_headerLayout = nullptr;
     QList<QWidget *> m_headers;
+    QList<QWidget *> m_groupActions; // addGroupAction(): labels and buttons
     QHBoxLayout *m_filterRow = nullptr;
     QScrollArea *m_scroll = nullptr;
     QLineEdit *m_filter = nullptr;

@@ -16,6 +16,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -185,6 +186,27 @@ void SettingsPanel::addFilterAction(QAction *action)
     m_filterRow->addWidget(b);
 }
 
+void SettingsPanel::addGroupAction(const QString &group, const QString &label, const QString &buttonText, QAction *action)
+{
+    const auto it = m_groups.constFind(group);
+    if (it == m_groups.cend())
+        return;
+    auto *button = new QPushButton(buttonText);
+    button->setObjectName(action->objectName() + QStringLiteral("Button"));
+    button->setAccessibleName(QStringLiteral("%1: %2").arg(label, buttonText));
+    button->setToolTip(action->toolTip());
+    button->setEnabled(action->isEnabled());
+    connect(action, &QAction::enabledChanged, button, &QPushButton::setEnabled);
+    connect(button, &QPushButton::clicked, action, &QAction::trigger);
+    QLabel *rowLabel = rowlayout::makeLabel(label, button);
+    // Row 0 is free: rowlayout::addRow() starts at row 1 (an empty grid has rowCount() 1).
+    it->grid->addWidget(rowLabel, 0, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    it->grid->addWidget(button, 0, 1);
+    m_groupActions << rowLabel << button;
+    realign();
+    applyFilter(m_filter->text());
+}
+
 void SettingsPanel::rebuild()
 {
     while (QLayoutItem *it = m_groupsLayout->takeAt(0)) {
@@ -193,6 +215,7 @@ void SettingsPanel::rebuild()
     }
     m_rows.clear();
     m_groups.clear();
+    m_groupActions.clear();
     for (const QString &group : m_model->groups()) {
         bool any = false;
         for (const auto &d : m_model->defs())
@@ -569,6 +592,8 @@ void SettingsPanel::applyFilter(const QString &text)
     // The Preset row, Source and Audio Tracks are not settings to filter.
     for (QWidget *h : std::as_const(m_headers))
         h->setVisible(!narrowed);
+    for (QWidget *w : std::as_const(m_groupActions))
+        w->setVisible(!narrowed);
     m_noMatch->setText(m_changedOnly->isChecked() && text.isEmpty() ? tr("No settings differ from their defaults.")
                                                                      : tr("No settings match."));
     m_noMatch->setVisible(narrowed && shown == 0);

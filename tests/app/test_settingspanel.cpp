@@ -690,6 +690,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!main.view()->composedImage().isNull() && !main.engine()->seekPending(), 10000);
         auto *action = main.findChild<QAction *>("tuneRf");
         QVERIFY(action && action->isEnabled());
+        auto *tuneButton = main.findChild<QPushButton *>("tuneRfButton");
+        QVERIFY(tuneButton && tuneButton->isEnabled());
         const auto initial = main.engine()->spec();
         const auto image = main.view()->composedImage();
         const auto values = main.settings()->allValues();
@@ -744,7 +746,10 @@ private slots:
                     cancel->click();
                 }
             });
-            action->trigger();
+            if (mode == "cancel")
+                tuneButton->click(); // the settings panel's way in
+            else
+                action->trigger();
             QVERIFY(opened);
             if (mode != "apply") {
                 QCOMPARE(main.settings()->allValues(), values);
