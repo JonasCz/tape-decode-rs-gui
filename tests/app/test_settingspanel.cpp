@@ -1,6 +1,7 @@
 // Settings panel: changed count, "Changed Only" filter, copy text / command
 // line; inverted and machine-level settings; tape profile names (System +
 // Format); presets.
+#include <QAction>
 #include <QCheckBox>
 #include <QWheelEvent>
 #include <cmath>
