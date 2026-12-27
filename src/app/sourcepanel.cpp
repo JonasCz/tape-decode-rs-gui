@@ -10,6 +10,7 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QSet>
 #include <QSettings>
 #include <QStyle>
 #include <QToolButton>
@@ -173,21 +174,26 @@ SourcePanel::SourcePanel(QWidget *parent) : QWidget(parent)
     m_hintLabel->hide();
     g->addWidget(m_hintLabel, g->rowCount(), 1, 1, 2);
 
-    // Tape profile: System + Format (built-in IDs such as PAL_VHS_LP), or a profile file.
-    m_system = new QComboBox;
-    m_system->setToolTip(tr("Television system of the tape. Custom Profile File… uses a tape-decode profile file instead of a "
-                            "built-in profile."));
+    // Tape format determines the available systems, then variants.
     m_tapeFormat = new QComboBox;
-    m_tapeFormat->setToolTip(tr("Tape format and recording speed (the tape profile)."));
-    for (QComboBox *c : {m_system, m_tapeFormat}) {
+    m_system = new QComboBox;
+    m_variant = new QComboBox;
+    m_system->setObjectName(QStringLiteral("tapeSystem"));
+    m_tapeFormat->setObjectName(QStringLiteral("tapeFormat"));
+    m_variant->setObjectName(QStringLiteral("tapeVariant"));
+    for (QComboBox *c : {m_tapeFormat, m_system, m_variant}) {
         c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         c->setMinimumContentsLength(6);
         c->setMaxVisibleItems(30);
     }
-    rowlayout::addRow(g, rowlayout::makeLabel(tr("System"), m_system), m_system);
     rowlayout::addRow(g, rowlayout::makeLabel(tr("Tape format"), m_tapeFormat), m_tapeFormat);
-    connect(m_system, qOverload<int>(&QComboBox::activated), this, &SourcePanel::systemActivated);
+    rowlayout::addRow(g, rowlayout::makeLabel(tr("System"), m_system), m_system);
+    rowlayout::addRow(g, rowlayout::makeLabel(tr("Variant"), m_variant), m_variant);
     connect(m_tapeFormat, qOverload<int>(&QComboBox::activated), this, &SourcePanel::formatActivated);
+    for (QComboBox *combo : {m_system, m_variant})
+        connect(combo, qOverload<int>(&QComboBox::activated), this, [this, combo](int index) {
+            chooseTape(combo->itemData(index).toString());
+        });
     m_tape = QStringLiteral("PAL_VHS");
 
     // --- Audio Tracks ---
@@ -330,8 +336,6 @@ void SourcePanel::updateSummary()
         if (!main.isEmpty())
             lines << main;
     }
-    if (!m_tapeNote.isEmpty())
-        lines << m_tapeNote;
     m_summary->setText(lines.join(QLatin1Char('\n')));
     m_summary->setVisible(!lines.isEmpty());
     // A guess to check: amber with a warning sign, not the grey of the notes.
@@ -358,51 +362,67 @@ void SourcePanel::fillTapeCombos()
     const QStringList ids = td::profileNames();
     const bool file = profiles::isProfileFile(m_tape);
     const profiles::TapeInfo info = profiles::describe(m_tape);
-    QSignalBlocker b1(m_system), b2(m_tapeFormat);
-    m_system->clear();
-    for (const QString &s : profiles::systems(ids))
-        m_system->addItem(s, s);
-    m_system->insertSeparator(m_system->count());
-    if (file) {
-        m_system->addItem(tr("File: %1").arg(QFileInfo(m_tape).fileName()), kCurrentFile);
-        m_system->setItemData(m_system->count() - 1, QDir::toNativeSeparators(m_tape), Qt::ToolTipRole);
-    }
-    m_system->addItem(tr("Custom Profile File…"), kChooseFile);
-    m_system->setItemData(m_system->count() - 1, tr("Use a tape-decode profile file (JSON)"), Qt::ToolTipRole);
+    QSignalBlocker b1(m_tapeFormat), b2(m_system), b3(m_variant);
     m_tapeFormat->clear();
+    m_system->clear();
+    m_variant->clear();
+    m_system->setEnabled(false);
+    m_variant->setEnabled(false);
+    m_tapeFormat->setToolTip(file ? QDir::toNativeSeparators(m_tape) : tr("Tape profile: %1").arg(m_tape));
+    m_system->setToolTip(tr("Television systems supported by the selected tape format."));
+    m_variant->setToolTip(tr("Recording speed or format variant."));
+
+    // Store a valid target profile on each option. Prefer the current system
+    // across formats and the current variant across systems.
+    const auto list = profiles::orderedProfiles(ids);
+    QSet<QString> preferred;
+    for (const auto &t : list) {
+        if (m_tapeFormat->findText(t.family) < 0)
+            m_tapeFormat->addItem(t.family, t.id);
+        if (!file && t.system == info.system && !preferred.contains(t.family)) {
+            m_tapeFormat->setItemData(m_tapeFormat->findText(t.family), t.id);
+            preferred.insert(t.family);
+        }
+        if (file || t.family != info.family)
+            continue;
+        const int system = m_system->findText(t.system);
+        if (system < 0)
+            m_system->addItem(t.system, t.id);
+        else if (t.variant == info.variant)
+            m_system->setItemData(system, t.id);
+        if (t.system == info.system) {
+            m_variant->addItem(t.variant, t.id);
+            m_variant->setItemData(m_variant->count() - 1, t.id, Qt::ToolTipRole);
+        }
+    }
+    m_tapeFormat->insertSeparator(m_tapeFormat->count());
     if (file) {
-        m_system->setCurrentIndex(m_system->findData(kCurrentFile));
-        m_tapeFormat->addItem(tr("From the profile file"));
-        m_tapeFormat->setEnabled(false);
-        m_tapeFormat->setToolTip(QDir::toNativeSeparators(m_tape));
+        m_tapeFormat->addItem(tr("File: %1").arg(QFileInfo(m_tape).fileName()), kCurrentFile);
+        m_tapeFormat->setCurrentIndex(m_tapeFormat->count() - 1);
+    }
+    m_tapeFormat->addItem(tr("Custom Profile File…"), kChooseFile);
+    if (file)
+        return;
+
+    const int variant = m_variant->findData(m_tape);
+    if (variant < 0) {
+        m_tapeFormat->setPlaceholderText(tr("%1 (unavailable)").arg(m_tape));
+        m_tapeFormat->setCurrentIndex(-1);
+        m_system->clear();
+        m_variant->clear();
         return;
     }
-    m_tapeFormat->setEnabled(true);
-    int si = m_system->findData(info.system);
-    if (si < 0) { // not a built-in profile (any more): show it anyway
-        m_system->insertItem(0, info.system, info.system);
-        si = 0;
-    }
-    m_system->setCurrentIndex(si);
-    const QVector<profiles::TapeInfo> list = profiles::formats(info.system, ids);
-    for (const profiles::TapeInfo &t : list) {
-        m_tapeFormat->addItem(t.format, t.id);
-        m_tapeFormat->setItemData(m_tapeFormat->count() - 1, tr("Tape profile %1").arg(t.id), Qt::ToolTipRole);
-    }
-    int fi = m_tapeFormat->findData(m_tape);
-    if (fi < 0) {
-        m_tapeFormat->addItem(info.format, m_tape);
-        fi = m_tapeFormat->count() - 1;
-    }
-    m_tapeFormat->setCurrentIndex(fi);
-    m_tapeFormat->setToolTip(tr("Tape format and recording speed. Tape profile: %1").arg(m_tape));
-    m_system->setToolTip(tr("Television system of the tape. Tape profile: %1. Custom Profile File… uses a tape-decode profile file "
-                            "instead.").arg(m_tape));
+    m_tapeFormat->setCurrentText(info.family);
+    m_tapeFormat->setItemData(m_tapeFormat->currentIndex(), m_tape);
+    m_system->setCurrentText(info.system);
+    m_system->setEnabled(m_system->count() > 1);
+    m_variant->setCurrentIndex(variant);
+    m_variant->setEnabled(m_variant->count() > 1);
 }
 
-void SourcePanel::systemActivated(int index)
+void SourcePanel::formatActivated(int index)
 {
-    const QString data = m_system->itemData(index).toString();
+    const QString data = m_tapeFormat->itemData(index).toString();
     if (data == kCurrentFile)
         return;
     if (data == kChooseFile) {
@@ -414,29 +434,16 @@ void SourcePanel::systemActivated(int index)
             return;
         }
         s.setValue(QStringLiteral("profile/fileDir"), QFileInfo(f).absolutePath());
-        m_tapeNote.clear();
-        emit tapeProfileChosen(f);
+        chooseTape(f);
         return;
     }
-    QString note;
-    const QString id = profiles::pickForSystem(data, profiles::isProfileFile(m_tape) ? QString() : m_tape, td::profileNames(), &note);
-    if (id.isEmpty() || id == m_tape) {
-        fillTapeCombos();
-        return;
-    }
-    m_tapeNote = note;
-    updateSummary();
-    emit tapeProfileChosen(id);
+    chooseTape(data);
 }
 
-void SourcePanel::formatActivated(int index)
+void SourcePanel::chooseTape(const QString &id)
 {
-    const QString id = m_tapeFormat->itemData(index).toString();
-    if (id.isEmpty() || id == m_tape)
-        return;
-    m_tapeNote.clear();
-    updateSummary();
-    emit tapeProfileChosen(id);
+    if (!id.isEmpty() && id != m_tape)
+        emit tapeProfileChosen(id);
 }
 
 void SourcePanel::setSidecarPath(const QString &path)

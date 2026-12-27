@@ -17,6 +17,7 @@
 #include <QToolButton>
 
 #include "app/profiles.h"
+#include "app/sourcepanel.h"
 #include "app/project.h"
 #include "app/mainwindow.h"
 #include <QPushButton>
@@ -1145,7 +1146,72 @@ private slots:
         QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(0.05), 2);
         QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(1), 0);
     }
-    // Tape profile IDs as System + Format.
+    void tapeVariants()
+    {
+        SourcePanel panel;
+        auto *family = panel.findChild<QComboBox *>(QStringLiteral("tapeFormat"));
+        auto *variant = panel.findChild<QComboBox *>(QStringLiteral("tapeVariant"));
+        auto *system = panel.findChild<QComboBox *>(QStringLiteral("tapeSystem"));
+        QVERIFY(family && system && variant);
+        QSignalSpy chosen(&panel, &SourcePanel::tapeProfileChosen);
+        const auto ids = td::profileNames();
+        for (const QString &id : ids) {
+            panel.setTapeProfile(id);
+            const auto info = profiles::describe(id);
+            QCOMPARE(family->currentText(), info.family);
+            QCOMPARE(variant->currentData().toString(), id);
+            QCOMPARE(system->currentText(), info.system);
+            QCOMPARE(system->currentData().toString(), id);
+            QCOMPARE(family->currentData().toString(), id);
+            QSet<QString> expected, systems;
+            for (const auto &other : ids) {
+                const auto t = profiles::describe(other);
+                if (t.family != info.family)
+                    continue;
+                systems.insert(t.system);
+                if (t.system == info.system)
+                    expected.insert(t.id);
+            }
+            QCOMPARE(system->count(), systems.size());
+            QCOMPARE(system->isEnabled(), system->count() > 1);
+            for (int i = 0; i < system->count(); ++i) {
+                QVERIFY(systems.remove(system->itemText(i)));
+                const auto target = profiles::describe(system->itemData(i).toString());
+                QCOMPARE(target.family, info.family);
+                QCOMPARE(target.system, system->itemText(i));
+            }
+            QCOMPARE(variant->count(), expected.size());
+            for (int i = 0; i < variant->count(); ++i)
+                QVERIFY(expected.remove(variant->itemData(i).toString()));
+            QCOMPARE(variant->isEnabled(), variant->count() > 1);
+        }
+        QVERIFY(chosen.isEmpty());
+        panel.setTapeProfile(QStringLiteral("PAL_UMATIC_HI"));
+        QCOMPARE(variant->itemText(0), QStringLiteral("Lo-band"));
+        QCOMPARE(variant->currentText(), QStringLiteral("Hi-band"));
+        QCOMPARE(variant->itemText(2), QStringLiteral("Hi-band SP"));
+        emit variant->activated(2);
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("PAL_UMATIC_SP"));
+        QCOMPARE(system->count(), 2);
+        emit system->activated(system->findText(QStringLiteral("NTSC")));
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("NTSC_UMATIC"));
+        panel.setTapeProfile(QStringLiteral("NTSC_UMATIC"));
+        QCOMPARE(variant->count(), 1);
+        QCOMPARE(variant->currentText(), QStringLiteral("Lo-band"));
+        emit family->activated(family->findText(QStringLiteral("VHS")));
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("NTSC_VHS"));
+        panel.setTapeProfile(QStringLiteral("NTSC_VHS_LP"));
+        emit system->activated(system->findText(QStringLiteral("PAL")));
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("PAL_VHS_LP"));
+        emit family->activated(family->findText(QStringLiteral("Video 2000")));
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("PAL_VIDEO2000"));
+        panel.setTapeProfile(QStringLiteral("custom.json"));
+        QVERIFY(!system->isEnabled());
+        QCOMPARE(system->count(), 0);
+        QVERIFY(!variant->isEnabled());
+        QCOMPARE(variant->count(), 0);
+    }
+
     void tapeProfileNames()
     {
         struct Case
@@ -1157,11 +1223,12 @@ private slots:
             {"PAL_VHS_LP", "PAL", "VHS (LP)", "VHS"},
             {"NTSC_HI8_EP", "NTSC", "Hi8 (EP)", "Hi8"},
             {"PAL_SVHS_ET", "PAL", "S-VHS ET", "S-VHS"},
-            {"PAL_UMATIC_HI", "PAL", "U-matic (High Band)", "U-matic"},
-            {"PAL_UMATIC_SP", "PAL", "U-matic SP", "U-matic"},
+            {"PAL_UMATIC", "PAL", "U-matic Lo-band", "U-matic"},
+            {"PAL_UMATIC_HI", "PAL", "U-matic Hi-band", "U-matic"},
+            {"PAL_UMATIC_SP", "PAL", "U-matic Hi-band SP", "U-matic"},
             {"MESECAM_VHS", "MESECAM", "VHS", "VHS"},
             {"MPAL_VHS_EP", "PAL-M", "VHS (EP)", "VHS"},
-            {"NLINHA_VHS_LP", "PAL-N", "VHS (LP)", "VHS"},
+            {"NLINHA_VHS_LP", "N-Linha", "VHS (LP)", "VHS"},
             {"SECAM_VHS", "SECAM", "VHS", "VHS"},
             {"405_BETAMAX", "405-line", "Betamax", "Betamax"},
             {"819_QUADRUPLEX", "819-line", "Quadruplex", "Quadruplex"},
@@ -1201,20 +1268,6 @@ private slots:
             QVERIFY2(!seen.contains(pair), qPrintable(pair));
             seen.insert(pair);
         }
-        const QStringList systems = profiles::systems(ids);
-        QCOMPARE(systems.value(0), QStringLiteral("PAL"));
-        QCOMPARE(systems.value(1), QStringLiteral("NTSC"));
-        QCOMPARE(profiles::formats(QStringLiteral("PAL"), ids).first().format, QStringLiteral("VHS"));
-
-        // System change: keep the format, else the family, else VHS.
-        QString note;
-        QCOMPARE(profiles::pickForSystem(QStringLiteral("NTSC"), QStringLiteral("PAL_HI8_LP"), ids, &note), QStringLiteral("NTSC_HI8_LP"));
-        QVERIFY(note.isEmpty());
-        QCOMPARE(profiles::pickForSystem(QStringLiteral("NTSC"), QStringLiteral("PAL_VIDEO2000_VP"), ids, &note), QStringLiteral("NTSC_VHS"));
-        QVERIFY(!note.isEmpty());
-        QCOMPARE(profiles::pickForSystem(QStringLiteral("MESECAM"), QStringLiteral("PAL_VHS_EP"), ids, &note), QStringLiteral("MESECAM_VHS"));
-        QVERIFY(note.contains(QStringLiteral("VHS (EP)")));
-        QCOMPARE(profiles::pickForSystem(QStringLiteral("405-line"), QStringLiteral("PAL_VHS"), ids, &note), QStringLiteral("405_BETAMAX"));
     }
     void presets()
     {

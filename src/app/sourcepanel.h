@@ -1,5 +1,5 @@
 // The top of the Decode Settings dock: the Preset row, the RF capture
-// ("Source": file, sample format, sample rate, tape System and Format, what
+// ("Source": file, sample format, sample rate, tape Format, System and Variant, what
 // the file looks like with them) and its same-clock audio ("Audio Tracks":
 // sidecar file, HiFi RF capture, A/V offset). Replaces the former Open
 // dialog: MainWindow opens the capture as soon as a file is chosen and
@@ -38,7 +38,7 @@ public:
     // warning under the fields); empty: nothing to check.
     void setHint(const QString &hint);
 
-    // The tape profile shown by the System and Format combos: a built-in name
+    // The tape profile shown by the Format, System and Variant combos: a built-in name
     // or a profile file path (no signals).
     void setTapeProfile(const QString &key);
     QString tapeProfile() const { return m_tape; }
@@ -60,7 +60,7 @@ signals:
     void browseRequested();                    // the folder button of the file row
     void pathEntered(const QString &path);     // Enter in the file field
     void inputChanged();                       // format or rate changed by the user
-    void tapeProfileChosen(const QString &key); // System / Format / Custom Profile File…
+    void tapeProfileChosen(const QString &key); // Format / System / Variant / Custom Profile File…
     void sidecarChosen(const QString &path);   // empty: remove the sidecar track
     void hifiChosen(const QString &path);      // empty: remove the HiFi track
 
@@ -71,8 +71,8 @@ private:
     void updateSummary();
     void updateRowsVisible();
     void fillTapeCombos();
-    void systemActivated(int index);
     void formatActivated(int index);
+    void chooseTape(const QString &id);
     void browseSidecar();
     void browseHiFi();
     void updateAudioSection();
@@ -86,8 +86,8 @@ private:
     QList<QWidget *> m_inputRow; // format and rate rows: only with a file
     QComboBox *m_system = nullptr;
     QComboBox *m_tapeFormat = nullptr;
+    QComboBox *m_variant = nullptr;
     QString m_tape;              // the tape profile shown
-    QString m_tapeNote;          // why the format changed with the system
     QLabel *m_summary = nullptr;
     QLabel *m_hintLabel = nullptr;
     QString m_hint;
