@@ -1,8 +1,8 @@
 // Tape profiles and presets.
 //
 // Tape profiles are tape-decode's built-in profiles ("PAL_VHS_LP") or a
-// profile file. The GUI shows a built-in ID as a System ("PAL") and a Format
-// ("VHS (LP)"): describe() parses any ID, unknown ones included.
+// profile file. The GUI shows a built-in ID as Recording format, System and
+// Variant ("VHS", "PAL", "LP"): describe() parses any ID, unknown ones included.
 //
 // A preset is a base tape profile plus changed settings, saved as a
 // .tdpreset file in presetDir() (the former "user profiles" and exported
@@ -30,8 +30,9 @@ struct TapeInfo
 {
     QString id;         // e.g. "PAL_VHS_LP"
     QString system;     // display: "PAL", "PAL-M", "405-line", ...
-    QString format;     // display: "VHS (LP)", "U-matic (High Band)", ...
+    QString format;     // display: "VHS (LP)", "U-matic Hi-band", ...
     QString family;     // the format without its speed: "VHS", "Hi8", ...
+    QString variant;    // selector label: "Lo-band", "Hi-band", "SP", "LP", ...
     int systemRank = 0; // list order
     int formatRank = 0;
     bool known = false; // system and format both recognised
@@ -42,15 +43,12 @@ bool isProfileFile(const QString &key);
 TapeInfo describe(const QString &id);
 // "PAL VHS (LP)"; a profile file: its file name.
 QString tapeDisplayName(const QString &key);
-// Systems of `ids` in display order.
-QStringList systems(const QStringList &ids);
-// The profiles of one system in display order.
-QVector<TapeInfo> formats(const QString &system, const QStringList &ids);
-// The profile for `system` closest to `currentId`'s format: the same format,
-// else the same family, else VHS, else the first. *note says what changed
-// when the format could not be kept (empty otherwise).
-QString pickForSystem(const QString &system, const QString &currentId, const QStringList &ids, QString *note = nullptr);
+// Group by system in display order, with base profiles before variants.
+QVector<TapeInfo> orderedProfiles(const QStringList &ids);
+QString combination(const QVector<TapeInfo> &list, const QString &family, const QString &system, const QString &variant);
 
+QString rfProfileDir();
+QString importRfProfile(const QString &source, QString *error);
 void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings, double rfHz);
 
 // --- Presets ---
@@ -104,6 +102,8 @@ public:
     bool isModified() const;
     // The tape profile in use (for "Modified" and as the base of a saved preset).
     void setTapeProfile(const QString &key);
+    // Keep current values but stop restoring the previous preset's RF filters.
+    void detachPreset() { setCurrent(QString()); }
     // The preset selected last time (QSettings "preset/last"; former user
     // profiles migrate from "profile/last"). Applies nothing.
     void restore(const QString &legacyProfileKey = QString());

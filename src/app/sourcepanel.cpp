@@ -1,7 +1,14 @@
 #include "app/sourcepanel.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QAbstractItemView>
+#include <QFile>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QStyledItemDelegate>
+#include <QMessageBox>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -10,6 +17,7 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QSet>
 #include <QSettings>
 #include <QStyle>
 #include <QToolButton>
@@ -90,6 +98,91 @@ private:
 namespace {
 const QString kChooseFile = QStringLiteral("\x01choose");
 const QString kCurrentFile = QStringLiteral("\x01file");
+
+// Keep the remove target inside the visible popup, even when the file name is wider.
+constexpr int importedRole = Qt::UserRole + 1;
+class FormatDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit FormatDelegate(QAbstractItemView *view) : QStyledItemDelegate(view), m_view(view)
+    {
+        view->viewport()->setMouseTracking(true);
+        view->viewport()->installEventFilter(this);
+    }
+
+    static QRect crossRect(QRect row, int width)
+    {
+        row.setRight(qMin(row.right(), width - 1));
+        row.setLeft(row.right() - row.height() + 1);
+        return row;
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched != m_view->viewport())
+            return QStyledItemDelegate::eventFilter(watched, event);
+        QModelIndex next;
+        if (event->type() == QEvent::MouseMove) {
+            const auto pos = static_cast<QMouseEvent *>(event)->position().toPoint();
+            const auto index = m_view->indexAt(pos);
+            if (index.data(importedRole).toBool() &&
+                crossRect(m_view->visualRect(index), m_view->viewport()->width()).contains(pos))
+                next = index;
+        } else if (event->type() != QEvent::Leave && event->type() != QEvent::Hide) {
+            return false;
+        }
+        if (next != m_hovered) {
+            m_hovered = next;
+            if (next.isValid())
+                m_view->viewport()->setCursor(Qt::PointingHandCursor);
+            else
+                m_view->viewport()->unsetCursor();
+            m_view->viewport()->update();
+        }
+        return false;
+    }
+
+private:
+    QAbstractItemView *m_view;
+    QPersistentModelIndex m_hovered;
+
+    void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override
+    {
+        if (idx.data(Qt::AccessibleDescriptionRole).toString() == QLatin1String("separator")) {
+            p->save();
+            p->setPen(opt.palette.mid().color());
+            p->drawLine(opt.rect.left(), opt.rect.center().y(), opt.rect.right(), opt.rect.center().y());
+            p->restore();
+            return;
+        }
+        if (!idx.data(importedRole).toBool()) {
+            QStyledItemDelegate::paint(p, opt, idx);
+            return;
+        }
+        auto item = opt;
+        const QRect cross = crossRect(item.rect, m_view->viewport()->width());
+        initStyleOption(&item, idx);
+        // Paint one native row, reserving space for the transparent remove target.
+        auto *style = m_view->style();
+        const int margin = style->pixelMetric(QStyle::PM_FocusFrameHMargin, &item, m_view) + 1;
+        const int width = qMax(0, cross.left() - item.rect.left() - 2 * margin);
+        item.text = item.fontMetrics.elidedText(item.text, item.textElideMode, width);
+        style->drawControl(QStyle::CE_ItemViewItem, &item, p, m_view);
+        p->save();
+        if (idx == m_hovered) {
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(192, 45, 54));
+            p->drawRoundedRect(cross.adjusted(1, 1, -1, -1), 3, 3);
+            p->setPen(Qt::white);
+        } else {
+            // Windows can paint a pale selection even when HighlightedText is white.
+            p->setPen(item.palette.base().color().lightness() >= 128 ? Qt::black : Qt::white);
+        }
+        p->drawText(cross, Qt::AlignCenter, QStringLiteral("×"));
+        p->restore();
+    }
+};
 
 QLabel *noteLabel()
 {
@@ -173,21 +266,39 @@ SourcePanel::SourcePanel(QWidget *parent) : QWidget(parent)
     m_hintLabel->hide();
     g->addWidget(m_hintLabel, g->rowCount(), 1, 1, 2);
 
-    // Tape profile: System + Format (built-in IDs such as PAL_VHS_LP), or a profile file.
-    m_system = new QComboBox;
-    m_system->setToolTip(tr("Television system of the tape. Custom Profile File… uses a tape-decode profile file instead of a "
-                            "built-in profile."));
+    // Recording format determines the available systems, then variants.
     m_tapeFormat = new QComboBox;
-    m_tapeFormat->setToolTip(tr("Tape format and recording speed (the tape profile)."));
-    for (QComboBox *c : {m_system, m_tapeFormat}) {
+    m_tapeFormat->setItemDelegate(new FormatDelegate(m_tapeFormat->view()));
+    m_tapeFormat->view()->viewport()->installEventFilter(this);
+    m_system = new QComboBox;
+    m_variant = new QComboBox;
+    m_system->setObjectName(QStringLiteral("tapeSystem"));
+    m_tapeFormat->setObjectName(QStringLiteral("tapeFormat"));
+    m_variant->setObjectName(QStringLiteral("tapeVariant"));
+    for (QComboBox *c : {m_tapeFormat, m_system, m_variant}) {
         c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         c->setMinimumContentsLength(6);
         c->setMaxVisibleItems(30);
     }
+    rowlayout::addRow(g, rowlayout::makeLabel(tr("Recording format"), m_tapeFormat), m_tapeFormat);
     rowlayout::addRow(g, rowlayout::makeLabel(tr("System"), m_system), m_system);
-    rowlayout::addRow(g, rowlayout::makeLabel(tr("Tape format"), m_tapeFormat), m_tapeFormat);
-    connect(m_system, qOverload<int>(&QComboBox::activated), this, &SourcePanel::systemActivated);
+    rowlayout::addRow(g, rowlayout::makeLabel(tr("Variant"), m_variant), m_variant);
+    m_override = new QCheckBox(tr("Override"));
+    m_override->setObjectName(QStringLiteral("overrideSystem"));
+    m_override->setToolTip(tr("Disable compatibility filtering to select the recording format, system and variant independently. "
+                              "Experimental combinations may not decode correctly."));
+    g->addWidget(m_override, g->rowCount(), 1, 1, 2);
+    connect(m_override, &QCheckBox::toggled, this, [this](bool on) {
+        if (!on && m_tape.contains('+'))
+            chooseTape(m_tape.section('+', 0, 0));
+        else
+            fillTapeCombos();
+    });
     connect(m_tapeFormat, qOverload<int>(&QComboBox::activated), this, &SourcePanel::formatActivated);
+    for (QComboBox *combo : {m_system, m_variant})
+        connect(combo, qOverload<int>(&QComboBox::activated), this, [this, combo](int index) {
+            chooseTape(combo->itemData(index).toString());
+        });
     m_tape = QStringLiteral("PAL_VHS");
 
     // --- Audio Tracks ---
@@ -330,8 +441,6 @@ void SourcePanel::updateSummary()
         if (!main.isEmpty())
             lines << main;
     }
-    if (!m_tapeNote.isEmpty())
-        lines << m_tapeNote;
     m_summary->setText(lines.join(QLatin1Char('\n')));
     m_summary->setVisible(!lines.isEmpty());
     // A guess to check: amber with a warning sign, not the grey of the notes.
@@ -349,6 +458,10 @@ void SourcePanel::setTapeProfile(const QString &key)
 {
     if (key.isEmpty())
         return;
+    if (profiles::isProfileFile(key) || key.contains('+')) {
+        QSignalBlocker block(m_override);
+        m_override->setChecked(!profiles::isProfileFile(key) && key.contains('+'));
+    }
     m_tape = key;
     fillTapeCombos();
 }
@@ -357,86 +470,170 @@ void SourcePanel::fillTapeCombos()
 {
     const QStringList ids = td::profileNames();
     const bool file = profiles::isProfileFile(m_tape);
-    const profiles::TapeInfo info = profiles::describe(m_tape);
-    QSignalBlocker b1(m_system), b2(m_tapeFormat);
-    m_system->clear();
-    for (const QString &s : profiles::systems(ids))
-        m_system->addItem(s, s);
-    m_system->insertSeparator(m_system->count());
-    if (file) {
-        m_system->addItem(tr("File: %1").arg(QFileInfo(m_tape).fileName()), kCurrentFile);
-        m_system->setItemData(m_system->count() - 1, QDir::toNativeSeparators(m_tape), Qt::ToolTipRole);
-    }
-    m_system->addItem(tr("Custom Profile File…"), kChooseFile);
-    m_system->setItemData(m_system->count() - 1, tr("Use a tape-decode profile file (JSON)"), Qt::ToolTipRole);
+    const QString base = file ? m_tape : m_tape.section('+', 0, 0);
+    const profiles::TapeInfo info = profiles::describe(base);
+    QSignalBlocker b1(m_tapeFormat), b2(m_system), b3(m_variant);
     m_tapeFormat->clear();
-    if (file) {
-        m_system->setCurrentIndex(m_system->findData(kCurrentFile));
-        m_tapeFormat->addItem(tr("From the profile file"));
-        m_tapeFormat->setEnabled(false);
-        m_tapeFormat->setToolTip(QDir::toNativeSeparators(m_tape));
+    m_system->clear();
+    m_variant->clear();
+    m_system->setEnabled(false);
+    m_variant->setEnabled(false);
+    m_tapeFormat->setToolTip(file ? QDir::toNativeSeparators(m_tape) : tr("Tape profile: %1").arg(m_tape));
+    m_system->setToolTip(tr("Television systems supported by the selected recording format."));
+    m_variant->setToolTip(tr("Recording speed or format variant."));
+
+    // Store a valid target profile on each option. Prefer the current system
+    // across formats and the current variant across systems.
+    const auto list = profiles::orderedProfiles(ids);
+    m_override->setEnabled(!file && ids.contains(base));
+    const bool unlocked = !file && m_override->isChecked();
+    const bool mono = unlocked && m_tape.endsWith(QLatin1String("+MONO"));
+    const QString sources = mono ? m_tape.chopped(5) : m_tape;
+    const QString selected = unlocked && sources.contains('+')
+        ? profiles::describe(sources.section('+', 1, 1)).system : info.system;
+    if (unlocked) {
+        const auto suffix = mono ? QStringLiteral("+MONO") : QString();
+        const auto variant = sources.count('+') == 2 ? profiles::describe(sources.section('+', 2)).variant : info.variant;
+        for (const auto &t : list) {
+            if (m_tapeFormat->findText(t.family) < 0)
+                m_tapeFormat->addItem(t.family, profiles::combination(list, t.family, selected, variant) + suffix);
+            if (m_system->findText(t.system) < 0)
+                m_system->addItem(t.system, profiles::combination(list, info.family, t.system, variant));
+            if (m_variant->findText(t.variant) < 0)
+                m_variant->addItem(t.variant, profiles::combination(list, info.family, selected, t.variant) + suffix);
+        }
+        appendProfileFiles();
+        m_tapeFormat->setCurrentText(info.family);
+        m_system->addItem(tr("Monochrome"), sources + QStringLiteral("+MONO"));
+        if (mono)
+            m_system->setCurrentIndex(m_system->count() - 1);
+        else
+            m_system->setCurrentText(selected);
+        m_variant->setCurrentText(variant);
+        m_system->setEnabled(true);
+        m_variant->setEnabled(true);
+        for (auto *combo : {m_tapeFormat, m_system, m_variant}) {
+            combo->setToolTip(tr("Profile sources (RF + system + optional variant): %1").arg(m_tape));
+            for (int i = 0; i < combo->count(); ++i)
+                combo->setItemData(i, combo->itemData(i), Qt::ToolTipRole);
+        }
+        const auto tip = tr("Disable colour decoding and keep %1 timing.").arg(selected);
+        m_system->setItemData(m_system->count() - 1, tip, Qt::ToolTipRole);
+        if (mono)
+            m_system->setToolTip(tip);
         return;
     }
-    m_tapeFormat->setEnabled(true);
-    int si = m_system->findData(info.system);
-    if (si < 0) { // not a built-in profile (any more): show it anyway
-        m_system->insertItem(0, info.system, info.system);
-        si = 0;
+    QSet<QString> preferred;
+    for (const auto &t : list) {
+        if (m_tapeFormat->findText(t.family) < 0)
+            m_tapeFormat->addItem(t.family, t.id);
+        if (!file && t.system == selected && !preferred.contains(t.family)) {
+            m_tapeFormat->setItemData(m_tapeFormat->findText(t.family), t.id);
+            preferred.insert(t.family);
+        }
+        if (file || t.family != info.family)
+            continue;
+        const int system = m_system->findText(t.system);
+        if (system < 0)
+            m_system->addItem(t.system, t.id);
+        else if (t.variant == info.variant)
+            m_system->setItemData(system, t.id);
+        if (t.system == info.system) {
+            m_variant->addItem(t.variant, t.id);
+            m_variant->setItemData(m_variant->count() - 1, t.id, Qt::ToolTipRole);
+        }
     }
-    m_system->setCurrentIndex(si);
-    const QVector<profiles::TapeInfo> list = profiles::formats(info.system, ids);
-    for (const profiles::TapeInfo &t : list) {
-        m_tapeFormat->addItem(t.format, t.id);
-        m_tapeFormat->setItemData(m_tapeFormat->count() - 1, tr("Tape profile %1").arg(t.id), Qt::ToolTipRole);
+    appendProfileFiles();
+    if (file)
+        return;
+
+    const int variant = m_variant->findData(base);
+    if (variant < 0) {
+        m_tapeFormat->setPlaceholderText(tr("%1 (unavailable)").arg(m_tape));
+        m_tapeFormat->setCurrentIndex(-1);
+        m_system->clear();
+        m_variant->clear();
+        return;
     }
-    int fi = m_tapeFormat->findData(m_tape);
-    if (fi < 0) {
-        m_tapeFormat->addItem(info.format, m_tape);
-        fi = m_tapeFormat->count() - 1;
-    }
-    m_tapeFormat->setCurrentIndex(fi);
-    m_tapeFormat->setToolTip(tr("Tape format and recording speed. Tape profile: %1").arg(m_tape));
-    m_system->setToolTip(tr("Television system of the tape. Tape profile: %1. Custom Profile File… uses a tape-decode profile file "
-                            "instead.").arg(m_tape));
+    m_tapeFormat->setCurrentText(info.family);
+    m_tapeFormat->setItemData(m_tapeFormat->currentIndex(), base);
+    m_system->setCurrentText(selected);
+    m_system->setEnabled(m_system->count() > 1);
+    m_variant->setCurrentIndex(variant);
+    m_variant->setEnabled(m_variant->count() > 1);
 }
 
-void SourcePanel::systemActivated(int index)
+void SourcePanel::appendProfileFiles()
 {
-    const QString data = m_system->itemData(index).toString();
+    const QDir dir(profiles::rfProfileDir());
+    const int firstFile = m_tapeFormat->count();
+    m_tapeFormat->insertSeparator(firstFile);
+    const auto files = dir.entryInfoList({"*.json"}, QDir::Files | QDir::Readable, QDir::Name | QDir::IgnoreCase);
+    for (const auto &f : files) {
+        const auto path = f.absoluteFilePath();
+        if (QFileInfo::exists(path + ".removed"))
+            continue;
+        const int row = m_tapeFormat->count();
+        m_tapeFormat->addItem(f.completeBaseName(), path);
+        m_tapeFormat->setItemData(row, true, importedRole);
+        m_tapeFormat->setItemData(row, f.fileName(), Qt::ToolTipRole);
+    }
+    if (profiles::isProfileFile(m_tape)) {
+        int row = m_tapeFormat->findData(m_tape);
+        if (row < 0) {
+            row = m_tapeFormat->count();
+            m_tapeFormat->addItem(tr("File: %1").arg(QFileInfo(m_tape).fileName()), kCurrentFile);
+        }
+        m_tapeFormat->setCurrentIndex(row);
+    }
+
+    if (m_tapeFormat->count() > firstFile + 1)
+        m_tapeFormat->insertSeparator(m_tapeFormat->count());
+    m_tapeFormat->addItem(tr("Import profile…"), kChooseFile);
+}
+
+void SourcePanel::formatActivated(int index)
+{
+    const QString data = m_tapeFormat->itemData(index).toString();
+    if (profiles::isProfileFile(data)) {
+        emit importedRfChosen(data);
+        return;
+    }
     if (data == kCurrentFile)
         return;
     if (data == kChooseFile) {
         QSettings s;
         const QString dir = s.value(QStringLiteral("profile/fileDir"), QDir::homePath()).toString();
-        const QString f = QFileDialog::getOpenFileName(this, tr("Custom Profile File"), dir, tr("tape-decode profiles (*.json);;All files (*)"));
+        const QString f = QFileDialog::getOpenFileName(this, tr("Import profile"), dir, tr("JSON files (*.json)"));
         if (f.isEmpty()) {
             fillTapeCombos(); // back to the current one
             return;
         }
         s.setValue(QStringLiteral("profile/fileDir"), QFileInfo(f).absolutePath());
-        m_tapeNote.clear();
-        emit tapeProfileChosen(f);
+        importProfile(f);
         return;
     }
-    QString note;
-    const QString id = profiles::pickForSystem(data, profiles::isProfileFile(m_tape) ? QString() : m_tape, td::profileNames(), &note);
-    if (id.isEmpty() || id == m_tape) {
-        fillTapeCombos();
-        return;
-    }
-    m_tapeNote = note;
-    updateSummary();
-    emit tapeProfileChosen(id);
+    chooseTape(data);
 }
 
-void SourcePanel::formatActivated(int index)
+void SourcePanel::importProfile(const QString &file)
 {
-    const QString id = m_tapeFormat->itemData(index).toString();
-    if (id.isEmpty() || id == m_tape)
+    QString error;
+    const auto path = profiles::importRfProfile(file, &error);
+    if (path.isEmpty()) {
+        fillTapeCombos();
+        QMessageBox::warning(this, tr("Import profile"), error);
         return;
-    m_tapeNote.clear();
-    updateSummary();
-    emit tapeProfileChosen(id);
+    }
+    emit importedRfChosen(path);
+}
+
+void SourcePanel::chooseTape(const QString &id)
+{
+    if (id.isEmpty())
+        return;
+    if (id != m_tape)
+        emit tapeProfileChosen(id);
 }
 
 void SourcePanel::setSidecarPath(const QString &path)
@@ -484,6 +681,35 @@ void SourcePanel::setCaptureOpen(bool open)
 
 bool SourcePanel::eventFilter(QObject *watched, QEvent *event)
 {
+    if ((event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)
+        && watched == m_tapeFormat->view()->viewport()) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        auto *view = m_tapeFormat->view();
+        const auto pos = mouse->position().toPoint();
+        const auto index = view->indexAt(pos);
+        const auto rect = FormatDelegate::crossRect(view->visualRect(index), view->viewport()->width());
+        const bool cross = index.data(importedRole).toBool() && rect.contains(pos);
+        if (mouse->button() == Qt::LeftButton && event->type() == QEvent::MouseButtonPress) {
+            m_removePath = cross ? index.data(Qt::UserRole).toString() : QString();
+            if (cross)
+                return true;
+        } else if (mouse->button() == Qt::LeftButton && (!m_removePath.isEmpty() || cross)) {
+            const QString path = m_removePath;
+            m_removePath.clear();
+            if (cross && !path.isEmpty() && path == index.data(Qt::UserRole).toString()) {
+                m_tapeFormat->hidePopup();
+                // Projects, presets and queued jobs keep the original path.
+                QFile marker(path + ".removed");
+                if (!marker.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+                    QMessageBox::warning(this, tr("Remove profile"), marker.errorString());
+                else if (m_tape == path)
+                    chooseTape(QStringLiteral("PAL_VHS"));
+                else
+                    fillTapeCombos();
+            }
+            return true;
+        }
+    }
     if (watched == m_offset && event->type() == QEvent::EnabledChange)
         m_offsetReset->setEnabled(m_offset->isEnabled());
     return QWidget::eventFilter(watched, event);

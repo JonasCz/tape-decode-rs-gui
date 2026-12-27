@@ -1,14 +1,12 @@
 //! Decode profile loading: parsing the embedded profile tables and expanding
 //! each profile's `format` and `sys_params` `base` inheritance chains into a
-//! flat [`DecodeProfile`].
+//! flat decode profile.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{bail, Context as _, Result};
 use serde_json::{Map, Value};
-
-use tape_decode::DecodeProfile;
 
 const SYS_PARAMS: &str = include_str!("sys_params.json");
 const FORMAT_PARAMS: &str = include_str!("format_params.json");
@@ -203,10 +201,6 @@ fn load_profiles() -> Result<Map<String, Value>> {
     Ok(profiles)
 }
 
-fn deserialize_profile(profile: Value, source: &str) -> Result<DecodeProfile> {
-    serde_json::from_value(profile).with_context(|| format!("failed to load profile {source}"))
-}
-
 /// Return the names of every embedded profile, sorted alphabetically.
 pub fn profile_names() -> Result<Vec<String>> {
     let profiles: Map<String, Value> = serde_json::from_str(PROFILES)?;
@@ -215,15 +209,27 @@ pub fn profile_names() -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Look up a profile by name and deserialize it into a [`DecodeProfile`].
-pub fn load_profile(name: &str) -> Result<DecodeProfile> {
-    deserialize_profile(flatten_profile(Some(name), None)?, name)
-}
-
-/// Load one profile directly from a JSON file.
-pub fn load_profile_file(path: &Path) -> Result<DecodeProfile> {
-    let source = format!("file {}", path.display());
-    deserialize_profile(flatten_profile(None, Some(path))?, &source)
+// Transfer only the changes made by a variant, preserving unrelated RF settings.
+fn apply_variant(target: &mut Value, base: &Value, variant: &Value) {
+    if base == variant {
+        return;
+    }
+    if let (Some(dst), Some(old), Some(new)) =
+        (target.as_object_mut(), base.as_object(), variant.as_object())
+    {
+        for key in old.keys() {
+            if !new.contains_key(key) {
+                dst.remove(key);
+            }
+        }
+        for (key, value) in new {
+            if old.get(key) != Some(value) {
+                apply_variant(dst.entry(key.clone()).or_insert(Value::Null), &base[key], value);
+            }
+        }
+    } else {
+        *target = variant.clone();
+    }
 }
 
 /// Resolve a profile to its flattened JSON object: the `format` and the
@@ -233,10 +239,25 @@ pub fn load_profile_file(path: &Path) -> Result<DecodeProfile> {
 pub fn flatten_profile(profile: Option<&str>, profile_file: Option<&Path>) -> Result<Value> {
     match (profile, profile_file) {
         (Some(name), None) => {
-            let mut profiles = load_profiles()?;
-            profiles
-                .remove(name)
-                .with_context(|| format!("unknown profile: {name}"))
+            let profiles = load_profiles()?;
+            let lookup = |id: &str| profiles.get(id).with_context(|| format!("unknown profile: {id}"));
+            let sources = name.strip_suffix("+MONO").unwrap_or(name);
+            let mut ids = sources.split('+');
+            let mut profile = lookup(ids.next().unwrap())?.clone();
+            if let Some(system) = ids.next() {
+                profile["sys_params"] = lookup(system)?["sys_params"].clone();
+            }
+            if let Some(variant) = ids.next() {
+                let base = variant.split('_').take(2).collect::<Vec<_>>().join("_");
+                apply_variant(&mut profile, lookup(&base)?, lookup(variant)?);
+            }
+            if ids.next().is_some() {
+                bail!("invalid profile combination: {name}");
+            }
+            if sources != name {
+                profile["sys_params"]["color_system"] = Value::String("Monochrome".into());
+            }
+            Ok(profile)
         }
         (None, Some(path)) => {
             let data = std::fs::read_to_string(path)

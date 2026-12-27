@@ -37,19 +37,20 @@ struct SystemDef
 // Display order.
 const SystemDef kSystems[] = {
     {"PAL", "PAL"},           {"NTSC", "NTSC"},        {"SECAM", "SECAM"},       {"MESECAM", "MESECAM"},
-    {"MPAL", "PAL-M"},        {"NLINHA", "PAL-N"},     {"405", "405-line"},      {"819", "819-line"},
+    {"MPAL", "PAL-M"},        {"NLINHA", "N-Linha"},     {"405", "405-line"},      {"819", "819-line"},
 };
 
 struct FormatDef
 {
     const char *token;
     const char *label;
+    const char *baseVariant = "Standard"; // profile without a suffix
 };
 const FormatDef kFormats[] = {
-    {"VHS", "VHS"},           {"SVHS", "S-VHS"},       {"VIDEO8", "Video8"},     {"HI8", "Hi8"},
-    {"BETAMAX", "Betamax"},   {"SUPERBETA", "SuperBeta"}, {"UMATIC", "U-matic"}, {"VIDEO2000", "Video 2000"},
-    {"VCR", "VCR"},           {"EIAJ", "EIAJ"},        {"VHD", "VHD"},           {"TYPEB", "1\" Type B"},
-    {"TYPEC", "1\" Type C"},  {"QUADRUPLEX", "Quadruplex"},
+    {"VHS", "VHS", "SP"},           {"SVHS", "S-VHS"},       {"VIDEO8", "Video8"},     {"HI8", "Hi8", "SP"},
+    {"BETAMAX", "Betamax"},   {"SUPERBETA", "SuperBeta"}, {"UMATIC", "U-matic", "Lo-band"}, {"VIDEO2000", "Video 2000", "SP"},
+    {"VCR", "VCR"},           {"EIAJ", "EIAJ"},        {"VHD", "VHD"},           {"TYPEB", "Type B"},
+    {"TYPEC", "Type C"},      {"QUADRUPLEX", "Quadruplex"},
 };
 
 // Variants after the format token, in list order.
@@ -59,7 +60,7 @@ struct VariantDef
     const char *suffix;
 };
 const VariantDef kVariants[] = {
-    {"HIFI", " HiFi"}, {"ET", " ET"}, {"SP", " SP"}, {"HI", " (High Band)"}, {"LP", " (LP)"}, {"EP", " (EP)"}, {"VP", " (VP)"},
+    {"HIFI", " HiFi"}, {"ET", " ET"}, {"HI", " (High Band)"}, {"SP", " SP"}, {"LP", " (LP)"}, {"EP", " (EP)"}, {"VP", " (VP)"},
 };
 
 QString titleCase(const QString &token)
@@ -80,6 +81,7 @@ TapeInfo describe(const QString &id)
 {
     TapeInfo t;
     t.id = id;
+    t.variant = QObject::tr("Standard");
     const QStringList parts = id.split(QLatin1Char('_'), Qt::SkipEmptyParts);
     if (parts.size() < 2) {
         t.system = QObject::tr("Other");
@@ -104,9 +106,17 @@ TapeInfo describe(const QString &id)
         if (parts[1].compare(QLatin1String(kFormats[i].token), Qt::CaseInsensitive) == 0) {
             t.family = QString::fromUtf8(kFormats[i].label);
             t.formatRank = i * 100;
+            t.variant = QString::fromUtf8(kFormats[i].baseVariant);
             fmtKnown = true;
         }
     t.format = t.family;
+    if (parts.size() > 2) {
+        t.variant = parts.mid(2).join(QLatin1Char(' ')).toUpper();
+        if (t.variant == QLatin1String("HI"))
+            t.variant = QStringLiteral("Hi");
+        else if (t.variant == QLatin1String("HIFI"))
+            t.variant = QStringLiteral("HiFi");
+    }
     for (int p = 2; p < parts.size(); ++p) {
         bool found = false;
         for (int v = 0; v < int(std::size(kVariants)); ++v)
@@ -121,6 +131,13 @@ TapeInfo describe(const QString &id)
             fmtKnown = false;
         }
     }
+    if (t.family == QLatin1String("U-matic")) {
+        if (t.variant == QLatin1String("Hi"))
+            t.variant = QStringLiteral("Hi-band");
+        else if (t.variant == QLatin1String("SP"))
+            t.variant = QStringLiteral("Hi-band SP");
+        t.format = t.family + QLatin1Char(' ') + t.variant;
+    }
     t.known = sysKnown && fmtKnown;
     return t;
 }
@@ -131,65 +148,63 @@ QString tapeDisplayName(const QString &key)
         return QString();
     if (isProfileFile(key))
         return QFileInfo(key).fileName();
+    if (key.endsWith(QLatin1String("+MONO")))
+        return QObject::tr("%1 (Monochrome)").arg(tapeDisplayName(key.chopped(5)));
+    if (key.contains('+')) {
+        const auto parts = key.split('+');
+        return QObject::tr("%1 %2 %3 (override)").arg(describe(parts.at(1)).system,
+            describe(parts.first()).family, describe(parts.size() == 3 ? parts.last() : parts.first()).variant);
+    }
     const TapeInfo t = describe(key);
     return t.system == QObject::tr("Other") ? t.format : QStringLiteral("%1 %2").arg(t.system, t.format);
 }
 
-QStringList systems(const QStringList &ids)
+QVector<TapeInfo> orderedProfiles(const QStringList &ids)
 {
     QVector<TapeInfo> all;
     for (const QString &id : ids)
         all << describe(id);
     std::stable_sort(all.begin(), all.end(), [](const TapeInfo &a, const TapeInfo &b) {
-        return a.systemRank != b.systemRank ? a.systemRank < b.systemRank : a.system < b.system;
-    });
-    QStringList out;
-    for (const TapeInfo &t : all)
-        if (!out.contains(t.system))
-            out << t.system;
-    return out;
-}
-
-QVector<TapeInfo> formats(const QString &system, const QStringList &ids)
-{
-    QVector<TapeInfo> out;
-    for (const QString &id : ids) {
-        const TapeInfo t = describe(id);
-        if (t.system == system)
-            out << t;
-    }
-    std::stable_sort(out.begin(), out.end(), [](const TapeInfo &a, const TapeInfo &b) {
+        if (a.systemRank != b.systemRank)
+            return a.systemRank < b.systemRank;
+        if (a.system != b.system)
+            return a.system < b.system;
         return a.formatRank != b.formatRank ? a.formatRank < b.formatRank : a.format < b.format;
     });
-    return out;
+    return all;
 }
 
-QString pickForSystem(const QString &system, const QString &currentId, const QStringList &ids, QString *note)
+QString combination(const QVector<TapeInfo> &list, const QString &family, const QString &system, const QString &variant)
 {
-    if (note)
-        note->clear();
-    const QVector<TapeInfo> list = formats(system, ids);
-    if (list.isEmpty())
-        return QString();
-    const TapeInfo cur = describe(currentId);
-    const bool hasCurrent = !currentId.isEmpty() && !isProfileFile(currentId);
-    auto found = [&](const TapeInfo &t) {
-        if (note && hasCurrent && t.format != cur.format)
-            *note = QObject::tr("%1 does not exist for %2: %3 instead.").arg(cur.format, system, t.format);
-        return t.id;
-    };
-    if (hasCurrent) {
-        for (const TapeInfo &t : list)
-            if (t.format == cur.format)
-                return t.id;
-        for (const TapeInfo &t : list)
-            if (t.family == cur.family)
-                return found(t);
+    // Stable registry order breaks ties in favour of the first base profile.
+    QString rf, sys, donor;
+    int rfRank = -1, sysRank = -1, donorRank = -1;
+    for (const auto &t : list) {
+        const bool sameFamily = t.family == family;
+        const bool sameSystem = t.system == system;
+        const bool sameVariant = t.variant == variant;
+        if (sameFamily && sameSystem && sameVariant)
+            return t.id;
+        const int rank = 2 * sameVariant + sameSystem;
+        if (sameFamily && rank > rfRank) {
+            rfRank = rank;
+            rf = t.id;
+        }
+        if (sameSystem && int(sameFamily) > sysRank) {
+            sysRank = sameFamily;
+            sys = t.id;
+        }
+        if (sameVariant && int(sameSystem) > donorRank) {
+            donorRank = sameSystem;
+            donor = t.id;
+        }
     }
-    for (const TapeInfo &t : list)
-        if (t.format == QLatin1String("VHS"))
-            return found(t);
-    return found(list.first());
+    if (rf.isEmpty() || sys.isEmpty() || donor.isEmpty())
+        return {};
+    QString key = rf + '+' + sys;
+    if (rfRank < 2)
+        key += '+' + donor;
+    return key;
 }
 
 // --- Presets ---
@@ -730,6 +745,63 @@ void PresetController::importVhsDecodeParams()
     if (!ignored.isEmpty())
         QMessageBox::information(m_window, title,
                                  tr("These parameters have no setting here and were left out:\n\n%1").arg(ignored.join(QStringLiteral(", "))));
+}
+
+QString rfProfileDir()
+{
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("rf-profiles");
+}
+
+QString importRfProfile(const QString &source, QString *error)
+{
+    const QFileInfo input(source);
+    // Import immediately activates the profile. Check it before persisting a copy.
+    td::profileDefaultsJson(input.absoluteFilePath(), error);
+    if (!error->isEmpty())
+        return {};
+    QFile file(input.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = file.errorString();
+        return {};
+    }
+    const auto bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        *error = file.errorString();
+        return {};
+    }
+    file.close();
+    const QDir dir(rfProfileDir());
+    if (!QDir().mkpath(dir.absolutePath())) {
+        *error = QObject::tr("Could not create %1").arg(dir.absolutePath());
+        return {};
+    }
+    QString stem = input.completeBaseName();
+    if (stem.isEmpty() || stem.startsWith('.'))
+        stem.prepend("Profile");
+    QString path = dir.filePath(stem + ".json");
+    for (int n = 2; QFileInfo::exists(path); ++n) {
+        QFile existing(path);
+        if (QFileInfo(path) == input || (existing.open(QIODevice::ReadOnly) && existing.readAll() == bytes)) {
+            QFile marker(path + ".removed");
+            if (marker.exists() && !marker.remove()) {
+                *error = marker.errorString();
+                return {};
+            }
+            return path;
+        }
+        path = dir.filePath(stem + QStringLiteral(" (%1).json").arg(n));
+    }
+    QFile stored(path);
+    if (!stored.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        *error = stored.errorString();
+        return {};
+    }
+    if (stored.write(bytes) != bytes.size() || !stored.flush()) {
+        *error = stored.errorString();
+        stored.remove();
+        return {};
+    }
+    return path;
 }
 
 void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings, double rfHz)

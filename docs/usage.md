@@ -36,7 +36,7 @@ The dock starts with the **Preset** row ([Presets](#presets)), then the **Source
 | Sample format | `u8`, `s8`, `s16le`, `u16le`, `f32le`, FLAC. Changing it reopens the capture. Shown once a file is chosen. |
 | Sample rate | RF sample rate in MHz (1 to 200; default 40). A typed value applies on `Enter` or when leaving the field; arrow steps apply once they pause. Changing it reopens the capture. |
 | Summary | Under the rate, in small text: the file size and the length it gives with the chosen format and rate (`100.0 MB · 00:00:05.000`; for FLAC, the real sample count of the stream, with the kind of FLAC and its bit depth). It updates as the format or rate changes, so a wrong rate or format shows up at once as an odd length. A FLAC that does not open at the chosen rate says why here ([FLAC captures](#flac-captures)). What was only guessed from the name (and should be checked) follows as an amber warning. With no capture open the line says that the settings apply to the next capture opened. |
-| System, Tape format | The tape profile ([Tape profiles](#tape-profiles)). |
+| Recording format, System, Variant | The tape profile ([Tape profiles](#tape-profiles)). |
 
 The **Audio Tracks** section below it (shown with a capture open; folded up while it has no track):
 
@@ -137,16 +137,24 @@ for this capture exists with the same profile, restores it ([Projects](#projects
 
 ## Tape profiles
 
-The **System** and **Tape format** combos in the Source section select the tape-decode profile: System is the
-television system (PAL, NTSC, SECAM, MESECAM, PAL-M, PAL-N, 405-line, 819-line), Tape format the format and speed
-that exist for it (`VHS`, `VHS (LP)`, `S-VHS ET`, `Hi8 (EP)`, `Betamax HiFi`, `U-matic (High Band)`, `1" Type B`,
-...). The profile's ID (for example `PAL_VHS_LP`) is in their tooltips. Choosing one rebuilds the decoder and
-re-decodes the shown position with the new profile; until a frame decodes the picture is empty, and when none
-does (for example an NTSC profile on a PAL capture) the [no-signal](#no-signal-handling) message shows. A profile
-that cannot be built for the capture is reported and the previous one stays selected. Changing the system keeps
-the tape format when the new system has it, else the same format at another speed, else VHS; the summary line says when the format changed. *Custom Profile File…* at the end of the System
-list uses a tape-decode profile file (JSON) instead; it is then listed as *File: <name>*. The profile decides
-which chroma decoders and system-specific options apply.
+In **Source**, choose **Recording format** first, then **System** and **Variant**. For example, VHS,
+PAL and LP select `PAL_VHS_LP`. The lists show compatible choices. Changing format keeps the current
+system when available. Changing system keeps the variant when available. A list with one choice is disabled.
+The decoder rebuilds at the current position when you change the profile.
+
+Enable **Override** to mix formats, systems and variants independently. These combinations are experimental.
+The tooltips identify the source profiles. To decode in black and white, choose the timing system first,
+then select **Monochrome** under **System**. This keeps the timing of the previous system. Turn off
+**Override** to return to the base recording profile.
+
+Choose **Recording format → Import profile…** to load a tape-decode JSON file. The GUI stores a copy
+and selects it. The file supplies the system and variant. Selecting an imported profile clears manual
+profile overrides and deselects the previous preset. Other settings, including preview and export, stay
+as they are. The saved preset itself is unchanged.
+
+Click **×** beside an imported profile to hide it from the list. Removing the active entry selects PAL VHS.
+The stored copy stays on disk so saved projects, presets and queued exports can still use it. Import the
+same file again to restore the entry. A different file with the same name gets a numbered copy.
 
 ## The settings panel
 
@@ -161,7 +169,9 @@ scrolling list, in the order of the decode pipeline. The row at the top stays in
   line, and *Copy as Command Line* as a `tape-decode decode` command with the profile, input format and rate and
   the changed decoder options spelled as the CLI flags (`--sharpness 20 --no-comb ...`). Placeholders such as
   `<input>` stand for what the GUI does not know; settings with no CLI equivalent (preview, colour decoding,
-  export) trail as `#` comment lines.
+  export) trail as `#` comment lines. For combined or monochrome profiles, the command uses
+  `--profile-file tuned.json`. Use **Preset → Export RF Profile…** to save that file in the command's
+  working directory, or replace `tuned.json` with the exported file's path.
 - The **reset** button is *Reset All to Defaults* (as in the Preset menu; it asks first).
 
 A changed setting has a bold label in the accent colour and a reset arrow at the end of its row (click it, or
@@ -207,7 +217,7 @@ option decide.
 Use *Export RF profile…* in **RF Filter Tuning** or *Preset ▸ Export RF Profile…* to save a standalone
 tape-decode JSON profile. It includes the current filter edits (even before *Apply & Close*) and the other
 *Profile* settings. Inherited values are included, so the original profile file is no longer needed.
-Open it with *Custom Profile File…* or use `tape-decode decode --profile-file tuned.json` with your usual
+Open it with **Recording format → Import profile…** or use `tape-decode decode --profile-file tuned.json` with your usual
 capture arguments. Use a preset to keep other settings such as preview and export options.
 
 The settings are named like vhs-decode's parameters, so a vhs-decode parameters file can be applied with *Preset ▸

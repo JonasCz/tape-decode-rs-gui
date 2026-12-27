@@ -7,6 +7,8 @@
 #include <cmath>
 #include <QComboBox>
 #include <QJsonDocument>
+#include <QAbstractItemView>
+#include <QUuid>
 #include <QLabel>
 #include <QMessageBox>
 #include <QSignalSpy>
@@ -17,6 +19,7 @@
 #include <QToolButton>
 
 #include "app/profiles.h"
+#include "app/sourcepanel.h"
 #include "app/project.h"
 #include "app/mainwindow.h"
 #include <QPushButton>
@@ -851,6 +854,15 @@ private slots:
         c = p.commandLineText();
         QVERIFY(!c.contains(QStringLiteral("--video-lpf-freq")));
         QVERIFY2(c.contains(QStringLiteral("--profile-file")), qPrintable(c));
+        for (const QString &key : QStringList{"PAL_VHS+MONO", "PAL_UMATIC_HI+SECAM_VHS"}) {
+            p.setCommandContext(key, "u8", 40, "test.u8");
+            c = p.commandLineText();
+            QVERIFY(c.contains("--profile-file tuned.json"));
+            QVERIFY(c.contains("Export RF Profile"));
+            QVERIFY(!c.contains("--profile " + key));
+        }
+        p.setCommandContext("custom+file.json", "u8", 40, "test.u8");
+        QVERIFY(p.commandLineText().contains("--profile-file custom+file.json"));
     }
     void vhsDecodeParamsImport()
     {
@@ -1145,7 +1157,287 @@ private slots:
         QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(0.05), 2);
         QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(1), 0);
     }
-    // Tape profile IDs as System + Format.
+    void importedRfProfile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto name = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QFile source(dir.filePath(name + ".json"));
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        QString error;
+        const auto json = td::exportProfileJson("PAL_VHS+MONO", "{}", 20e6, &error);
+        QVERIFY2(!json.isEmpty(), qPrintable(error));
+        QCOMPARE(source.write(json), json.size());
+        source.close();
+        const auto path = profiles::importRfProfile(source.fileName(), &error);
+        QVERIFY2(!path.isEmpty(), qPrintable(error));
+        QVERIFY(path != source.fileName());
+        const auto cleanup = qScopeGuard([&] {
+            QFile::remove(path + ".removed");
+            QFile::remove(path);
+        });
+        QCOMPARE(profiles::importRfProfile(source.fileName(), &error), path);
+        SourcePanel panel;
+        auto *family = panel.findChild<QComboBox *>("tapeFormat");
+        QVERIFY(family);
+        connect(&panel, &SourcePanel::importedRfChosen, &panel, &SourcePanel::setTapeProfile);
+        connect(&panel, &SourcePanel::tapeProfileChosen, &panel, &SourcePanel::setTapeProfile);
+        panel.setTapeProfile("PAL_VHS+MONO");
+        const int i = family->findData(path);
+        QVERIFY(i >= 0);
+        family->showPopup();
+        auto *view = family->view();
+        const auto index = family->model()->index(i, 0);
+        view->scrollTo(index);
+        QTest::qWait(450);
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          QPoint(10, view->visualRect(index).center().y()));
+        QTRY_COMPARE(panel.tapeProfile(), path);
+        QCOMPARE(family->currentText(), name);
+        family->showPopup();
+        const auto row = view->visualRect(family->model()->index(family->currentIndex(), 0));
+        auto *viewport = view->viewport();
+        const QPoint cross(qMin(row.right(), viewport->width() - 1) - 5, row.center().y());
+        QTest::mouseMove(viewport, cross);
+        QTRY_COMPARE(viewport->cursor().shape(), Qt::PointingHandCursor);
+        const auto hover = viewport->grab().toImage();
+        QTest::mouseMove(viewport, QPoint(10, row.center().y()));
+        QTRY_VERIFY(viewport->cursor().shape() != Qt::PointingHandCursor);
+        QVERIFY(hover != viewport->grab().toImage());
+        QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, cross);
+        QVERIFY(QFileInfo::exists(path));
+        QVERIFY(source.exists());
+        QCOMPARE(family->findData(path), -1);
+        QCOMPARE(panel.tapeProfile(), QString("PAL_VHS"));
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        const auto other = td::exportProfileJson("NTSC_VHS", "{}", 20e6, &error);
+        QVERIFY(!other.isEmpty());
+        QCOMPARE(source.write(other), other.size());
+        source.close();
+        const auto second = profiles::importRfProfile(source.fileName(), &error);
+        QVERIFY(!second.isEmpty() && second != path);
+        const auto cleanupSecond = qScopeGuard([&] { QFile::remove(second); });
+        QCOMPARE(td::exportProfileJson(path, "{}", 20e6, &error), json);
+        panel.setTapeProfile(second);
+        QCOMPARE(family->findData(path), -1);
+        panel.importProfile(path);
+        QCOMPARE(panel.tapeProfile(), path);
+        QVERIFY(family->findData(path) >= 0);
+    }
+
+    void importedRfError()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto format = QSettings::defaultFormat();
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        const auto restore = qScopeGuard([format] { QSettings::setDefaultFormat(format); });
+        QFile source(dir.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".json"));
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        source.write("{}");
+        source.close();
+        QString error;
+        const auto path = QDir(profiles::rfProfileDir()).filePath(QFileInfo(source).fileName());
+        MainWindow main;
+        auto *panel = main.findChild<SourcePanel *>();
+        QVERIFY(panel);
+        auto *family = panel->findChild<QComboBox *>("tapeFormat");
+        QVERIFY(family);
+        auto *presets = main.findChild<profiles::PresetController *>();
+        QVERIFY(presets);
+        profiles::Preset saved;
+        saved.name = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        saved.base = "PAL_VHS";
+        saved.settings = {{"video_lpf_extra", 5250000}, {"sharpness", 30}};
+        const auto presetPath = profiles::presetPath(saved.name);
+        QVERIFY(profiles::savePresetFile(presetPath, saved, &error));
+        const auto cleanupPreset = qScopeGuard([&] { QFile::remove(presetPath); });
+        presets->selectPreset(saved.name);
+        QCOMPARE(main.settings()->value("video_lpf_extra").toInt(), 5250000);
+        QStringList imported;
+        const auto removeImports = qScopeGuard([&] {
+            for (const auto &file : imported)
+                QFile::remove(file);
+        });
+        for (const QString &id : QStringList{"PAL_VHS", "NTSC_VHS"}) {
+            QFile valid(dir.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".json"));
+            QVERIFY(valid.open(QIODevice::WriteOnly));
+            const auto json = td::exportProfileJson(id, "{}", 20e6, &error);
+            QVERIFY2(!json.isEmpty(), qPrintable(error));
+            QCOMPARE(valid.write(json), json.size());
+            valid.close();
+            const auto stored = QDir(profiles::rfProfileDir()).filePath(QFileInfo(valid).fileName());
+            imported.append(stored);
+            panel->importProfile(valid.fileName());
+            QVERIFY(presets->savedSettings().isEmpty());
+            QVERIFY(QSettings().value("preset/last").toString().isEmpty());
+            QVERIFY(main.settings()->isDefault("video_lpf_extra"));
+            QCOMPARE(main.settings()->value("sharpness").toInt(), 30);
+            QCOMPARE(panel->tapeProfile(), stored);
+            QCOMPARE(family->currentData().toString(), stored);
+        }
+        const auto previous = panel->tapeProfile();
+        main.settings()->setValue("video_lpf_extra", 5250000);
+        QString message;
+        QTimer timer;
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, &main, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                message = box->text();
+                box->accept();
+            }
+        });
+        timer.start(0);
+        panel->importProfile(source.fileName());
+        td::profileDefaultsJson(source.fileName(), &error);
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(message, error);
+        QCOMPARE(panel->tapeProfile(), previous);
+        QCOMPARE(family->currentData().toString(), previous);
+        QCOMPARE(main.settings()->value("video_lpf_extra").toInt(), 5250000);
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(source.exists());
+        QCOMPARE(family->findData(path), -1);
+    }
+
+    void tapeOverride()
+    {
+        SourcePanel panel;
+        connect(&panel, &SourcePanel::tapeProfileChosen, &panel, &SourcePanel::setTapeProfile);
+        panel.setTapeProfile("PAL_UMATIC_HI");
+        auto *box = panel.findChild<QCheckBox *>("overrideSystem");
+        auto *source = panel.findChild<QComboBox *>("tapeSystem");
+        QVERIFY(box && source);
+        QCOMPARE(source->count(), 2);
+        box->click();
+        QCOMPARE(source->count(), 9);
+        source->setCurrentIndex(source->findText("SECAM"));
+        emit source->activated(source->currentIndex());
+        QCOMPARE(panel.tapeProfile(), QString("PAL_UMATIC_HI+SECAM_VHS"));
+        QCOMPARE(source->currentText(), QString("SECAM"));
+        QString error;
+        auto get = [&](QString key) {
+            return QJsonDocument::fromJson(td::exportProfileJson(key, "{}", 40e6, &error)).object();
+        };
+        auto mixed = get(panel.tapeProfile());
+        QVERIFY2(!mixed.isEmpty(), qPrintable(error));
+        QCOMPARE(mixed["sys_params"], get("SECAM_VHS")["sys_params"]);
+        QCOMPARE(mixed["decoder_params"], get("PAL_UMATIC_HI")["decoder_params"]);
+        box->click();
+        QCOMPARE(panel.tapeProfile(), QString("PAL_UMATIC_HI"));
+        QCOMPARE(source->count(), 2);
+        panel.setTapeProfile("PAL_UMATIC_HI+SECAM_VHS");
+        QVERIFY(box->isChecked());
+        QCOMPARE(source->currentText(), QString("SECAM"));
+        auto *family = panel.findChild<QComboBox *>("tapeFormat");
+        auto *variant = panel.findChild<QComboBox *>("tapeVariant");
+        QVERIFY(family && variant);
+        auto pick = [](QComboBox *combo, const QString &text) {
+            const int i = combo->findText(text);
+            QVERIFY(i >= 0);
+            combo->setCurrentIndex(i);
+            emit combo->activated(i);
+        };
+        pick(family, "Video 2000");
+        QCOMPARE(source->currentText(), QString("SECAM"));
+        QCOMPARE(variant->currentText(), QString("Hi-band"));
+        pick(source, "NTSC");
+        QCOMPARE(family->currentText(), QString("Video 2000"));
+        QCOMPARE(variant->currentText(), QString("Hi-band"));
+        pick(variant, "LP");
+        QCOMPARE(panel.tapeProfile(), QString("PAL_VIDEO2000_LP+NTSC_VHS"));
+        pick(variant, "ET");
+        QCOMPARE(panel.tapeProfile(), QString("PAL_VIDEO2000+NTSC_VHS+NTSC_SVHS_ET"));
+        QCOMPARE(source->currentText(), QString("NTSC"));
+        QCOMPARE(family->currentText(), QString("Video 2000"));
+        QCOMPARE(variant->currentText(), QString("ET"));
+        pick(source, "Monochrome");
+        QCOMPARE(panel.tapeProfile(), QString("PAL_VIDEO2000+NTSC_VHS+NTSC_SVHS_ET+MONO"));
+        auto mono = get(panel.tapeProfile());
+        QVERIFY2(!mono.isEmpty(), qPrintable(error));
+        auto params = mono.value("sys_params").toObject();
+        QCOMPARE(params.value("color_system").toString(), QString("Monochrome"));
+        QCOMPARE(params.value("frame_lines").toInt(), 525);
+        pick(family, "S-VHS");
+        QCOMPARE(panel.tapeProfile(), QString("NTSC_SVHS_ET+MONO"));
+        QCOMPARE(source->currentText(), QString("Monochrome"));
+        pick(source, "PAL");
+        pick(source, "Monochrome");
+        QCOMPARE(get(panel.tapeProfile()).value("sys_params").toObject().value("frame_lines").toInt(), 625);
+        pick(source, "NTSC");
+        QCOMPARE(panel.tapeProfile(), QString("NTSC_SVHS_ET"));
+        QVERIFY(box->isChecked());
+        panel.setTapeProfile("custom+file.json");
+        QVERIFY(!box->isEnabled() && !source->isEnabled());
+    }
+
+    void tapeVariants()
+    {
+        SourcePanel panel;
+        auto *family = panel.findChild<QComboBox *>(QStringLiteral("tapeFormat"));
+        auto *variant = panel.findChild<QComboBox *>(QStringLiteral("tapeVariant"));
+        auto *system = panel.findChild<QComboBox *>(QStringLiteral("tapeSystem"));
+        QVERIFY(family && system && variant);
+        QSignalSpy chosen(&panel, &SourcePanel::tapeProfileChosen);
+        const auto ids = td::profileNames();
+        for (const QString &id : ids) {
+            panel.setTapeProfile(id);
+            const auto info = profiles::describe(id);
+            QCOMPARE(family->currentText(), info.family);
+            QCOMPARE(variant->currentData().toString(), id);
+            QCOMPARE(system->currentText(), info.system);
+            QCOMPARE(system->currentData().toString(), id);
+            QCOMPARE(family->currentData().toString(), id);
+            QSet<QString> expected, systems;
+            for (const auto &other : ids) {
+                const auto t = profiles::describe(other);
+                if (t.family != info.family)
+                    continue;
+                systems.insert(t.system);
+                if (t.system == info.system)
+                    expected.insert(t.id);
+            }
+            QCOMPARE(system->count(), systems.size());
+            QCOMPARE(system->isEnabled(), system->count() > 1);
+            for (int i = 0; i < system->count(); ++i) {
+                QVERIFY(systems.remove(system->itemText(i)));
+                const auto target = profiles::describe(system->itemData(i).toString());
+                QCOMPARE(target.family, info.family);
+                QCOMPARE(target.system, system->itemText(i));
+            }
+            QCOMPARE(variant->count(), expected.size());
+            for (int i = 0; i < variant->count(); ++i)
+                QVERIFY(expected.remove(variant->itemData(i).toString()));
+            QCOMPARE(variant->isEnabled(), variant->count() > 1);
+        }
+        QVERIFY(chosen.isEmpty());
+        panel.setTapeProfile(QStringLiteral("PAL_UMATIC_HI"));
+        QCOMPARE(variant->itemText(0), QStringLiteral("Lo-band"));
+        QCOMPARE(variant->currentText(), QStringLiteral("Hi-band"));
+        QCOMPARE(variant->itemText(2), QStringLiteral("Hi-band SP"));
+        emit variant->activated(2);
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("PAL_UMATIC_SP"));
+        QCOMPARE(system->count(), 2);
+        emit system->activated(system->findText(QStringLiteral("NTSC")));
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("NTSC_UMATIC"));
+        panel.setTapeProfile(QStringLiteral("NTSC_UMATIC"));
+        QCOMPARE(variant->count(), 1);
+        QCOMPARE(variant->currentText(), QStringLiteral("Lo-band"));
+        emit family->activated(family->findText(QStringLiteral("VHS")));
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("NTSC_VHS"));
+        panel.setTapeProfile(QStringLiteral("NTSC_VHS_LP"));
+        emit system->activated(system->findText(QStringLiteral("PAL")));
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("PAL_VHS_LP"));
+        emit family->activated(family->findText(QStringLiteral("Video 2000")));
+        QCOMPARE(chosen.takeFirst().first().toString(), QStringLiteral("PAL_VIDEO2000"));
+        panel.setTapeProfile(QStringLiteral("custom.json"));
+        QVERIFY(!system->isEnabled());
+        QCOMPARE(system->count(), 0);
+        QVERIFY(!variant->isEnabled());
+        QCOMPARE(variant->count(), 0);
+    }
+
     void tapeProfileNames()
     {
         struct Case
@@ -1157,11 +1449,12 @@ private slots:
             {"PAL_VHS_LP", "PAL", "VHS (LP)", "VHS"},
             {"NTSC_HI8_EP", "NTSC", "Hi8 (EP)", "Hi8"},
             {"PAL_SVHS_ET", "PAL", "S-VHS ET", "S-VHS"},
-            {"PAL_UMATIC_HI", "PAL", "U-matic (High Band)", "U-matic"},
-            {"PAL_UMATIC_SP", "PAL", "U-matic SP", "U-matic"},
+            {"PAL_UMATIC", "PAL", "U-matic Lo-band", "U-matic"},
+            {"PAL_UMATIC_HI", "PAL", "U-matic Hi-band", "U-matic"},
+            {"PAL_UMATIC_SP", "PAL", "U-matic Hi-band SP", "U-matic"},
             {"MESECAM_VHS", "MESECAM", "VHS", "VHS"},
             {"MPAL_VHS_EP", "PAL-M", "VHS (EP)", "VHS"},
-            {"NLINHA_VHS_LP", "PAL-N", "VHS (LP)", "VHS"},
+            {"NLINHA_VHS_LP", "N-Linha", "VHS (LP)", "VHS"},
             {"SECAM_VHS", "SECAM", "VHS", "VHS"},
             {"405_BETAMAX", "405-line", "Betamax", "Betamax"},
             {"819_QUADRUPLEX", "819-line", "Quadruplex", "Quadruplex"},
@@ -1171,8 +1464,8 @@ private slots:
             {"NTSC_VHD", "NTSC", "VHD", "VHD"},
             {"PAL_EIAJ", "PAL", "EIAJ", "EIAJ"},
             {"PAL_VCR_LP", "PAL", "VCR (LP)", "VCR"},
-            {"PAL_TYPEB", "PAL", "1\" Type B", "1\" Type B"},
-            {"NTSC_TYPEC", "NTSC", "1\" Type C", "1\" Type C"},
+            {"PAL_TYPEB", "PAL", "Type B", "Type B"},
+            {"NTSC_TYPEC", "NTSC", "Type C", "Type C"},
         };
         for (const Case &c : cases) {
             const profiles::TapeInfo t = profiles::describe(QString::fromUtf8(c.id));
@@ -1201,20 +1494,6 @@ private slots:
             QVERIFY2(!seen.contains(pair), qPrintable(pair));
             seen.insert(pair);
         }
-        const QStringList systems = profiles::systems(ids);
-        QCOMPARE(systems.value(0), QStringLiteral("PAL"));
-        QCOMPARE(systems.value(1), QStringLiteral("NTSC"));
-        QCOMPARE(profiles::formats(QStringLiteral("PAL"), ids).first().format, QStringLiteral("VHS"));
-
-        // System change: keep the format, else the family, else VHS.
-        QString note;
-        QCOMPARE(profiles::pickForSystem(QStringLiteral("NTSC"), QStringLiteral("PAL_HI8_LP"), ids, &note), QStringLiteral("NTSC_HI8_LP"));
-        QVERIFY(note.isEmpty());
-        QCOMPARE(profiles::pickForSystem(QStringLiteral("NTSC"), QStringLiteral("PAL_VIDEO2000_VP"), ids, &note), QStringLiteral("NTSC_VHS"));
-        QVERIFY(!note.isEmpty());
-        QCOMPARE(profiles::pickForSystem(QStringLiteral("MESECAM"), QStringLiteral("PAL_VHS_EP"), ids, &note), QStringLiteral("MESECAM_VHS"));
-        QVERIFY(note.contains(QStringLiteral("VHS (EP)")));
-        QCOMPARE(profiles::pickForSystem(QStringLiteral("405-line"), QStringLiteral("PAL_VHS"), ids, &note), QStringLiteral("405_BETAMAX"));
     }
     void presets()
     {
