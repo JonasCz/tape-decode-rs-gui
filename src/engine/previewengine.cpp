@@ -21,6 +21,8 @@ namespace {
 // decoder emits from the first first-field after it locks on (0.15-1.9
 // fields after its start), so 2 fields usually catch the frame at the target.
 constexpr double kFastWarmupFields = 2.0;
+constexpr double kTuningBufferSeconds = 0.5;
+constexpr double kTuningRetrySeconds = 2.0;
 // A seek within this many fields of the end decodes from that far before the end.
 constexpr double kEndFields = 4.0;
 // Fields before a seek point the converge pass also decodes (step back).
@@ -215,7 +217,7 @@ void PreviewEngine::suspendForTuning(PreviewEngine &preview)
     cache.ramLimitBytes = 0;
     preview.m_tuning = true;
     preview.setCacheConfig(cache);
-    preview.setBufferSeconds(0.5);
+    preview.setBufferSeconds(kTuningBufferSeconds);
     preview.setDecodeThreads(m_threads);
     preview.setConvergeFields(m_convergeFields);
     preview.setRenderer(m_renderer);
@@ -1301,7 +1303,8 @@ void PreviewEngine::seek(quint64 sample, std::function<bool()> readFirst)
                 // was cached (often far from the end). The last frame decoded
                 // at or before the wanted sample is shown at EOF.
                 const quint64 tail = quint64(kEndFields * spf);
-                const quint64 jobTarget = len && sample + tail > len ? (len > tail ? len - tail : 0) : sample;
+                // Tuning applies the tail offset in runDecode so retries keep the requested sample.
+                const quint64 jobTarget = !m_tuning && len && sample + tail > len ? (len > tail ? len - tail : 0) : sample;
                 startJobLocked(jobTarget);
                 m_jobReadFirst = std::move(readFirst);
             }
@@ -1467,6 +1470,7 @@ std::function<PreviewEngine::Picture()> PreviewEngine::comparisonJob(td::SpecPtr
         // without starting a playback pool, disk cache or converge thread.
         PreviewEngine decoder;
         decoder.m_tuning = true;
+        decoder.setBufferSeconds(kTuningBufferSeconds);
         decoder.m_source = source;
         decoder.m_spec = spec;
         decoder.m_threads = threads;
@@ -1476,7 +1480,7 @@ std::function<PreviewEngine::Picture()> PreviewEngine::comparisonJob(td::SpecPtr
         decoder.m_want = begin;
         decoder.m_wantExact = true;
         decoder.runDecode(begin, decoder.m_jobGen, 0, cancel);
-        if (decoder.m_jobPending && !cancel->isTriggered()) {
+        while (decoder.m_jobPending && !cancel->isTriggered()) {
             decoder.m_jobPending = false;
             decoder.runDecode(begin, decoder.m_jobGen, decoder.m_jobExtraFields, cancel);
         }
@@ -1646,6 +1650,21 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields, c
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_runPos = chunk.position;
             }
+            // A cold seek can miss sync even where continuous playback
+            // decodes well. Give tuning one longer lead-in, keeping the
+            // requested sample and the separate one-field pairing retry.
+            const bool noFields = !firstFrameSeen && !openFrame && !pendingFirst;
+            if (m_tuning && noFields && start > 0 && extraFields <= 1
+                && (chunk.eof || chunk.position >= start + giveUpSamples)) {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (!m_stop && m_jobGen == jobGen && !cancel->isTriggered()
+                    && m_deliveredSerial != m_wantSerial && m_want == target) {
+                    startJobLocked(target);
+                    m_jobExtraFields = std::max(2, int(std::ceil(kTuningRetrySeconds * source->rfHz() / spf)));
+                    m_cv.notify_all();
+                    break;
+                }
+            }
             if (chunk.position >= lastProgress + quint64(kNoSignalFields * spf) || (chunk.eof && !firstFrameSeen)) {
                 if (!reportedNoSignal) {
                     reportedNoSignal = true;
@@ -1663,7 +1682,7 @@ void PreviewEngine::runDecode(quint64 target, quint64 jobGen, int extraFields, c
                 QMetaObject::invokeMethod(
                     this, [this, from, to] { emit noSignal(from, to, true); }, Qt::QueuedConnection);
                 // If the wanted sample lies in this stretch, nothing can be shown yet.
-                if (!firstFrameSeen && !openFrame && !pendingFirst && !chunk.eof && chunk.position >= start + giveUpSamples) {
+                if (noFields && !chunk.eof && chunk.position >= start + giveUpSamples) {
                     if (!superseded())
                         QMetaObject::invokeMethod(
                             this, [this, from, to] { emit searchGaveUp(from, to); }, Qt::QueuedConnection);
