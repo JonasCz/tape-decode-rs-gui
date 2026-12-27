@@ -49,8 +49,8 @@ struct FormatDef
 const FormatDef kFormats[] = {
     {"VHS", "VHS", "SP"},           {"SVHS", "S-VHS"},       {"VIDEO8", "Video8"},     {"HI8", "Hi8", "SP"},
     {"BETAMAX", "Betamax"},   {"SUPERBETA", "SuperBeta"}, {"UMATIC", "U-matic", "Lo-band"}, {"VIDEO2000", "Video 2000", "SP"},
-    {"VCR", "VCR"},           {"EIAJ", "EIAJ"},        {"VHD", "VHD"},           {"TYPEB", "1\" Type B"},
-    {"TYPEC", "1\" Type C"},  {"QUADRUPLEX", "Quadruplex"},
+    {"VCR", "VCR"},           {"EIAJ", "EIAJ"},        {"VHD", "VHD"},           {"TYPEB", "Type B"},
+    {"TYPEC", "Type C"},      {"QUADRUPLEX", "Quadruplex"},
 };
 
 // Variants after the format token, in list order.

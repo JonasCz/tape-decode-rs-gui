@@ -1464,8 +1464,8 @@ private slots:
             {"NTSC_VHD", "NTSC", "VHD", "VHD"},
             {"PAL_EIAJ", "PAL", "EIAJ", "EIAJ"},
             {"PAL_VCR_LP", "PAL", "VCR (LP)", "VCR"},
-            {"PAL_TYPEB", "PAL", "1\" Type B", "1\" Type B"},
-            {"NTSC_TYPEC", "NTSC", "1\" Type C", "1\" Type C"},
+            {"PAL_TYPEB", "PAL", "Type B", "Type B"},
+            {"NTSC_TYPEC", "NTSC", "Type C", "Type C"},
         };
         for (const Case &c : cases) {
             const profiles::TapeInfo t = profiles::describe(QString::fromUtf8(c.id));
