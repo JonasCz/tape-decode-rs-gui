@@ -7,6 +7,8 @@
 #include <cmath>
 #include <QComboBox>
 #include <QJsonDocument>
+#include <QAbstractItemView>
+#include <QUuid>
 #include <QLabel>
 #include <QMessageBox>
 #include <QSignalSpy>
@@ -1146,6 +1148,118 @@ private slots:
         QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(0.05), 2);
         QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(1), 0);
     }
+    void importedRfProfile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto name = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QFile source(dir.filePath(name + ".json"));
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        QString error;
+        const auto json = td::exportProfileJson("PAL_VHS+MONO", "{}", 20e6, &error);
+        QVERIFY2(!json.isEmpty(), qPrintable(error));
+        QCOMPARE(source.write(json), json.size());
+        source.close();
+        const auto path = profiles::importRfProfile(source.fileName(), &error);
+        QVERIFY2(!path.isEmpty(), qPrintable(error));
+        QVERIFY(path != source.fileName());
+        const auto cleanup = qScopeGuard([&] { QFile::remove(path); });
+        QCOMPARE(profiles::importRfProfile(source.fileName(), &error), path);
+        SourcePanel panel;
+        auto *family = panel.findChild<QComboBox *>("tapeFormat");
+        QVERIFY(family);
+        connect(&panel, &SourcePanel::importedRfChosen, &panel, &SourcePanel::setTapeProfile);
+        connect(&panel, &SourcePanel::tapeProfileChosen, &panel, &SourcePanel::setTapeProfile);
+        panel.setTapeProfile("PAL_VHS+MONO");
+        const int i = family->findData(path);
+        QVERIFY(i >= 0);
+        family->showPopup();
+        auto *view = family->view();
+        const auto index = family->model()->index(i, 0);
+        view->scrollTo(index);
+        QTest::qWait(450);
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          QPoint(10, view->visualRect(index).center().y()));
+        QTRY_COMPARE(panel.tapeProfile(), path);
+        QCOMPARE(family->currentText(), name);
+        family->showPopup();
+        const auto row = view->visualRect(family->model()->index(family->currentIndex(), 0));
+        auto *viewport = view->viewport();
+        const QPoint cross(qMin(row.right(), viewport->width() - 1) - 5, row.center().y());
+        QTest::mouseMove(viewport, cross);
+        QTRY_COMPARE(viewport->cursor().shape(), Qt::PointingHandCursor);
+        const auto hover = viewport->grab().toImage();
+        QTest::mouseMove(viewport, QPoint(10, row.center().y()));
+        QTRY_VERIFY(viewport->cursor().shape() != Qt::PointingHandCursor);
+        QVERIFY(hover != viewport->grab().toImage());
+        QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, cross);
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(source.exists());
+        QCOMPARE(family->findData(path), -1);
+        QCOMPARE(panel.tapeProfile(), QString("PAL_VHS"));
+    }
+
+    void importedRfError()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto format = QSettings::defaultFormat();
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        const auto restore = qScopeGuard([format] { QSettings::setDefaultFormat(format); });
+        QFile source(dir.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".json"));
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        source.write("{}");
+        source.close();
+        QString error;
+        const auto path = QDir(profiles::rfProfileDir()).filePath(QFileInfo(source).fileName());
+        MainWindow main;
+        auto *panel = main.findChild<SourcePanel *>();
+        QVERIFY(panel);
+        auto *family = panel->findChild<QComboBox *>("tapeFormat");
+        QVERIFY(family);
+        QStringList imported;
+        const auto removeImports = qScopeGuard([&] {
+            for (const auto &file : imported)
+                QFile::remove(file);
+        });
+        for (const QString &id : QStringList{"PAL_VHS", "NTSC_VHS"}) {
+            QFile valid(dir.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".json"));
+            QVERIFY(valid.open(QIODevice::WriteOnly));
+            const auto json = td::exportProfileJson(id, "{}", 20e6, &error);
+            QVERIFY2(!json.isEmpty(), qPrintable(error));
+            QCOMPARE(valid.write(json), json.size());
+            valid.close();
+            const auto stored = QDir(profiles::rfProfileDir()).filePath(QFileInfo(valid).fileName());
+            imported.append(stored);
+            panel->importProfile(valid.fileName());
+            QCOMPARE(panel->tapeProfile(), stored);
+            QCOMPARE(family->currentData().toString(), stored);
+        }
+        const auto previous = panel->tapeProfile();
+        main.settings()->setValue("video_lpf_extra", 5250000);
+        QString message;
+        QTimer timer;
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, &main, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                message = box->text();
+                box->accept();
+            }
+        });
+        timer.start(0);
+        panel->importProfile(source.fileName());
+        td::profileDefaultsJson(source.fileName(), &error);
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(message, error);
+        QCOMPARE(panel->tapeProfile(), previous);
+        QCOMPARE(family->currentData().toString(), previous);
+        QCOMPARE(main.settings()->value("video_lpf_extra").toInt(), 5250000);
+        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(source.exists());
+        QCOMPARE(family->findData(path), -1);
+    }
+
     void tapeOverride()
     {
         SourcePanel panel;

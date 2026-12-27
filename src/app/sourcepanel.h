@@ -42,6 +42,7 @@ public:
     // The tape profile shown by the Format, System and Variant combos: a built-in name
     // or a profile file path (no signals).
     void setTapeProfile(const QString &key);
+    void importProfile(const QString &file);
     QString tapeProfile() const { return m_tape; }
 
     // The audio fields show the open capture's tracks (no signals).
@@ -61,6 +62,7 @@ signals:
     void browseRequested();                    // the folder button of the file row
     void pathEntered(const QString &path);     // Enter in the file field
     void inputChanged();                       // format or rate changed by the user
+    void importedRfChosen(const QString &path);
     void tapeProfileChosen(const QString &key); // Format / System / Variant / Custom Profile File…
     void sidecarChosen(const QString &path);   // empty: remove the sidecar track
     void hifiChosen(const QString &path);      // empty: remove the HiFi track
@@ -72,6 +74,7 @@ private:
     void updateSummary();
     void updateRowsVisible();
     void fillTapeCombos();
+    void appendProfileFiles();
     void formatActivated(int index);
     void chooseTape(const QString &id);
     void browseSidecar();
@@ -89,6 +92,7 @@ private:
     QComboBox *m_tapeFormat = nullptr;
     QComboBox *m_variant = nullptr;
     QCheckBox *m_override = nullptr;
+    QString m_removePath;
     QString m_tape;              // the tape profile shown
     QLabel *m_summary = nullptr;
     QLabel *m_hintLabel = nullptr;

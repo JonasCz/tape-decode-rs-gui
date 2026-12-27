@@ -178,9 +178,12 @@ QStringList profileNames()
     return out;
 }
 
-QByteArray profileDefaultsJson(const QString &profile)
+QByteArray profileDefaultsJson(const QString &profile, QString *error)
 {
-    QByteArray out = takeBytes(td_profile_defaults_json(profile.toUtf8().constData(), nullptr));
+    char *err = nullptr;
+    QByteArray out = takeBytes(td_profile_defaults_json(profile.toUtf8().constData(), error ? &err : nullptr));
+    if (error)
+        *error = takeString(err);
     return out.isEmpty() ? QByteArray("{}") : out;
 }
 

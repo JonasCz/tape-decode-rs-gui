@@ -324,6 +324,27 @@ void MainWindow::buildUi()
     m_settingsPanel->addFilterAction(resetAll);
     m_settingsDock->setWidget(m_settingsPanel);
     connect(m_sourcePanel, &SourcePanel::tapeProfileChosen, this, &MainWindow::selectProfile);
+    connect(m_sourcePanel, &SourcePanel::importedRfChosen, this, [this](const QString &path) {
+        QString error;
+        td::profileDefaultsJson(path, &error);
+        if (!error.isEmpty()) {
+            m_sourcePanel->setTapeProfile(m_open.profile);
+            reportError(error);
+            QMessageBox box(QMessageBox::Warning, tr("Cannot load RF profile"), error, QMessageBox::Ok, this);
+            box.setTextFormat(Qt::PlainText);
+            box.setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+            box.exec();
+            return;
+        }
+        // Use the imported RF parameters without changing preview or export settings.
+        QJsonObject reset;
+        for (const auto &def : m_settings->defs())
+            if (def.profileParam && m_settings->value(def.key) != def.def)
+                reset.insert(def.key, def.def);
+        if (!reset.isEmpty())
+            m_settings->setValues(reset);
+        selectProfile(path);
+    });
     connect(m_presets, &profiles::PresetController::exportRfRequested, this, [this] {
         const auto source = m_engine->source();
         profiles::exportRfProfile(this, m_open.profile, *m_settings, source ? source->rfHz() : m_sourcePanel->rfHz());

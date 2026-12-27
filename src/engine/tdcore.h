@@ -55,7 +55,7 @@ FlacCheck probeFlac(const QString &path, double rfHz, FlacInfo *info, QString *e
 QString coreVersion();
 QStringList profileNames();
 // Resolved option defaults of a profile, as a JSON object string (may be "{}").
-QByteArray profileDefaultsJson(const QString &profile);
+QByteArray profileDefaultsJson(const QString &profile, QString *error = nullptr);
 QByteArray exportProfileJson(const QString &profile, const QByteArray &optionsJson, double rfHz, QString *error);
 
 // Thread-safe cancellation flag shared with the Rust core. Triggering it stops

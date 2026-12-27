@@ -747,6 +747,59 @@ void PresetController::importVhsDecodeParams()
                                  tr("These parameters have no setting here and were left out:\n\n%1").arg(ignored.join(QStringLiteral(", "))));
 }
 
+QString rfProfileDir()
+{
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath("rf-profiles");
+}
+
+QString importRfProfile(const QString &source, QString *error)
+{
+    const QFileInfo input(source);
+    // Import immediately activates the profile. Check it before persisting a copy.
+    td::profileDefaultsJson(input.absoluteFilePath(), error);
+    if (!error->isEmpty())
+        return {};
+    QFile file(input.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = file.errorString();
+        return {};
+    }
+    const auto bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        *error = file.errorString();
+        return {};
+    }
+    file.close();
+    const QDir dir(rfProfileDir());
+    if (!QDir().mkpath(dir.absolutePath())) {
+        *error = QObject::tr("Could not create %1").arg(dir.absolutePath());
+        return {};
+    }
+    QString stem = input.completeBaseName();
+    if (stem.isEmpty() || stem.startsWith('.'))
+        stem.prepend("Profile");
+    QString path = dir.filePath(stem + ".json");
+    for (int n = 2; QFileInfo::exists(path); ++n) {
+        if (QFileInfo(path) == input)
+            return path;
+        QFile existing(path);
+        if (existing.open(QIODevice::ReadOnly) && existing.readAll() == bytes)
+            return path;
+        path = dir.filePath(stem + QStringLiteral(" (%1).json").arg(n));
+    }
+    QFile stored(path);
+    if (!stored.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        *error = stored.errorString();
+        return {};
+    }
+    if (stored.write(bytes) != bytes.size() || !stored.flush()) {
+        *error = stored.errorString();
+        stored.remove();
+        return {};
+    }
+    return path;
+}
+
 void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings, double rfHz)
 {
     const QString title = QObject::tr("Export RF Profile");

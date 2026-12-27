@@ -47,6 +47,8 @@ QString tapeDisplayName(const QString &key);
 QVector<TapeInfo> orderedProfiles(const QStringList &ids);
 QString combination(const QVector<TapeInfo> &list, const QString &family, const QString &system, const QString &variant);
 
+QString rfProfileDir();
+QString importRfProfile(const QString &source, QString *error);
 void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings, double rfHz);
 
 // --- Presets ---
