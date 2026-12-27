@@ -48,4 +48,12 @@ target_link_libraries(tst_exportdialog PRIVATE tdgui-app Qt6::Test)
 add_test(NAME export_dialog COMMAND tst_exportdialog)
 set_tests_properties(export_dialog PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
+# `tape-decode-gui --decode` run as a program; its decode needs $TDGUI_SYNTH_SAMPLE.
+qt_add_executable(tst_decodecli tst_decodecli.cpp)
+target_link_libraries(tst_decodecli PRIVATE Qt6::Core Qt6::Test)
+add_dependencies(tst_decodecli tape-decode-gui)
+target_compile_definitions(tst_decodecli PRIVATE TDGUI_APP="$<TARGET_FILE:tape-decode-gui>")
+add_test(NAME export_decodecli COMMAND tst_decodecli)
+set_tests_properties(export_decodecli PROPERTIES TIMEOUT 600)
+
 tdgui_test_environment()

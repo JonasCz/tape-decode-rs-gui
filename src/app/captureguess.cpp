@@ -251,4 +251,26 @@ QString rfFileFilter(bool withProjects)
     return withProjects ? tr("%1;;Projects (*.tdproj);;All files (*)").arg(rf) : tr("%1;;All files (*)").arg(rf);
 }
 
+bool applyInputArguments(const QString &path, const QString &formatArg, const QString &rateArg, bool probeFlacRate,
+                         td::InputFormat *format, double *rfHz, QString *error)
+{
+    if (!formatArg.isEmpty() && !td::formatFromName(formatArg, format)) {
+        *error = QStringLiteral("unknown format %1").arg(formatArg);
+        return false;
+    }
+    if (!rateArg.isEmpty()) {
+        *rfHz = rateArg.toDouble() * 1e6;
+        if (!(*rfHz > 0)) {
+            *error = QStringLiteral("bad rate %1").arg(rateArg);
+            return false;
+        }
+    } else if (*format == td::InputFormat::Flac && probeFlacRate) {
+        // A FLAC states its own RF rate (MISRC-GUI tag or kHz header), as in the Source panel.
+        td::FlacInfo info;
+        if (td::probeFlac(path, 0, &info, nullptr) != td::FlacCheck::Unreadable && info.statedRfHz > 0)
+            *rfHz = info.statedRfHz;
+    }
+    return true;
+}
+
 } // namespace captureguess

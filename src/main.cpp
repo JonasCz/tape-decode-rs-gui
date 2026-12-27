@@ -7,6 +7,7 @@
 #include "app/mainwindow.h"
 #include "app/script.h"
 #include "engine/tdcoreloader.h"
+#include "jobs/decodecli.h"
 #include "jobs/jobrunner.h"
 #include <QMessageBox>
 
@@ -75,6 +76,17 @@ int main(int argc, char *argv[])
             return runJobQueue(o);
         }
     }
+    // Headless decode of one capture (no display needed).
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray a(argv[i]);
+        if (a == "--decode" || a.startsWith("--decode=")) {
+            attachConsoleStreams();
+            QCoreApplication core(argc, argv);
+            QCoreApplication::setApplicationName(QStringLiteral("tape-decode-gui"));
+            QCoreApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
+            return runDecodeCli();
+        }
+    }
     for (int i = 1; i < argc; ++i) {
         const QByteArray a(argv[i]);
         if (a == "--help" || a == "-h" || a == "--version" || a == "-v" || a == "--help-all") {
@@ -86,7 +98,18 @@ int main(int argc, char *argv[])
             parser.addHelpOption();
             parser.addVersionOption();
             script::addOptions(parser);
+            parser.addOptions({{"decode", "Decode a capture to a video file without a window; --decode --help lists its options.", "capture"},
+                               {"run-queue", "Run the export jobs of a .tdjobs queue file without a window.", "file"}});
             parser.addPositionalArgument(QStringLiteral("file"), QStringLiteral("RF capture or .tdproj to open."), QStringLiteral("[file]"));
+            // Windows: print when there is a console or a pipe (Qt would show a message box).
+            if (attachConsoleStreams() && parser.parse(core.arguments())) {
+                const bool version = a == "--version" || a == "-v";
+                const QString text = version
+                    ? QCoreApplication::applicationName() + QLatin1Char(' ') + QCoreApplication::applicationVersion() + QLatin1Char('\n')
+                    : parser.helpText();
+                std::fputs(text.toLocal8Bit().constData(), stdout);
+                return 0;
+            }
             parser.process(core); // prints and exits
             return 0;
         }

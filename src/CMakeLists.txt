@@ -32,6 +32,7 @@ qt_add_library(tdgui-app STATIC
     engine/previewengine.cpp engine/previewengine.h
     engine/tdcore.cpp engine/tdcore.h
     engine/tdcoreloader.cpp engine/tdcoreloader.h
+    jobs/decodecli.cpp jobs/decodecli.h
     jobs/jobqueue.cpp jobs/jobqueue.h
     jobs/jobrunner.cpp jobs/jobrunner.h
     jobs/jobspec.cpp jobs/jobspec.h

@@ -15,6 +15,7 @@
 #include <QTextStream>
 
 #include "app/audiotracksdialog.h"
+#include "app/captureguess.h"
 #include "app/mainwindow.h"
 #include "app/sourcepanel.h"
 #include "engine/previewengine.h"
@@ -168,16 +169,10 @@ int run(MainWindow *w, const QCommandLineParser &p)
         req.path = p.value("open");
         td::guessFormat(req.path, &req.format, &req.rfHz);
     }
-    if (p.isSet("format") && !td::formatFromName(p.value("format"), &req.format))
-        return fail(QStringLiteral("unknown format %1").arg(p.value("format")));
-    if (p.isSet("rate")) {
-        req.rfHz = p.value("rate").toDouble() * 1e6;
-    } else if (req.format == td::InputFormat::Flac && !p.isSet("selftest")) {
-        // A FLAC states its own RF rate (MISRC-GUI tag or kHz header), as in the Source panel.
-        td::FlacInfo info;
-        if (td::probeFlac(req.path, 0, &info, nullptr) != td::FlacCheck::Unreadable && info.statedRfHz > 0)
-            req.rfHz = info.statedRfHz;
-    }
+    QString inputError;
+    if (!captureguess::applyInputArguments(req.path, p.value("format"), p.value("rate"), !p.isSet("selftest"),
+                                           &req.format, &req.rfHz, &inputError))
+        return fail(inputError);
     if (p.isSet("profile"))
         req.profile = p.value("profile");
     if (p.isSet("options"))

@@ -559,6 +559,8 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
             break;
         }
         for (const FieldPtr &f : chunk.fields) {
+            if (m_s.onField)
+                m_s.onField(*f);
             if (!started) {
                 // In-point: start at the first first-field at or after `in`.
                 if (f->fileLoc < inS || !f->isFirstField)

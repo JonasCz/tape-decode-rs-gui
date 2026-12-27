@@ -10,6 +10,7 @@
 #include <QVector>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 #include "audio/audiosource.h"
@@ -58,6 +59,9 @@ struct ExportSettings
     int diskCheckMs = 2000;
     int diskPausedPollMs = 5000;
     diskspace::FreeSpaceFn freeSpace; // null = the real volume (tests inject one)
+    // Called on the run() thread for every decoded field, before pairing
+    // (also the look-ahead fields past outSample). --decode --field-log.
+    std::function<void(const FieldData &)> onField;
     // For tests: skip ffmpeg and write the y4m stream / raw PCM to these files.
     QString debugY4mPath;
     QVector<QString> debugPcmPaths;

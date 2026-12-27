@@ -783,6 +783,49 @@ with a filter box, plus the mouse actions. The main ones:
 | Click or drag (picture) | Show that line in the Line scope |
 | Click (timecode) | Go to time or frame |
 
+## Headless decode (`--decode`)
+
+```sh
+tape-decode-gui --decode <capture> --output <file> [options]
+```
+
+Decodes a capture (or a range of it) to a video file without a window or a display, for scripts and for
+looking into decoding problems. It is the same export the Export window and `--run-queue` do. Saved GUI
+settings are not read and nothing is written to them: the result depends only on the defaults,
+`--options` and `--set`.
+
+| Option | Meaning |
+|---|---|
+| `--decode <capture>`, `--output <file>` | Input and output (both needed). The output is overwritten; the export profile may change its extension |
+| `--format <fmt>`, `--rate <mhz>`, `--profile <name>` | As in the scripted mode below (format and rate guessed; profile `PAL_VHS`) |
+| `--options <json\|@file>` | Decoder options |
+| `--set <json\|@file>` | Export/GUI settings, e.g. `{"export_profile":"h264"}`; `--options` wins over it. Unknown keys are an error |
+| `--start <seconds>`, `--duration <seconds>` | Range; default the whole capture |
+| `--in <sample>`, `--out <sample>` | The same in RF samples |
+| `--sidecar <wav>` | Sidecar audio file |
+| `--field-log <csv>` | One row per decoded field (see below) |
+| `-h`, `--help` | List the options |
+
+Progress (percent, frames, fps) goes to stderr, a summary to stdout. The exit code is 0 on success and 1
+on an error (with the end of ffmpeg's log) or after Ctrl+C, which leaves an incomplete output file.
+
+`--field-log` columns: `index` (from 0, decode order), `seq_no`, `file_loc` (RF sample where the field
+starts), `time_s`, `is_first_field`, `is_duplicate`, `sync_conf`, `estimated_sync` (1: no vertical
+interval was found, the field was placed by the estimate from the previous one), `field_phase_id`,
+`burst_start_line`, `decode_faults`, `dropout_count`, `dropout_samples` (total width of the dropout
+spans), `b_psnr`, `w_snr` (empty when not measured). The few fields decoded past the end as look-ahead
+are listed too.
+
+On Windows the program is not a console program: PowerShell and `cmd` do not wait for it unless its
+output is redirected or piped. In PowerShell pipe it (which also sets `$LASTEXITCODE`) and pass JSON
+from a file, which avoids the quoting rules:
+
+```powershell
+'{"export_profile":"h264"}' | Set-Content set.json
+tape-decode-gui.exe --decode capture.flac --profile NTSC_VHS --start 3000 --duration 10 `
+    --set '@set.json' --sidecar capture_stereo_ch1_ch2.wav --field-log fields.csv --output out.mkv 2>&1 | Out-Host
+```
+
 ## Scripted and headless mode
 
 Giving `--open` or `--selftest` runs the GUI in scripted mode: it opens the capture, performs the steps below

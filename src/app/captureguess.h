@@ -43,6 +43,12 @@ QString hifiSummary(const QString &path);
 QString guessSidecar(const QString &rfPath);
 QString guessHiFi(const QString &rfPath);
 
+// The --format / --rate (MHz) arguments of the command-line modes on top of
+// *format / *rfHz (empty = not given). Without --rate, probeFlacRate takes the
+// rate a FLAC states. False for an unknown format or a bad rate.
+bool applyInputArguments(const QString &path, const QString &formatArg, const QString &rateArg, bool probeFlacRate,
+                         td::InputFormat *format, double *rfHz, QString *error);
+
 // Bytes per RF sample of a raw format; 0 for FLAC.
 int bytesPerSample(td::InputFormat format);
 
