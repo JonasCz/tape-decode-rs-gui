@@ -394,22 +394,29 @@ void SourcePanel::fillTapeCombos()
     const auto list = profiles::orderedProfiles(ids);
     m_override->setEnabled(!file && ids.contains(base));
     const bool unlocked = !file && m_override->isChecked();
-    const QString selected = unlocked && m_tape.contains('+')
-        ? profiles::describe(m_tape.section('+', 1)).system : info.system;
+    const bool mono = unlocked && m_tape.endsWith(QLatin1String("+MONO"));
+    const QString sources = mono ? m_tape.chopped(5) : m_tape;
+    const QString selected = unlocked && sources.contains('+')
+        ? profiles::describe(sources.section('+', 1, 1)).system : info.system;
     if (unlocked) {
-        const auto variant = m_tape.count('+') == 2 ? profiles::describe(m_tape.section('+', 2)).variant : info.variant;
+        const auto suffix = mono ? QStringLiteral("+MONO") : QString();
+        const auto variant = sources.count('+') == 2 ? profiles::describe(sources.section('+', 2)).variant : info.variant;
         for (const auto &t : list) {
             if (m_tapeFormat->findText(t.family) < 0)
-                m_tapeFormat->addItem(t.family, profiles::combination(list, t.family, selected, variant));
+                m_tapeFormat->addItem(t.family, profiles::combination(list, t.family, selected, variant) + suffix);
             if (m_system->findText(t.system) < 0)
                 m_system->addItem(t.system, profiles::combination(list, info.family, t.system, variant));
             if (m_variant->findText(t.variant) < 0)
-                m_variant->addItem(t.variant, profiles::combination(list, info.family, selected, t.variant));
+                m_variant->addItem(t.variant, profiles::combination(list, info.family, selected, t.variant) + suffix);
         }
         m_tapeFormat->insertSeparator(m_tapeFormat->count());
         m_tapeFormat->addItem(tr("Custom Profile File…"), kChooseFile);
         m_tapeFormat->setCurrentText(info.family);
-        m_system->setCurrentText(selected);
+        m_system->addItem(tr("Monochrome"), sources + QStringLiteral("+MONO"));
+        if (mono)
+            m_system->setCurrentIndex(m_system->count() - 1);
+        else
+            m_system->setCurrentText(selected);
         m_variant->setCurrentText(variant);
         m_system->setEnabled(true);
         m_variant->setEnabled(true);
@@ -418,6 +425,10 @@ void SourcePanel::fillTapeCombos()
             for (int i = 0; i < combo->count(); ++i)
                 combo->setItemData(i, combo->itemData(i), Qt::ToolTipRole);
         }
+        const auto tip = tr("Disable colour decoding and keep %1 timing.").arg(selected);
+        m_system->setItemData(m_system->count() - 1, tip, Qt::ToolTipRole);
+        if (mono)
+            m_system->setToolTip(tip);
         return;
     }
     QSet<QString> preferred;

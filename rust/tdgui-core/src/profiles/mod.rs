@@ -258,7 +258,8 @@ pub fn flatten_profile(profile: Option<&str>, profile_file: Option<&Path>) -> Re
         (Some(name), None) => {
             let profiles = load_profiles()?;
             let lookup = |id: &str| profiles.get(id).with_context(|| format!("unknown profile: {id}"));
-            let mut ids = name.split('+');
+            let sources = name.strip_suffix("+MONO").unwrap_or(name);
+            let mut ids = sources.split('+');
             let mut profile = lookup(ids.next().unwrap())?.clone();
             if let Some(system) = ids.next() {
                 profile["sys_params"] = lookup(system)?["sys_params"].clone();
@@ -269,6 +270,9 @@ pub fn flatten_profile(profile: Option<&str>, profile_file: Option<&Path>) -> Re
             }
             if ids.next().is_some() {
                 bail!("invalid profile combination: {name}");
+            }
+            if sources != name {
+                profile["sys_params"]["color_system"] = Value::String("Monochrome".into());
             }
             Ok(profile)
         }

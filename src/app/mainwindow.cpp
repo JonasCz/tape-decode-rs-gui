@@ -1205,7 +1205,9 @@ void MainWindow::updateAudioFields()
 void MainWindow::selectProfile(const QString &key)
 {
     const auto ids = td::profileNames();
-    const auto parts = key.split('+');
+    auto parts = key.split('+');
+    if (parts.size() > 1 && parts.last() == QLatin1String("MONO"))
+        parts.removeLast();
     bool valid = parts.size() <= 3;
     for (const auto &part : parts)
         valid = valid && ids.contains(part);

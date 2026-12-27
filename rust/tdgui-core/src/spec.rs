@@ -46,7 +46,8 @@ pub struct Spec {
 /// is not an embedded profile name and names an existing file / ends in .json.
 pub fn load_profile_arg(profile: &str) -> Result<tape_decode::DecodeProfile> {
     let names = profile_names()?;
-    if profile.split('+').all(|id| names.iter().any(|n| n == id)) {
+    let sources = profile.strip_suffix("+MONO").unwrap_or(profile);
+    if sources.split('+').all(|id| names.iter().any(|n| n == id)) {
         return load_profile(profile);
     }
     let path = Path::new(profile);
@@ -60,7 +61,8 @@ pub fn load_profile_arg(profile: &str) -> Result<tape_decode::DecodeProfile> {
 /// deserialized; the profile tuning options apply to it).
 pub fn load_profile_json(profile: &str) -> Result<serde_json::Value> {
     let names = profile_names()?;
-    if profile.split('+').all(|id| names.iter().any(|n| n == id)) {
+    let sources = profile.strip_suffix("+MONO").unwrap_or(profile);
+    if sources.split('+').all(|id| names.iter().any(|n| n == id)) {
         return flatten_profile(Some(profile), None);
     }
     let path = Path::new(profile);

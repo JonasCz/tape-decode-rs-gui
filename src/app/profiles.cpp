@@ -148,6 +148,8 @@ QString tapeDisplayName(const QString &key)
         return QString();
     if (isProfileFile(key))
         return QFileInfo(key).fileName();
+    if (key.endsWith(QLatin1String("+MONO")))
+        return QObject::tr("%1 (Monochrome)").arg(tapeDisplayName(key.chopped(5)));
     if (key.contains('+')) {
         const auto parts = key.split('+');
         return QObject::tr("%1 %2 %3 (override)").arg(describe(parts.at(1)).system,
