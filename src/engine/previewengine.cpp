@@ -1303,7 +1303,8 @@ void PreviewEngine::seek(quint64 sample, std::function<bool()> readFirst)
                 // was cached (often far from the end). The last frame decoded
                 // at or before the wanted sample is shown at EOF.
                 const quint64 tail = quint64(kEndFields * spf);
-                const quint64 jobTarget = len && sample + tail > len ? (len > tail ? len - tail : 0) : sample;
+                // Tuning applies the tail offset in runDecode so retries keep the requested sample.
+                const quint64 jobTarget = !m_tuning && len && sample + tail > len ? (len > tail ? len - tail : 0) : sample;
                 startJobLocked(jobTarget);
                 m_jobReadFirst = std::move(readFirst);
             }
