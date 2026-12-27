@@ -566,10 +566,13 @@ void SourcePanel::fillTapeCombos()
 void SourcePanel::appendProfileFiles()
 {
     const QDir dir(profiles::rfProfileDir());
-    m_tapeFormat->insertSeparator(m_tapeFormat->count());
+    const int firstFile = m_tapeFormat->count();
+    m_tapeFormat->insertSeparator(firstFile);
     const auto files = dir.entryInfoList({"*.json"}, QDir::Files | QDir::Readable, QDir::Name | QDir::IgnoreCase);
     for (const auto &f : files) {
         const auto path = f.absoluteFilePath();
+        if (QFileInfo::exists(path + ".removed"))
+            continue;
         const int row = m_tapeFormat->count();
         m_tapeFormat->addItem(f.completeBaseName(), path);
         m_tapeFormat->setItemData(row, true, importedRole);
@@ -583,7 +586,8 @@ void SourcePanel::appendProfileFiles()
         }
         m_tapeFormat->setCurrentIndex(row);
     }
-    if (!files.isEmpty())
+
+    if (m_tapeFormat->count() > firstFile + 1)
         m_tapeFormat->insertSeparator(m_tapeFormat->count());
     m_tapeFormat->addItem(tr("Import profile…"), kChooseFile);
 }
@@ -694,9 +698,10 @@ bool SourcePanel::eventFilter(QObject *watched, QEvent *event)
             m_removePath.clear();
             if (cross && !path.isEmpty() && path == index.data(Qt::UserRole).toString()) {
                 m_tapeFormat->hidePopup();
-                QFile file(path);
-                if (!file.remove())
-                    QMessageBox::warning(this, tr("Remove profile"), file.errorString());
+                // Projects, presets and queued jobs keep the original path.
+                QFile marker(path + ".removed");
+                if (!marker.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+                    QMessageBox::warning(this, tr("Remove profile"), marker.errorString());
                 else if (m_tape == path)
                     chooseTape(QStringLiteral("PAL_VHS"));
                 else

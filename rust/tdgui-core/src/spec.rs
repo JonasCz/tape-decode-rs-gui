@@ -10,7 +10,7 @@ use tape_decode::{ColorSystem, DecodeRequest, DecoderMetadata, DecoderSpec, Line
 
 use crate::metadata::metadata_to_tbc;
 use crate::options::DecodeArgs;
-use crate::profiles::{flatten_profile, load_profile, load_profile_file, profile_names};
+use crate::profiles::{flatten_profile, profile_names};
 use crate::request::{build_request, calibrate_secam, wants_secam_calibration};
 use crate::source::SourceDesc;
 
@@ -44,21 +44,6 @@ pub struct Spec {
 
 /// Resolve a profile name, or a path to a profile JSON file when the argument
 /// is not an embedded profile name and names an existing file / ends in .json.
-pub fn load_profile_arg(profile: &str) -> Result<tape_decode::DecodeProfile> {
-    let names = profile_names()?;
-    let sources = profile.strip_suffix("+MONO").unwrap_or(profile);
-    if sources.split('+').all(|id| names.iter().any(|n| n == id)) {
-        return load_profile(profile);
-    }
-    let path = Path::new(profile);
-    if path.is_file() || profile.ends_with(".json") {
-        return load_profile_file(path);
-    }
-    anyhow::bail!("unknown profile: {profile}")
-}
-
-/// Like [`load_profile_arg`], the flattened profile JSON (before it is
-/// deserialized; the profile tuning options apply to it).
 pub fn load_profile_json(profile: &str) -> Result<serde_json::Value> {
     let names = profile_names()?;
     let sources = profile.strip_suffix("+MONO").unwrap_or(profile);

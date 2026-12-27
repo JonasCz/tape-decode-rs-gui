@@ -780,11 +780,15 @@ QString importRfProfile(const QString &source, QString *error)
         stem.prepend("Profile");
     QString path = dir.filePath(stem + ".json");
     for (int n = 2; QFileInfo::exists(path); ++n) {
-        if (QFileInfo(path) == input)
-            return path;
         QFile existing(path);
-        if (existing.open(QIODevice::ReadOnly) && existing.readAll() == bytes)
+        if (QFileInfo(path) == input || (existing.open(QIODevice::ReadOnly) && existing.readAll() == bytes)) {
+            QFile marker(path + ".removed");
+            if (marker.exists() && !marker.remove()) {
+                *error = marker.errorString();
+                return {};
+            }
             return path;
+        }
         path = dir.filePath(stem + QStringLiteral(" (%1).json").arg(n));
     }
     QFile stored(path);

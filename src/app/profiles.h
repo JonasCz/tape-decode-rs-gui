@@ -102,6 +102,8 @@ public:
     bool isModified() const;
     // The tape profile in use (for "Modified" and as the base of a saved preset).
     void setTapeProfile(const QString &key);
+    // Keep current values but stop restoring the previous preset's RF filters.
+    void detachPreset() { setCurrent(QString()); }
     // The preset selected last time (QSettings "preset/last"; former user
     // profiles migrate from "profile/last"). Applies nothing.
     void restore(const QString &legacyProfileKey = QString());

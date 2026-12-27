@@ -1,14 +1,12 @@
 //! Decode profile loading: parsing the embedded profile tables and expanding
 //! each profile's `format` and `sys_params` `base` inheritance chains into a
-//! flat [`DecodeProfile`].
+//! flat decode profile.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{bail, Context as _, Result};
 use serde_json::{Map, Value};
-
-use tape_decode::DecodeProfile;
 
 const SYS_PARAMS: &str = include_str!("sys_params.json");
 const FORMAT_PARAMS: &str = include_str!("format_params.json");
@@ -203,27 +201,12 @@ fn load_profiles() -> Result<Map<String, Value>> {
     Ok(profiles)
 }
 
-fn deserialize_profile(profile: Value, source: &str) -> Result<DecodeProfile> {
-    serde_json::from_value(profile).with_context(|| format!("failed to load profile {source}"))
-}
-
 /// Return the names of every embedded profile, sorted alphabetically.
 pub fn profile_names() -> Result<Vec<String>> {
     let profiles: Map<String, Value> = serde_json::from_str(PROFILES)?;
     let mut names: Vec<String> = profiles.into_iter().map(|(name, _)| name).collect();
     names.sort();
     Ok(names)
-}
-
-/// Look up a profile by name and deserialize it into a [`DecodeProfile`].
-pub fn load_profile(name: &str) -> Result<DecodeProfile> {
-    deserialize_profile(flatten_profile(Some(name), None)?, name)
-}
-
-/// Load one profile directly from a JSON file.
-pub fn load_profile_file(path: &Path) -> Result<DecodeProfile> {
-    let source = format!("file {}", path.display());
-    deserialize_profile(flatten_profile(None, Some(path))?, &source)
 }
 
 // Transfer only the changes made by a variant, preserving unrelated RF settings.

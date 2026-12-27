@@ -34,7 +34,7 @@ use crate::options::DecodeArgs;
 use crate::pipeline::panic_message;
 use crate::profiles::profile_names;
 use crate::source::{guess_format, InputFormat, SourceDesc};
-use crate::spec::{load_profile_arg, Spec, VideoInfo};
+use crate::spec::{Spec, VideoInfo};
 use crate::stream::{Cancel, Stream, StreamParams};
 use crate::tbc::TbcWriter;
 
@@ -540,8 +540,10 @@ pub unsafe extern "C" fn td_profile_defaults_json(
     err_out: *mut *mut c_char,
 ) -> *mut c_char {
     guard(err_out, std::ptr::null_mut(), || {
-        let profile_arg = profile;
-        let profile = load_profile_arg(str_arg(profile, "profile")?)?;
+        let name = str_arg(profile, "profile")?;
+        let profile_json = crate::spec::load_profile_json(name)?;
+        let profile: tape_decode::DecodeProfile = serde::Deserialize::deserialize(&profile_json)
+            .with_context(|| format!("failed to load profile {name}"))?;
         let options = &profile.decode_options;
         let args = DecodeArgs {
             cafc: Some(options.cafc),
@@ -561,7 +563,6 @@ pub unsafe extern "C" fn td_profile_defaults_json(
             .into(),
         );
         // The profile tuning options: the profile's decoder parameters.
-        let profile_json = crate::spec::load_profile_json(str_arg(profile_arg, "profile")?)?;
         for (key, v) in crate::tuning::profile_values(&profile_json) {
             value[key] = v;
         }

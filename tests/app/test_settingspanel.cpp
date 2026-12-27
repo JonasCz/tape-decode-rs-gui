@@ -854,6 +854,15 @@ private slots:
         c = p.commandLineText();
         QVERIFY(!c.contains(QStringLiteral("--video-lpf-freq")));
         QVERIFY2(c.contains(QStringLiteral("--profile-file")), qPrintable(c));
+        for (const QString &key : QStringList{"PAL_VHS+MONO", "PAL_UMATIC_HI+SECAM_VHS"}) {
+            p.setCommandContext(key, "u8", 40, "test.u8");
+            c = p.commandLineText();
+            QVERIFY(c.contains("--profile-file tuned.json"));
+            QVERIFY(c.contains("Export RF Profile"));
+            QVERIFY(!c.contains("--profile " + key));
+        }
+        p.setCommandContext("custom+file.json", "u8", 40, "test.u8");
+        QVERIFY(p.commandLineText().contains("--profile-file custom+file.json"));
     }
     void vhsDecodeParamsImport()
     {
@@ -1163,7 +1172,10 @@ private slots:
         const auto path = profiles::importRfProfile(source.fileName(), &error);
         QVERIFY2(!path.isEmpty(), qPrintable(error));
         QVERIFY(path != source.fileName());
-        const auto cleanup = qScopeGuard([&] { QFile::remove(path); });
+        const auto cleanup = qScopeGuard([&] {
+            QFile::remove(path + ".removed");
+            QFile::remove(path);
+        });
         QCOMPARE(profiles::importRfProfile(source.fileName(), &error), path);
         SourcePanel panel;
         auto *family = panel.findChild<QComboBox *>("tapeFormat");
@@ -1193,10 +1205,24 @@ private slots:
         QTRY_VERIFY(viewport->cursor().shape() != Qt::PointingHandCursor);
         QVERIFY(hover != viewport->grab().toImage());
         QTest::mouseClick(viewport, Qt::LeftButton, Qt::NoModifier, cross);
-        QVERIFY(!QFileInfo::exists(path));
+        QVERIFY(QFileInfo::exists(path));
         QVERIFY(source.exists());
         QCOMPARE(family->findData(path), -1);
         QCOMPARE(panel.tapeProfile(), QString("PAL_VHS"));
+        QVERIFY(source.open(QIODevice::WriteOnly));
+        const auto other = td::exportProfileJson("NTSC_VHS", "{}", 20e6, &error);
+        QVERIFY(!other.isEmpty());
+        QCOMPARE(source.write(other), other.size());
+        source.close();
+        const auto second = profiles::importRfProfile(source.fileName(), &error);
+        QVERIFY(!second.isEmpty() && second != path);
+        const auto cleanupSecond = qScopeGuard([&] { QFile::remove(second); });
+        QCOMPARE(td::exportProfileJson(path, "{}", 20e6, &error), json);
+        panel.setTapeProfile(second);
+        QCOMPARE(family->findData(path), -1);
+        panel.importProfile(path);
+        QCOMPARE(panel.tapeProfile(), path);
+        QVERIFY(family->findData(path) >= 0);
     }
 
     void importedRfError()
@@ -1218,6 +1244,17 @@ private slots:
         QVERIFY(panel);
         auto *family = panel->findChild<QComboBox *>("tapeFormat");
         QVERIFY(family);
+        auto *presets = main.findChild<profiles::PresetController *>();
+        QVERIFY(presets);
+        profiles::Preset saved;
+        saved.name = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        saved.base = "PAL_VHS";
+        saved.settings = {{"video_lpf_extra", 5250000}, {"sharpness", 30}};
+        const auto presetPath = profiles::presetPath(saved.name);
+        QVERIFY(profiles::savePresetFile(presetPath, saved, &error));
+        const auto cleanupPreset = qScopeGuard([&] { QFile::remove(presetPath); });
+        presets->selectPreset(saved.name);
+        QCOMPARE(main.settings()->value("video_lpf_extra").toInt(), 5250000);
         QStringList imported;
         const auto removeImports = qScopeGuard([&] {
             for (const auto &file : imported)
@@ -1233,6 +1270,10 @@ private slots:
             const auto stored = QDir(profiles::rfProfileDir()).filePath(QFileInfo(valid).fileName());
             imported.append(stored);
             panel->importProfile(valid.fileName());
+            QVERIFY(presets->savedSettings().isEmpty());
+            QVERIFY(QSettings().value("preset/last").toString().isEmpty());
+            QVERIFY(main.settings()->isDefault("video_lpf_extra"));
+            QCOMPARE(main.settings()->value("sharpness").toInt(), 30);
             QCOMPARE(panel->tapeProfile(), stored);
             QCOMPARE(family->currentData().toString(), stored);
         }

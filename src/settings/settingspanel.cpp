@@ -663,9 +663,13 @@ QString SettingsPanel::commandLineText() const
     QStringList comments;
     if (m_cmdProfile.isEmpty())
         args << QStringLiteral("--profile <profile>");
-    else if (m_cmdProfile.contains(QLatin1Char('/')) || m_cmdProfile.contains(QLatin1Char('\\')))
+    else if (m_cmdProfile.contains(QLatin1Char('/')) || m_cmdProfile.contains(QLatin1Char('\\'))
+             || m_cmdProfile.endsWith(QLatin1String(".json"), Qt::CaseInsensitive))
         args << QStringLiteral("--profile-file ") + quote(m_cmdProfile);
-    else
+    else if (m_cmdProfile.contains('+')) {
+        args << QStringLiteral("--profile-file tuned.json");
+        comments << tr("Use Preset > Export RF Profile… to save this combination as tuned.json before running.");
+    } else
         args << QStringLiteral("--profile ") + quote(m_cmdProfile);
     const SettingDef *fmtDef = m_model->def(QStringLiteral("input_format"));
     const SettingDef *freqDef = m_model->def(QStringLiteral("frequency"));

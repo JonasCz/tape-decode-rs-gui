@@ -343,6 +343,7 @@ void MainWindow::buildUi()
                 reset.insert(def.key, def.def);
         if (!reset.isEmpty())
             m_settings->setValues(reset);
+        m_presets->detachPreset();
         selectProfile(path);
     });
     connect(m_presets, &profiles::PresetController::exportRfRequested, this, [this] {
