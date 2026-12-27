@@ -1,7 +1,7 @@
 // Tape profiles and presets.
 //
 // Tape profiles are tape-decode's built-in profiles ("PAL_VHS_LP") or a
-// profile file. The GUI shows a built-in ID as Tape format, System and
+// profile file. The GUI shows a built-in ID as Recording format, System and
 // Variant ("VHS", "PAL", "LP"): describe() parses any ID, unknown ones included.
 //
 // A preset is a base tape profile plus changed settings, saved as a
@@ -45,6 +45,7 @@ TapeInfo describe(const QString &id);
 QString tapeDisplayName(const QString &key);
 // Group by system in display order, with base profiles before variants.
 QVector<TapeInfo> orderedProfiles(const QStringList &ids);
+QString combination(const QVector<TapeInfo> &list, const QString &family, const QString &system, const QString &variant);
 
 void exportRfProfile(QWidget *parent, const QString &tape, const SettingsModel &settings, double rfHz);
 

@@ -1204,8 +1204,12 @@ void MainWindow::updateAudioFields()
 
 void MainWindow::selectProfile(const QString &key)
 {
-    // A built-in profile or an existing profile file.
-    if (key.isEmpty() || (!td::profileNames().contains(key) && !QFileInfo(key).isFile())) {
+    const auto ids = td::profileNames();
+    const auto parts = key.split('+');
+    bool valid = parts.size() <= 3;
+    for (const auto &part : parts)
+        valid = valid && ids.contains(part);
+    if (key.isEmpty() || (!valid && !QFileInfo(key).isFile())) {
         m_sourcePanel->setTapeProfile(m_open.profile);
         if (!key.isEmpty())
             reportError(tr("No such tape profile: %1").arg(key));

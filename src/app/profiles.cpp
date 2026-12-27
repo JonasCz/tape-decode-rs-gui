@@ -148,6 +148,11 @@ QString tapeDisplayName(const QString &key)
         return QString();
     if (isProfileFile(key))
         return QFileInfo(key).fileName();
+    if (key.contains('+')) {
+        const auto parts = key.split('+');
+        return QObject::tr("%1 %2 %3 (override)").arg(describe(parts.at(1)).system,
+            describe(parts.first()).family, describe(parts.size() == 3 ? parts.last() : parts.first()).variant);
+    }
     const TapeInfo t = describe(key);
     return t.system == QObject::tr("Other") ? t.format : QStringLiteral("%1 %2").arg(t.system, t.format);
 }
@@ -165,6 +170,39 @@ QVector<TapeInfo> orderedProfiles(const QStringList &ids)
         return a.formatRank != b.formatRank ? a.formatRank < b.formatRank : a.format < b.format;
     });
     return all;
+}
+
+QString combination(const QVector<TapeInfo> &list, const QString &family, const QString &system, const QString &variant)
+{
+    // Stable registry order breaks ties in favour of the first base profile.
+    QString rf, sys, donor;
+    int rfRank = -1, sysRank = -1, donorRank = -1;
+    for (const auto &t : list) {
+        const bool sameFamily = t.family == family;
+        const bool sameSystem = t.system == system;
+        const bool sameVariant = t.variant == variant;
+        if (sameFamily && sameSystem && sameVariant)
+            return t.id;
+        const int rank = 2 * sameVariant + sameSystem;
+        if (sameFamily && rank > rfRank) {
+            rfRank = rank;
+            rf = t.id;
+        }
+        if (sameSystem && int(sameFamily) > sysRank) {
+            sysRank = sameFamily;
+            sys = t.id;
+        }
+        if (sameVariant && int(sameSystem) > donorRank) {
+            donorRank = sameSystem;
+            donor = t.id;
+        }
+    }
+    if (rf.isEmpty() || sys.isEmpty() || donor.isEmpty())
+        return {};
+    QString key = rf + '+' + sys;
+    if (rfRank < 2)
+        key += '+' + donor;
+    return key;
 }
 
 // --- Presets ---

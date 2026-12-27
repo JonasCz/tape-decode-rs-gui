@@ -226,6 +226,29 @@ pub fn load_profile_file(path: &Path) -> Result<DecodeProfile> {
     deserialize_profile(flatten_profile(None, Some(path))?, &source)
 }
 
+// Transfer only the changes made by a variant, preserving unrelated RF settings.
+fn apply_variant(target: &mut Value, base: &Value, variant: &Value) {
+    if base == variant {
+        return;
+    }
+    if let (Some(dst), Some(old), Some(new)) =
+        (target.as_object_mut(), base.as_object(), variant.as_object())
+    {
+        for key in old.keys() {
+            if !new.contains_key(key) {
+                dst.remove(key);
+            }
+        }
+        for (key, value) in new {
+            if old.get(key) != Some(value) {
+                apply_variant(dst.entry(key.clone()).or_insert(Value::Null), &base[key], value);
+            }
+        }
+    } else {
+        *target = variant.clone();
+    }
+}
+
 /// Resolve a profile to its flattened JSON object: the `format` and the
 /// `sys_params` `base` inheritance chains are expanded into top-level
 /// `decoder_params`, `decode_options` and `sys_params`, with no `format` or
@@ -233,10 +256,21 @@ pub fn load_profile_file(path: &Path) -> Result<DecodeProfile> {
 pub fn flatten_profile(profile: Option<&str>, profile_file: Option<&Path>) -> Result<Value> {
     match (profile, profile_file) {
         (Some(name), None) => {
-            let mut profiles = load_profiles()?;
-            profiles
-                .remove(name)
-                .with_context(|| format!("unknown profile: {name}"))
+            let profiles = load_profiles()?;
+            let lookup = |id: &str| profiles.get(id).with_context(|| format!("unknown profile: {id}"));
+            let mut ids = name.split('+');
+            let mut profile = lookup(ids.next().unwrap())?.clone();
+            if let Some(system) = ids.next() {
+                profile["sys_params"] = lookup(system)?["sys_params"].clone();
+            }
+            if let Some(variant) = ids.next() {
+                let base = variant.split('_').take(2).collect::<Vec<_>>().join("_");
+                apply_variant(&mut profile, lookup(&base)?, lookup(variant)?);
+            }
+            if ids.next().is_some() {
+                bail!("invalid profile combination: {name}");
+            }
+            Ok(profile)
         }
         (None, Some(path)) => {
             let data = std::fs::read_to_string(path)

@@ -1,6 +1,7 @@
 #include "app/sourcepanel.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
@@ -174,7 +175,7 @@ SourcePanel::SourcePanel(QWidget *parent) : QWidget(parent)
     m_hintLabel->hide();
     g->addWidget(m_hintLabel, g->rowCount(), 1, 1, 2);
 
-    // Tape format determines the available systems, then variants.
+    // Recording format determines the available systems, then variants.
     m_tapeFormat = new QComboBox;
     m_system = new QComboBox;
     m_variant = new QComboBox;
@@ -186,9 +187,20 @@ SourcePanel::SourcePanel(QWidget *parent) : QWidget(parent)
         c->setMinimumContentsLength(6);
         c->setMaxVisibleItems(30);
     }
-    rowlayout::addRow(g, rowlayout::makeLabel(tr("Tape format"), m_tapeFormat), m_tapeFormat);
+    rowlayout::addRow(g, rowlayout::makeLabel(tr("Recording format"), m_tapeFormat), m_tapeFormat);
     rowlayout::addRow(g, rowlayout::makeLabel(tr("System"), m_system), m_system);
     rowlayout::addRow(g, rowlayout::makeLabel(tr("Variant"), m_variant), m_variant);
+    m_override = new QCheckBox(tr("Override"));
+    m_override->setObjectName(QStringLiteral("overrideSystem"));
+    m_override->setToolTip(tr("Disable compatibility filtering to select the recording format, system and variant independently. "
+                              "Experimental combinations may not decode correctly."));
+    g->addWidget(m_override, g->rowCount(), 1, 1, 2);
+    connect(m_override, &QCheckBox::toggled, this, [this](bool on) {
+        if (!on && m_tape.contains('+'))
+            chooseTape(m_tape.section('+', 0, 0));
+        else
+            fillTapeCombos();
+    });
     connect(m_tapeFormat, qOverload<int>(&QComboBox::activated), this, &SourcePanel::formatActivated);
     for (QComboBox *combo : {m_system, m_variant})
         connect(combo, qOverload<int>(&QComboBox::activated), this, [this, combo](int index) {
@@ -353,6 +365,10 @@ void SourcePanel::setTapeProfile(const QString &key)
 {
     if (key.isEmpty())
         return;
+    if (profiles::isProfileFile(key) || key.contains('+')) {
+        QSignalBlocker block(m_override);
+        m_override->setChecked(!profiles::isProfileFile(key) && key.contains('+'));
+    }
     m_tape = key;
     fillTapeCombos();
 }
@@ -361,7 +377,8 @@ void SourcePanel::fillTapeCombos()
 {
     const QStringList ids = td::profileNames();
     const bool file = profiles::isProfileFile(m_tape);
-    const profiles::TapeInfo info = profiles::describe(m_tape);
+    const QString base = file ? m_tape : m_tape.section('+', 0, 0);
+    const profiles::TapeInfo info = profiles::describe(base);
     QSignalBlocker b1(m_tapeFormat), b2(m_system), b3(m_variant);
     m_tapeFormat->clear();
     m_system->clear();
@@ -369,17 +386,45 @@ void SourcePanel::fillTapeCombos()
     m_system->setEnabled(false);
     m_variant->setEnabled(false);
     m_tapeFormat->setToolTip(file ? QDir::toNativeSeparators(m_tape) : tr("Tape profile: %1").arg(m_tape));
-    m_system->setToolTip(tr("Television systems supported by the selected tape format."));
+    m_system->setToolTip(tr("Television systems supported by the selected recording format."));
     m_variant->setToolTip(tr("Recording speed or format variant."));
 
     // Store a valid target profile on each option. Prefer the current system
     // across formats and the current variant across systems.
     const auto list = profiles::orderedProfiles(ids);
+    m_override->setEnabled(!file && ids.contains(base));
+    const bool unlocked = !file && m_override->isChecked();
+    const QString selected = unlocked && m_tape.contains('+')
+        ? profiles::describe(m_tape.section('+', 1)).system : info.system;
+    if (unlocked) {
+        const auto variant = m_tape.count('+') == 2 ? profiles::describe(m_tape.section('+', 2)).variant : info.variant;
+        for (const auto &t : list) {
+            if (m_tapeFormat->findText(t.family) < 0)
+                m_tapeFormat->addItem(t.family, profiles::combination(list, t.family, selected, variant));
+            if (m_system->findText(t.system) < 0)
+                m_system->addItem(t.system, profiles::combination(list, info.family, t.system, variant));
+            if (m_variant->findText(t.variant) < 0)
+                m_variant->addItem(t.variant, profiles::combination(list, info.family, selected, t.variant));
+        }
+        m_tapeFormat->insertSeparator(m_tapeFormat->count());
+        m_tapeFormat->addItem(tr("Custom Profile File…"), kChooseFile);
+        m_tapeFormat->setCurrentText(info.family);
+        m_system->setCurrentText(selected);
+        m_variant->setCurrentText(variant);
+        m_system->setEnabled(true);
+        m_variant->setEnabled(true);
+        for (auto *combo : {m_tapeFormat, m_system, m_variant}) {
+            combo->setToolTip(tr("Profile sources (RF + system + optional variant): %1").arg(m_tape));
+            for (int i = 0; i < combo->count(); ++i)
+                combo->setItemData(i, combo->itemData(i), Qt::ToolTipRole);
+        }
+        return;
+    }
     QSet<QString> preferred;
     for (const auto &t : list) {
         if (m_tapeFormat->findText(t.family) < 0)
             m_tapeFormat->addItem(t.family, t.id);
-        if (!file && t.system == info.system && !preferred.contains(t.family)) {
+        if (!file && t.system == selected && !preferred.contains(t.family)) {
             m_tapeFormat->setItemData(m_tapeFormat->findText(t.family), t.id);
             preferred.insert(t.family);
         }
@@ -404,7 +449,7 @@ void SourcePanel::fillTapeCombos()
     if (file)
         return;
 
-    const int variant = m_variant->findData(m_tape);
+    const int variant = m_variant->findData(base);
     if (variant < 0) {
         m_tapeFormat->setPlaceholderText(tr("%1 (unavailable)").arg(m_tape));
         m_tapeFormat->setCurrentIndex(-1);
@@ -413,8 +458,8 @@ void SourcePanel::fillTapeCombos()
         return;
     }
     m_tapeFormat->setCurrentText(info.family);
-    m_tapeFormat->setItemData(m_tapeFormat->currentIndex(), m_tape);
-    m_system->setCurrentText(info.system);
+    m_tapeFormat->setItemData(m_tapeFormat->currentIndex(), base);
+    m_system->setCurrentText(selected);
     m_system->setEnabled(m_system->count() > 1);
     m_variant->setCurrentIndex(variant);
     m_variant->setEnabled(m_variant->count() > 1);
@@ -442,7 +487,9 @@ void SourcePanel::formatActivated(int index)
 
 void SourcePanel::chooseTape(const QString &id)
 {
-    if (!id.isEmpty() && id != m_tape)
+    if (id.isEmpty())
+        return;
+    if (id != m_tape)
         emit tapeProfileChosen(id);
 }
 

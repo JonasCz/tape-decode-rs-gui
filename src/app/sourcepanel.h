@@ -1,5 +1,5 @@
 // The top of the Decode Settings dock: the Preset row, the RF capture
-// ("Source": file, sample format, sample rate, tape Format, System and Variant, what
+// ("Source": file, sample format, sample rate, Recording format, System and Variant, what
 // the file looks like with them) and its same-clock audio ("Audio Tracks":
 // sidecar file, HiFi RF capture, A/V offset). Replaces the former Open
 // dialog: MainWindow opens the capture as soon as a file is chosen and
@@ -12,6 +12,7 @@
 #include "engine/tdcore.h"
 #include "settings/rowlayout.h"
 
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QGridLayout;
@@ -87,6 +88,7 @@ private:
     QComboBox *m_system = nullptr;
     QComboBox *m_tapeFormat = nullptr;
     QComboBox *m_variant = nullptr;
+    QCheckBox *m_override = nullptr;
     QString m_tape;              // the tape profile shown
     QLabel *m_summary = nullptr;
     QLabel *m_hintLabel = nullptr;

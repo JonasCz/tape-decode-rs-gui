@@ -1146,6 +1146,64 @@ private slots:
         QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(0.05), 2);
         QCOMPARE(TrimmedDoubleSpinBox::decimalsFor(1), 0);
     }
+    void tapeOverride()
+    {
+        SourcePanel panel;
+        connect(&panel, &SourcePanel::tapeProfileChosen, &panel, &SourcePanel::setTapeProfile);
+        panel.setTapeProfile("PAL_UMATIC_HI");
+        auto *box = panel.findChild<QCheckBox *>("overrideSystem");
+        auto *source = panel.findChild<QComboBox *>("tapeSystem");
+        QVERIFY(box && source);
+        QCOMPARE(source->count(), 2);
+        box->click();
+        QCOMPARE(source->count(), 8);
+        source->setCurrentIndex(source->findText("SECAM"));
+        emit source->activated(source->currentIndex());
+        QCOMPARE(panel.tapeProfile(), QString("PAL_UMATIC_HI+SECAM_VHS"));
+        QCOMPARE(source->currentText(), QString("SECAM"));
+        QString error;
+        auto get = [&](QString key) {
+            return QJsonDocument::fromJson(td::exportProfileJson(key, "{}", 40e6, &error)).object();
+        };
+        auto mixed = get(panel.tapeProfile());
+        QVERIFY2(!mixed.isEmpty(), qPrintable(error));
+        QCOMPARE(mixed["sys_params"], get("SECAM_VHS")["sys_params"]);
+        QCOMPARE(mixed["decoder_params"], get("PAL_UMATIC_HI")["decoder_params"]);
+        box->click();
+        QCOMPARE(panel.tapeProfile(), QString("PAL_UMATIC_HI"));
+        QCOMPARE(source->count(), 2);
+        panel.setTapeProfile("PAL_UMATIC_HI+SECAM_VHS");
+        QVERIFY(box->isChecked());
+        QCOMPARE(source->currentText(), QString("SECAM"));
+        auto *family = panel.findChild<QComboBox *>("tapeFormat");
+        auto *variant = panel.findChild<QComboBox *>("tapeVariant");
+        QVERIFY(family && variant);
+        auto pick = [](QComboBox *combo, const QString &text) {
+            const int i = combo->findText(text);
+            QVERIFY(i >= 0);
+            combo->setCurrentIndex(i);
+            emit combo->activated(i);
+        };
+        pick(family, "Video 2000");
+        QCOMPARE(source->currentText(), QString("SECAM"));
+        QCOMPARE(variant->currentText(), QString("Hi-band"));
+        pick(source, "NTSC");
+        QCOMPARE(family->currentText(), QString("Video 2000"));
+        QCOMPARE(variant->currentText(), QString("Hi-band"));
+        pick(variant, "LP");
+        QCOMPARE(panel.tapeProfile(), QString("PAL_VIDEO2000_LP+NTSC_VHS"));
+        pick(variant, "ET");
+        QCOMPARE(panel.tapeProfile(), QString("PAL_VIDEO2000+NTSC_VHS+NTSC_SVHS_ET"));
+        QCOMPARE(source->currentText(), QString("NTSC"));
+        QCOMPARE(family->currentText(), QString("Video 2000"));
+        QCOMPARE(variant->currentText(), QString("ET"));
+        pick(family, "S-VHS");
+        QCOMPARE(panel.tapeProfile(), QString("NTSC_SVHS_ET"));
+        QVERIFY(box->isChecked());
+        panel.setTapeProfile("custom+file.json");
+        QVERIFY(!box->isEnabled() && !source->isEnabled());
+    }
+
     void tapeVariants()
     {
         SourcePanel panel;
