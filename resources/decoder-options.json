@@ -1134,6 +1134,28 @@
     "profile_default": true
   },
   {
+    "key": "vsync_tracking",
+    "label": "Track damaged vertical sync",
+    "cli_flag": null,
+    "type": "bool",
+    "default": true,
+    "nullable": false,
+    "help": "Keeps the picture from jumping up and down where the vertical sync is damaged field after field (mistracking). What is left of it is compared with the whole pattern of sync pulses and added up over the fields. Fields with a clean vertical sync are not changed.",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
+    "key": "first_line_vsync",
+    "label": "Fallback first line vsync",
+    "cli_flag": null,
+    "type": "bool",
+    "default": false,
+    "nullable": false,
+    "help": "Where the vertical sync of a field cannot be recognized at all, place the field by its picture: where the grey of the vertical blanking ends and the first picture line starts. Needs a picture that is not black at the top; dark scenes keep the last position. With \"Track damaged vertical sync\" off, the picture is used for every field whose vertical sync is not clean. Which line the picture starts on differs between sources, so without any readable sync it can sit a line too high or low (steadily).",
+    "group": "sync_tbc",
+    "consumer": "decoder"
+  },
+  {
     "key": "free_run",
     "label": "Free run if no valid fields found",
     "cli_flag": null,

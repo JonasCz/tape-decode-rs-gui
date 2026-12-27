@@ -943,6 +943,7 @@ pub(crate) fn predecode_field_from_rawdecode(
                 inter_field_state.prev_first_field = i64::from(is_first_field);
                 inter_field_state.compute_linelocs_issues = bad_lines >= 30;
                 inter_field_state.levels = levels;
+                inter_field_state.vsync_tracker = res.vsync_tracker.clone(); // LOCAL
                 // LOCAL: until a field is found by its sync, free-running
                 // fields keep to the grid.
                 inter_field_state.free_run_unlocked &= first_hsync.estimated;

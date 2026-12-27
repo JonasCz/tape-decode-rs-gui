@@ -201,6 +201,14 @@ fn calc_sync_from_known_distances(
     output
 }
 
+/// LOCAL: where the vertical sync tracking has a field (see [`vsync`]).
+#[derive(Clone, Copy)]
+struct TrackedPlace {
+    line0: f64,
+    first_field: bool,
+    coasting: bool,
+}
+
 struct GetFirstHsyncLocResult {
     line0loc: Option<f64>,
     first_hsync_loc: Option<f64>,
@@ -442,6 +450,7 @@ fn get_first_hsync_loc(
     field_order_confidence: i64,
     fallback: Option<Line0FallbackResult>,
     free_run_grid: Option<FreeRunGrid>,
+    tracked: Option<TrackedPlace>,
 ) -> GetFirstHsyncLocResult {
     // Only the fallback line-0 location is consulted below; the field-order hints
     // are consumed inside `decide_field_order`. -1.0 means "no fallback".
@@ -503,13 +512,16 @@ fn get_first_hsync_loc(
         })
     };
 
-    let first_field = decide_field_order(
-        field_order_lengths,
-        is_ntsc,
-        seed,
-        field_order_confidence,
-        fallback,
-    );
+    let first_field = match tracked {
+        Some(tracked) => tracked.first_field, // LOCAL
+        None => decide_field_order(
+            field_order_lengths,
+            is_ntsc,
+            seed,
+            field_order_confidence,
+            fallback,
+        ),
+    };
     let (first_field_lengths, second_field_lengths) = field_order_signatures(is_ntsc);
 
     let line0loc_line = 0.0;
@@ -647,6 +659,12 @@ fn get_first_hsync_loc(
         valid_location_count = last_vblank_valid_location_count;
         offset = last_vblank_offset;
     }
+    // LOCAL: placed by the vertical sync tracking.
+    if let Some(tracked) = tracked {
+        first_hsync_loc = tracked.line0 + meanlinelen * hsync_start_line;
+        valid_location_count = 1;
+        offset = 0.0;
+    }
 
     let estimated_hsync_field_lines = if is_ntsc {
         previous_field_lines
@@ -688,6 +706,8 @@ fn get_first_hsync_loc(
     }
 
     let meanlinelen = grid.map_or(meanlinelen, |grid| grid.linelen);
+    // LOCAL: the tracking coasts through this field.
+    used_estimated_hsync |= tracked.is_some_and(|tracked| tracked.coasting);
     if valid_location_count > 0 {
         offset /= valid_location_count as f64;
         first_hsync_loc = if grid.is_some() {
@@ -786,6 +806,7 @@ struct PulseClassificationResult {
     prev_hsync_diff: f64,
     estimated_sync: bool,
     free_run_grid: bool,
+    vsync_tracker: Option<vsync::VsyncTracker>,
 }
 
 #[inline(always)]
@@ -1477,6 +1498,7 @@ fn try_get_pulses_core(
     raw_pulses: &[PulseSample],
     field: &DecodedField,
     inter_field_state: &InterFieldState,
+    sync_levels: (f32, f32),
 ) -> PulseClassificationResult {
     let num_pulses = spec.sys_num_pulses as f64;
     let frame_lines = spec.sys_frame_lines.line_count() as i64;
@@ -1681,12 +1703,13 @@ fn try_get_pulses_core(
 
     // Find the location of the first hsync pulse (first line of video after the vsync pulses).
     // This relies on the pulse type (hsync, vsync, eq pulse) being accurate in valid pulses.
-    let first_hsync = get_first_hsync_loc(
+    let starts = valid_starts
+        .iter()
+        .map(|&start| start as f64)
+        .collect::<Vec<_>>();
+    let locate = |tracked| get_first_hsync_loc(
         &valid_types,
-        &valid_starts
-            .iter()
-            .map(|&start| start as f64)
-            .collect::<Vec<_>>(),
+        &starts,
         &valid_good,
         meanlinelen,
         is_ntsc,
@@ -1699,7 +1722,38 @@ fn try_get_pulses_core(
         inter_field_state
             .free_run_unlocked
             .then(|| FreeRunGrid::new(spec, field.readloc, is_ntsc, num_pulses)),
+        tracked,
     );
+    let mut first_hsync = locate(None);
+    // LOCAL: vertical sync tracking.
+    let mut vsync_tracker = None;
+    if matches!(spec.sys_frame_lines, LineSystem::Line525 | LineSystem::Line625) {
+        let hsyncs: Vec<f64> = (0..starts.len())
+            .filter(|&i| valid_types[i] == PulseType::Hsync && valid_good[i])
+            .map(|i| starts[i])
+            .collect();
+        if let Some(found) = vsync::track(
+            spec,
+            field.data.video.demod_05(),
+            sync_levels,
+            &hsyncs,
+            meanlinelen,
+            field.readloc,
+            inter_field_state.vsync_tracker.as_ref(),
+            first_hsync.line0loc.filter(|_| !first_hsync.estimated).map(|line0| (line0, first_hsync.first_field)),
+        ) {
+            vsync_tracker = Some(found.tracker);
+            if let Some((line0, first_field)) = found.placed {
+                // (a field found by its pulses stays where they have it)
+                let agrees = !first_hsync.estimated
+                    && first_hsync.first_field == first_field
+                    && first_hsync.line0loc.is_some_and(|found| (found - line0).abs() < 0.25 * meanlinelen);
+                if !agrees {
+                    first_hsync = locate(Some(TrackedPlace { line0, first_field, coasting: found.coasting }));
+                }
+            }
+        }
+    }
 
     PulseClassificationResult {
         valid_pulses: valid_samples,
@@ -1713,6 +1767,7 @@ fn try_get_pulses_core(
         prev_hsync_diff: first_hsync.prev_hsync_diff,
         estimated_sync: first_hsync.estimated,
         free_run_grid: first_hsync.grid,
+        vsync_tracker,
     }
 }
 
@@ -1743,6 +1798,8 @@ pub(crate) struct PulseResult {
     /// The working levels, retuned to the measured ones by the
     /// `--ire0-adjust` modes.
     pub(crate) levels: VideoLevels,
+    /// LOCAL: the vertical sync tracking after this field.
+    pub(super) vsync_tracker: Option<vsync::VsyncTracker>,
 }
 
 /// Sync pulses of a field, with the sync tip and blanking levels they were
@@ -1764,7 +1821,7 @@ struct HsyncCandidate {
 
 /// The element at the middle index of the sorted values (the larger of the
 /// two middle ones for an even count).
-fn upper_median(values: impl Iterator<Item = f32>) -> Option<f32> {
+pub(super) fn upper_median(values: impl Iterator<Item = f32>) -> Option<f32> {
     let mut values: Vec<f32> = values.collect();
     if values.is_empty() {
         return None;
@@ -2080,7 +2137,7 @@ pub(crate) fn try_get_pulses(
         return None;
     }
 
-    let result = try_get_pulses_core(spec, &found.pulses, field, inter_field_state);
+    let result = try_get_pulses_core(spec, &found.pulses, field, inter_field_state, (found.sync_level, found.blank_level));
 
     field.validpulses = result.valid_pulses;
     field.vblank_next = result.vblank_next;
@@ -2100,6 +2157,7 @@ pub(crate) fn try_get_pulses(
         sync_level: found.sync_level,
         blank_level: found.blank_level,
         levels,
+        vsync_tracker: result.vsync_tracker,
     })
 }
 

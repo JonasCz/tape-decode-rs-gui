@@ -116,6 +116,8 @@ pub fn build_request(cli: &DecodeArgs, profile: DecodeProfile, inputfreq: f64) -
             .unwrap_or(profile.decode_options.fallback_vsync),
         rf_relaxed_line0: cli.relaxed_line0,
         rf_free_run: cli.free_run,
+        rf_vsync_tracking: cli.vsync_tracking,
+        rf_first_line_vsync: cli.first_line_vsync,
         rf_field_order_confidence: cli.field_order_confidence.clamp(0, 100),
         rf_saved_levels: cli.use_saved_levels,
         rf_skip_hsync_refine: cli.skip_hsync_refine,

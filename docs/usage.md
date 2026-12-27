@@ -192,7 +192,7 @@ and why it is unavailable, when it is.
 | Profile: Luma & De-emphasis | De-emphasis gain, mid frequency and Q; whether the profile turns sub de-emphasis on; non-linear (sub) de-emphasis high-pass / band-pass, clip limits, order, amplitude low-pass, exponent, scalings, logistic midpoint and rate, static factor, deviation; video low-pass frequency, order and super-Gaussian shape; custom luma filters (JSON); Sharpness EQ band |
 | Profile: Chroma | Composite colour, colour-under carrier, chroma band-pass and order, chroma audio notch, chroma de-emphasis, conversion LO, carrier multiplier, track rotation, offset, AFC fine-tune ratio |
 | Profile: Levels | 0 IRE frequency, Hz per IRE, sync tip level, burst reference level |
-| Sync & Time Base | NTSC-J, level margin, 0 IRE level, burst / right-edge hsync fixes, fallback vsync, relaxed line 0, field order confidence and repair, saved levels, hsync refinement, wow smoothing and interpolation |
+| Sync & Time Base | NTSC-J, level margin, 0 IRE level, burst / right-edge hsync fixes, fallback vsync, tracking of damaged vertical sync, fallback first line vsync ([Damaged vertical sync](#damaged-vertical-sync)), relaxed line 0, field order confidence and repair, saved levels, hsync refinement, wow smoothing and interpolation |
 | Chroma Demodulation | Luma comb clamp, chroma AFC, track phase and detection, colour killer, chroma phase fix, SECAM servo and LO trim, CTI mix and width, chroma comb |
 | Dropout Detection | Detection, thresholds (relative, absolute), hysteresis |
 | Dropout Correction | Corrector (None or `tbc`), inter-field correction, overcorrect, correct in preview |
@@ -533,6 +533,24 @@ that starts at RF sample 0.
   in the background. Playback and the waveform strip never wait for it: audio not decoded yet plays as
   silence (like *behind - audio muted*) and the strip shows *decoding...* and fills in. Export waits for
   every block, so the exported audio is complete.
+
+## Damaged vertical sync
+
+On a tape that mistracks, noise can cover the vertical sync of every field although the picture is good. Placed by
+an estimate, such fields jump up and down by a line or more, and fields are repeated or dropped. Two decoder
+options (Sync & Time Base group) deal with that:
+
+- **Track damaged vertical sync** (`vsync_tracking`, on by default) compares what is left of the vertical sync with
+  its whole pattern and adds the result up over the fields. A new recording is followed within a few fields. Fields
+  whose vertical sync is clean are decoded as without it.
+- **Fallback first line vsync** (`first_line_vsync`, off by default) places a field whose vertical sync cannot be
+  recognized by its picture: where the grey of the blanking ends and the first picture line starts. It locks at
+  once, also right after a seek, and needs nothing of the vertical sync. A picture that is black at the top says nothing: the
+  fields keep their place. Sources start the picture a line or so apart; that is learned from fields with a
+  readable vertical sync, and without any the picture can sit a line too high or low, steadily.
+
+With only the second one on, every field without a clean vertical sync is placed by its picture. *Fallback vsync*
+and *Relaxed line 0 checks* look for single pulses and usually make such a tape worse.
 
 ## No-signal handling
 

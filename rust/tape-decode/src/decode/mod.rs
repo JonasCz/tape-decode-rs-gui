@@ -23,6 +23,7 @@ mod field;
 mod secam;
 mod sync;
 mod vits;
+mod vsync; // LOCAL
 
 use chroma::{color_framed, finish_chroma, secam_servo_offset, tbc_chroma, ChromaTbc};
 pub(crate) use chroma::ChromaFftFilter;
@@ -777,6 +778,8 @@ struct InterFieldState {
     /// LOCAL: free-running from the start and no field accepted yet (see
     /// [`InterFieldState::free_running`]).
     free_run_unlocked: bool,
+    /// LOCAL: the vertical intervals tracked through the fields so far.
+    vsync_tracker: Option<vsync::VsyncTracker>,
 }
 
 impl InterFieldState {
@@ -789,6 +792,7 @@ impl InterFieldState {
             compute_linelocs_issues: false,
             levels: VideoLevels::nominal(spec),
             free_run_unlocked: false,
+            vsync_tracker: None,
         }
     }
 

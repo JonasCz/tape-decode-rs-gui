@@ -19,7 +19,8 @@ use crate::request::{
 /// separately.
 ///
 /// Added: `skip_chroma` (the CLI skips chroma when `--chroma-out` is absent)
-/// and `free_run` (the CLI never free-runs before it first locks).
+/// `free_run` (the CLI never free-runs before it first locks),
+/// `vsync_tracking` and `first_line_vsync` (damaged vertical intervals).
 /// `input_format` and `frequency` are listed so the settings panel can be
 /// generated from one schema; the decoder takes both from the opened
 /// `td_source`, and `td_spec_new` ignores them.
@@ -61,6 +62,11 @@ pub struct DecodeArgs {
     /// Added (no CLI flag): free-run from the start of a decode, see
     /// `DecodeRequest::rf_free_run`.
     pub free_run: bool,
+    /// Not a CLI option: track damaged vertical intervals, see
+    /// `DecodeRequest::rf_vsync_tracking`.
+    pub vsync_tracking: bool,
+    /// Not a CLI option: see `DecodeRequest::rf_first_line_vsync`.
+    pub first_line_vsync: bool,
     pub field_order_confidence: i64,
     pub field_order_action: Option<CliFieldOrderAction>,
     pub use_saved_levels: bool,
@@ -115,6 +121,8 @@ impl Default for DecodeArgs {
             fallback_vsync: None,
             relaxed_line0: false,
             free_run: true,
+            vsync_tracking: true,
+            first_line_vsync: false,
             field_order_confidence: 100,
             field_order_action: None,
             use_saved_levels: false,

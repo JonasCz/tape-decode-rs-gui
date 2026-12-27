@@ -329,6 +329,12 @@ pub struct DecodeRequest {
     /// starts without sync free-runs (estimated line positions) at once
     /// instead of skipping ahead until it first locks.
     pub rf_free_run: bool,
+    /// LOCAL: vertical intervals too damaged to classify pulse by pulse are
+    /// found by their whole pattern, added up over the fields.
+    pub rf_vsync_tracking: bool,
+    /// LOCAL: a field without a recognizable vertical interval is placed by
+    /// its first picture line.
+    pub rf_first_line_vsync: bool,
     pub rf_field_order_confidence: i64,
     pub rf_saved_levels: bool,
     pub rf_skip_hsync_refine: bool,

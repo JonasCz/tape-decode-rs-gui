@@ -5,6 +5,7 @@
 mod decode;
 mod ffi_smoke;
 mod readers;
+mod vsync;
 
 use std::path::PathBuf;
 
