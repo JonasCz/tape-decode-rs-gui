@@ -560,7 +560,7 @@ signal: it keeps producing fields at the nominal spacing, as after a dropout, an
 (noise on blank tape; a slanted, rolling or torn picture with a wrong tape profile or sample rate). These
 fields are drawn striped blue on the timeline. A field with sync ends the free run.
 
-With the option off, or where the input has no pulses at all, the following applies. If the decoder
+With the option off, the following applies. If the decoder
 produces no field for about 8 fields' worth of samples (no sync at the start of a capture,
 blank tape, a dropout of seconds), the picture area shows *No valid fields found at hh:mm:ss.mmm in file -
 searching...* and then, once fields resume, *No valid fields found from X until Y*. The range is stored in the
@@ -648,15 +648,16 @@ exactly the exported frames: same start, same length as the video.
 is found (blank tape, the start of a capture before the signal, a long dropout), whatever the decoder option
 *Free run if no valid fields found* says, which applies to the preview.
 - *Free-run (noise, as the preview)*: the decoder keeps producing fields at the nominal spacing, also before it
-  first locks, so the export shows the noise as the preview does. A stretch with no pulses at all still becomes
-  black frames.
+  first locks and where there are no sync pulses at all, so the export shows the noise as the preview does.
 - *Black frames*: the decoder does not free-run before it first locks. Where the range has no fields (before
-  the decoder first locks on, or a gap of 1.5 frames or more) black frames are inserted at nominal spacing, with
+  the decoder first locks on, or a gap of 1.5 frames or more, also between the two fields of a frame, which then
+  is black too) black frames are inserted at nominal spacing, with
   the sidecar audio of that time, so the export keeps its length and stays in sync.
 - *Skip*: such stretches are left out.
 
-Once it has locked, the decoder always free-runs through dropouts and outputs (noisy) fields. Side outputs
-(`.tbc`) contain only decoded fields.
+With *Black frames* and *Skip* the decoder still free-runs through most dropouts once it has locked, and outputs
+(noisy) fields, but in a long one it can stop until it finds sync again. Side outputs (`.tbc`) contain only
+decoded fields.
 
 **Export now / job queue.** *Export* runs the export in this window. *Add to Job Queue* appends the
 export as a job to the job queue file instead (see below); that is the way to queue several exports. *View Job

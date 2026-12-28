@@ -449,6 +449,7 @@ fn get_first_hsync_loc(
     last_field_offset_lines: f64,
     field_order_confidence: i64,
     fallback: Option<Line0FallbackResult>,
+    free_run: bool,
     free_run_grid: Option<FreeRunGrid>,
     tracked: Option<TrackedPlace>,
 ) -> GetFirstHsyncLocResult {
@@ -679,13 +680,18 @@ fn get_first_hsync_loc(
         .round_ties_even();
 
     let mut used_estimated_hsync = false;
+    // LOCAL: free-running, a previous field at or before the start of its
+    // input still is one: without it no field would be placed until sync is
+    // found again.
+    let has_previous = inter_field_state.prev_first_hsync_loc > 0.0
+        || free_run && inter_field_state.prev_first_hsync_readloc != -1;
     // LOCAL: free-running before sync was found: on the grid, in nominal lines.
     let grid = free_run_grid.filter(|_| valid_location_count == 0);
     if let Some(grid) = grid {
         first_hsync_loc = grid.first_hsync[usize::from(!first_field)];
         valid_location_count = 1;
         used_estimated_hsync = true;
-    } else if valid_location_count == 0 && inter_field_state.prev_first_hsync_loc > 0.0 {
+    } else if valid_location_count == 0 && has_previous {
         let mut estimated_hsync_with_offset = if (-0.5..=0.5).contains(&prev_hsync_diff) {
             estimated_hsync_loc + meanlinelen * prev_hsync_diff
         } else {
@@ -695,6 +701,9 @@ fn get_first_hsync_loc(
         if estimated_hsync_with_offset <= 0.0 {
             estimated_hsync_with_offset = if validpulses_len > 0 {
                 validpulses_start[0]
+            } else if free_run {
+                // LOCAL: line 0 at the start of the input, not before it.
+                meanlinelen * hsync_start_line
             } else {
                 0.0
             };
@@ -1662,7 +1671,8 @@ fn try_get_pulses_core(
         .map(|(&pulse_type, &start)| ValidPulseSample { pulse_type, start })
         .collect::<Vec<_>>();
 
-    if spec.rf_fallback_vsync {
+    // LOCAL: free-running, a field may have no pulses to look at.
+    if spec.rf_fallback_vsync && !raw_pulses.is_empty() {
         let mut expected_line0 = None;
         let mut expected_first_field = None;
         // LOCAL: not off fields placed before sync was found.
@@ -1719,6 +1729,7 @@ fn try_get_pulses_core(
         prev_first_hsync_offset_lines,
         spec.rf_field_order_confidence,
         fallback,
+        spec.rf_free_run,
         inter_field_state
             .free_run_unlocked
             .then(|| FreeRunGrid::new(spec, field.readloc, is_ntsc, num_pulses)),
@@ -2129,10 +2140,11 @@ pub(crate) fn try_get_pulses(
         levels.hz_ire = (found.blank_level - found.sync_level) / -spec.sys_vsync_ire;
     }
 
-    // LOCAL: free-running before any field goes on without pulses too.
+    // LOCAL: free-running goes on without pulses too, before the first field
+    // found by its sync as after it.
     if found.pulses.is_empty()
-        && ((inter_field_state.prev_first_hsync_loc == -1.0 && !inter_field_state.free_run_unlocked)
-            || spec.rf_fallback_vsync)
+        && !spec.rf_free_run
+        && (inter_field_state.prev_first_hsync_loc == -1.0 || spec.rf_fallback_vsync)
     {
         return None;
     }
@@ -2239,4 +2251,45 @@ pub(crate) fn refine_levels_from_vsync(
         refine(sync_level, &sync, sync_mean),
         refine(blank_level, &blank, blank_mean),
     )
+}
+
+// LOCAL
+#[cfg(test)]
+mod free_run_tests {
+    use super::*;
+
+    /// Line 0 of a PAL field without pulses, a field after one at `prev_loc`.
+    fn line0(prev_loc: f64, prev_offset_lines: f64, free_run: bool) -> Option<f64> {
+        let state = InterFieldState {
+            prev_first_hsync_readloc: 1_000_000,
+            prev_first_hsync_loc: prev_loc,
+            prev_first_hsync_diff: 0.0,
+            prev_first_field: 1,
+            compute_linelocs_issues: false,
+            levels: VideoLevels { ire0: 4.1e6, hz_ire: 7e3 },
+            free_run_unlocked: false,
+            vsync_tracker: None,
+        };
+        get_first_hsync_loc(
+            &[], &[], &[], 1000.0, false, [312.0, 313.0], 5.0, &state, prev_offset_lines, 100, None,
+            free_run, None, None,
+        )
+        .line0loc
+    }
+
+    /// A field placed at the very start of its input, or before it, does not
+    /// end the free run.
+    #[test]
+    fn goes_on_after_a_field_at_the_start_of_its_input() {
+        for prev_loc in [0.0, -500.0] {
+            assert!(line0(prev_loc, -300.0, true).is_some());
+            assert!(line0(prev_loc, -300.0, false).is_none());
+        }
+    }
+
+    /// The input was skipped past the place the field was expected at.
+    #[test]
+    fn places_a_field_passed_over_at_the_start_of_the_input() {
+        assert_eq!(line0(9000.0, -400.0, true), Some(0.0));
+    }
 }

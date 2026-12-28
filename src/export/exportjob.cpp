@@ -477,6 +477,20 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
         }
     };
 
+    const double frameLen = 2.0 * spf;
+    // Queues `n` black frames at nominal spacing from RF position `from`.
+    auto queueBlack = [&](quint64 from, qint64 n) {
+        for (qint64 k = 0; k < n; ++k) {
+            ExportFrame b;
+            b.black = true;
+            b.loc0 = from + quint64(double(k) * frameLen);
+            b.loc1 = b.loc0 + quint64(spf);
+            if (m_s.outSample && b.loc0 >= outS)
+                break;
+            window.push_back(b);
+        }
+    };
+
     auto pairAndQueue = [&](bool final) {
         // Pair fields into frames (as TbcMetaData does), keeping the last few
         // fields unpaired until more arrive so a pair is never split.
@@ -520,25 +534,20 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
                 // signal: before the decoder first locked, or a gap) becomes
                 // black frames at nominal spacing, so the export keeps its
                 // length and the sidecar audio stays continuous.
-                const double frameLen = 2.0 * spf;
                 const quint64 from = haveRealFrame ? nextExpected : inS;
                 const quint64 to = f.loc0;
-                if (to > from && double(to - from) >= 1.5 * frameLen) {
-                    const qint64 n = qint64(std::floor(double(to - from) / frameLen));
-                    for (qint64 k = 0; k < n; ++k) {
-                        ExportFrame b;
-                        b.black = true;
-                        b.loc0 = from + quint64(double(k) * frameLen);
-                        b.loc1 = b.loc0 + quint64(spf);
-                        if (m_s.outSample && b.loc0 >= outS)
-                            break;
-                        window.push_back(b);
-                    }
-                }
+                if (to > from && double(to - from) >= 1.5 * frameLen)
+                    queueBlack(from, qint64(std::floor(double(to - from) / frameLen)));
             }
             haveRealFrame = true;
             nextExpected = f.loc1 + quint64(std::llround(locator.spacing()));
-            window.push_back(f);
+            if (m_s.fillNoSignal && f.loc1 > f.loc0 && double(f.loc1 - f.loc0) - spf >= 1.5 * frameLen) {
+                // Such a stretch between the two fields of a frame: they are
+                // of different pictures, so the frame is black as well.
+                queueBlack(f.loc0, std::llround(double(nextExpected - f.loc0) / frameLen));
+            } else {
+                window.push_back(f);
+            }
             consumed = std::max(consumed, last + 1);
         }
         consumed = std::min(consumed, int(pendingFields.size()));

@@ -122,6 +122,42 @@ fn tracks_the_rest_of_a_vertical_interval() {
     assert!(fields.iter().all(|(m, _)| !m.is_duplicate_field));
 }
 
+/// A blank stretch after fields with sync: the decoder free-runs through it,
+/// also with `fallback_vsync` and without any sync pulse.
+#[test]
+fn free_runs_through_blank_tape() {
+    const BLANK: usize = 40;
+    let clean = rf(BLANK + 40, |_| 0..0);
+    let blank = START + 20 * FIELD * HALF + 100 * HALF..START + (20 + BLANK) * FIELD * HALF + 100 * HALF;
+    let field = (FIELD * HALF) as u64;
+    for noise in [false, true] {
+        for options in ["{}", r#"{"fallback_vsync": true}"#, r#"{"vsync_tracking": false}"#] {
+            let mut samples = clean.clone();
+            let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+            for i in blank.clone() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                // Only noise, or the carrier alone at the blanking level.
+                samples[i] = if noise {
+                    (seed >> 53) as i16 - 1024
+                } else {
+                    (9000.0 * (TAU * 4.1e6 / RF_HZ * i as f64).sin()) as i16
+                };
+            }
+            let fields = decode("vsync-blank", &samples, options);
+            let widest =
+                fields.windows(2).map(|p| p[1].0.file_loc.saturating_sub(p[0].0.file_loc)).max().unwrap();
+            let what = format!("noise {noise} {options}: {} fields, widest gap {widest}", fields.len());
+            eprintln!("{what}");
+            assert!(fields.len().abs_diff(BLANK + 40) <= 6, "{what}");
+            assert!(widest < 4 * field, "{what}");
+            // The fields after it are found by their sync again.
+            assert!(fields.iter().rev().take(8).all(|(m, _)| !m.estimated_sync), "{what}");
+        }
+    }
+}
+
 /// Nothing of the vertical sync is left: only the picture tells.
 #[test]
 fn places_fields_by_their_first_line() {
