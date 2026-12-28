@@ -48,6 +48,9 @@ struct ExportSettings
     // Stretches without fields (no signal) as black frames (with the sidecar
     // audio of that time) instead of skipping them.
     bool fillNoSignal = true;
+    // With fillNoSignal: the last good frame instead of black ones (black
+    // before the first), also for the frames decoded without any sync.
+    bool repeatLastGood = false;
     // Decode with free_run (fields without sync at nominal spacing, also
     // before the decoder first locks) whatever the spec's decoder options say.
     bool freeRun = false;
@@ -78,6 +81,7 @@ struct ExportResult
     qint64 fields = 0;
     qint64 audioFrames = 0;   // per track (all equal)
     qint64 blackFrames = 0;   // frames filled in for stretches without signal
+    qint64 repeatedFrames = 0; // frames that hold the last good one instead
     qint64 droppedFrames = 0; // incomplete frames (a field missing) left out
     qint64 framesWithDropouts = 0;
     qint64 dropouts = 0;      // dropout spans in the exported fields

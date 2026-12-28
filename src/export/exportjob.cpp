@@ -25,6 +25,9 @@ struct ExportFrame
     // A black frame filling a stretch without fields (no signal): no fields,
     // nominal RF positions for its two fields.
     bool black = false;
+    // Decoded fields a black frame stands in for: not shown, but written to
+    // the side outputs.
+    FieldPtr hiddenFirst, hiddenSecond;
     // RF positions the fields' audio is taken from (FieldAudioLocator: the
     // fileLoc, except around a field the decoder skipped).
     quint64 loc0 = 0, loc1 = 0;
@@ -341,6 +344,11 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
     bool eof = false;
     bool failed = false;
 
+    // repeatLastGood: the frame black ones are replaced with, and the frame
+    // before when that was good. A frame is held once another good one follows
+    // it: the last one before the signal is lost is often torn.
+    QByteArray heldFrame, previousGood;
+
     auto writeBatch = [&](BatchResult r, const QVector<ExportFrame> &frames) -> bool {
         if (!r.error.isEmpty()) {
             res.error = r.error;
@@ -353,8 +361,24 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
             QVector<quint64> locs{f.loc0};
             if (f.black || f.second)
                 locs << f.loc1;
-            if (f.black)
+            if (m_s.repeatLastGood) {
+                auto good = [](const FieldPtr &fp) { return fp && !fp->estimatedSync && !fp->isDuplicateField; };
+                if (good(f.first) && good(f.second)) {
+                    if (!previousGood.isEmpty())
+                        heldFrame = previousGood;
+                    else if (heldFrame.isEmpty())
+                        heldFrame = r.y4mFrames[i];
+                    previousGood = r.y4mFrames[i];
+                } else {
+                    previousGood.clear();
+                }
+            }
+            if (f.black && !heldFrame.isEmpty()) {
+                r.y4mFrames[i] = heldFrame;
+                res.repeatedFrames++;
+            } else if (f.black) {
                 res.blackFrames++;
+            }
             for (int t = 0; t < nAudio; ++t) {
                 // Next field location: from the following frame if known (gap
                 // detection inside the map; unknown at the end of a batch,
@@ -382,7 +406,7 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
             outFieldIndex += locs.size();
             lastAudioLoc = locs.last();
             bool anyDropout = false;
-            for (const FieldPtr &fp : {f.first, f.second}) {
+            for (const FieldPtr &fp : {f.first, f.second, f.hiddenFirst, f.hiddenSecond}) {
                 if (!fp)
                     continue;
                 res.dropouts += fp->dropouts.size();
@@ -478,13 +502,18 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
     };
 
     const double frameLen = 2.0 * spf;
-    // Queues `n` black frames at nominal spacing from RF position `from`.
-    auto queueBlack = [&](quint64 from, qint64 n) {
+    // Queues `n` black frames at nominal spacing from RF position `from`; the
+    // first stands in for the fields of `hidden`, if given.
+    auto queueBlack = [&](quint64 from, qint64 n, const ExportFrame &hidden = {}) {
         for (qint64 k = 0; k < n; ++k) {
             ExportFrame b;
             b.black = true;
             b.loc0 = from + quint64(double(k) * frameLen);
             b.loc1 = b.loc0 + quint64(spf);
+            if (k == 0) {
+                b.hiddenFirst = hidden.first;
+                b.hiddenSecond = hidden.second;
+            }
             if (m_s.outSample && b.loc0 >= outS)
                 break;
             window.push_back(b);
@@ -544,7 +573,15 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
             if (m_s.fillNoSignal && f.loc1 > f.loc0 && double(f.loc1 - f.loc0) - spf >= 1.5 * frameLen) {
                 // Such a stretch between the two fields of a frame: they are
                 // of different pictures, so the frame is black as well.
-                queueBlack(f.loc0, std::llround(double(nextExpected - f.loc0) / frameLen));
+                queueBlack(f.loc0, std::llround(double(nextExpected - f.loc0) / frameLen), f);
+            } else if (m_s.repeatLastGood && f.first->estimatedSync && f.second->estimatedSync) {
+                ExportFrame b;
+                b.black = true;
+                b.hiddenFirst = f.first;
+                b.hiddenSecond = f.second;
+                b.loc0 = f.loc0;
+                b.loc1 = f.loc1;
+                window.push_back(b);
             } else {
                 window.push_back(f);
             }

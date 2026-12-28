@@ -310,10 +310,11 @@ int runDecodeCli()
             note(r.ffmpegLog.right(3000));
         return fail(r.error);
     }
-    say(QStringLiteral("done: %1 frames (%2 black, %3 incomplete dropped), %4 fields decoded, %5 with estimated sync, "
-                       "%6 audio samples, %7 s, %8 fps")
+    say(QStringLiteral("done: %1 frames (%2 black, %3 repeated, %4 incomplete dropped), %5 fields decoded, "
+                       "%6 with estimated sync, %7 audio samples, %8 s, %9 fps")
             .arg(r.frames)
             .arg(r.blackFrames)
+            .arg(r.repeatedFrames)
             .arg(r.droppedFrames)
             .arg(decoded)
             .arg(estimated)

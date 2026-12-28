@@ -634,14 +634,16 @@
   "choices": [
    "noise",
    "black",
+   "repeat",
    "skip"
   ],
   "choice_labels": {
    "noise": "Free-run (noise, as the preview)",
    "black": "Black frames (keep length and audio)",
+   "repeat": "Repeat last good frame (keep length and audio)",
    "skip": "Skip"
   },
-  "help": "What the export does where no sync is found (blank tape, the start of a capture before the signal, a long dropout). Free-run: the decoder keeps producing fields at the nominal spacing, as the preview does with Free run if no valid fields found, so the export shows the noise. Black frames: the decoder does not free-run before it first locks, and stretches without fields become black frames at nominal spacing with the sidecar audio of that time, keeping the length. Skip: such stretches are left out. With Black frames and Skip the decoder still free-runs through most dropouts once locked, but in a long one it can stop until it finds sync again. Applies to the export only, whatever the decoder option."
+  "help": "What the export does where no sync is found (blank tape, the start of a capture before the signal, a long dropout). Free-run: the decoder keeps producing fields at the nominal spacing, as the preview does with Free run if no valid fields found, so the export shows the noise. Black frames: the decoder does not free-run before it first locks, and stretches without fields become black frames at nominal spacing with the sidecar audio of that time, keeping the length. Repeat last good frame: as Black frames, with the last good picture instead of black, also in place of the frames decoded without sync, noise or picture (black before the first good frame). Skip: such stretches are left out. With Black frames and Skip the decoder still free-runs through most dropouts once locked, but in a long one it can stop until it finds sync again. Applies to the export only, whatever the decoder option."
  },
  {
   "key": "export_side_tbc",

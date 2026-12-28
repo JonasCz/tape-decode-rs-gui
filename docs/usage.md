@@ -614,7 +614,7 @@ pause are in Preferences:
 | Luma only | Off | Gray output with the mono decoder |
 | Raw 4fsc luma | Off | Full 4fsc frame, 16-bit gray; bypasses chroma decoding and dropout correction |
 | Anamorphic | off | Mark as 16:9 instead of 4:3 |
-| No-signal stretches | Black frames | Black frames (keep length and audio) or skip |
+| No-signal stretches | Free-run | Free-run (noise), black frames, repeat last good frame, or skip |
 | Extra video filters | empty | Appended to the ffmpeg `-vf` chain |
 | Metadata | empty | Container metadata, `key=value;key=value` |
 | Also write .tbc + .tbc.json | off | Also keeps the TBC(s) and metadata of the exported range for other tools |
@@ -653,11 +653,15 @@ is found (blank tape, the start of a capture before the signal, a long dropout),
   the decoder first locks on, or a gap of 1.5 frames or more, also between the two fields of a frame, which then
   is black too) black frames are inserted at nominal spacing, with
   the sidecar audio of that time, so the export keeps its length and stays in sync.
+- *Repeat last good frame*: as *Black frames*, but holding the last good picture. It also replaces the frames
+  decoded without any sync (striped blue on the timeline), which are mostly noise; where a damaged sync still has
+  a picture, that is held over too. A good frame is one with sync in both fields; of those, the last but one
+  before the signal is lost is held, as the last is often torn. Black until there is a good frame.
 - *Skip*: such stretches are left out.
 
 With *Black frames* and *Skip* the decoder still free-runs through most dropouts once it has locked, and outputs
 (noisy) fields, but in a long one it can stop until it finds sync again. Side outputs (`.tbc`) contain only
-decoded fields.
+decoded fields, with *Repeat last good frame* including those not shown.
 
 **Export now / job queue.** *Export* runs the export in this window. *Add to Job Queue* appends the
 export as a job to the job queue file instead (see below); that is the way to queue several exports. *View Job

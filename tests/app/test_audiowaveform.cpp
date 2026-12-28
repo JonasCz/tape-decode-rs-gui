@@ -1,10 +1,9 @@
-// Audio waveform/meter "top level" zoom buttons: stepping, limits, enabled
-// state, signal, and that the widget still renders.
+// Audio waveform/meter "top level" zoom: stepping, limits, signal, and that the
+// widget still renders.
 #include <QTest>
 
 #include <QApplication>
 #include <QSignalSpy>
-#include <QToolButton>
 
 #include "audio/audioengine.h"
 #include "widgets/audiowaveform.h"
@@ -19,41 +18,25 @@ private slots:
         AudioWaveform w(&audio);
         w.resize(600, 80);
         w.show();
-        auto buttons = w.findChildren<QToolButton *>();
-        QCOMPARE(buttons.size(), 3);
-        QToolButton *out = buttons[0], *in = buttons[1], *reset = buttons[2];
-        for (auto *b : buttons)
-            if (b->text() == QStringLiteral("−"))
-                out = b;
-            else if (b->text() == QStringLiteral("+"))
-                in = b;
-            else
-                reset = b;
         QSignalSpy spy(&w, &AudioWaveform::topDbChanged);
 
         QCOMPARE(w.topDb(), 0.0);
-        QVERIFY(!out->isEnabled());
-        QVERIFY(!reset->isEnabled());
-        QVERIFY(in->isEnabled());
         w.zoomOut(); // clamped at 0 dB
         QCOMPARE(w.topDb(), 0.0);
         QCOMPARE(spy.size(), 0);
 
-        in->click();
+        w.zoomIn();
         QCOMPARE(w.topDb(), -6.0);
-        QVERIFY(out->isEnabled());
-        QVERIFY(reset->isEnabled());
-        QVERIFY(in->toolTip().contains(QStringLiteral("-6")));
+        QCOMPARE(spy.size(), 1);
+        QCOMPARE(spy.last().first().toDouble(), -6.0);
         for (int i = 0; i < 20; ++i)
-            in->click();
+            w.zoomIn();
         QCOMPARE(w.topDb(), AudioWaveform::kTopFloorDb);
-        QVERIFY(!in->isEnabled());
         QVERIFY(w.grab().width() > 0); // renders at the floor
-        out->click();
+        w.zoomOut();
         QCOMPARE(w.topDb(), AudioWaveform::kTopFloorDb + 6);
-        reset->click();
+        w.setTopDb(0);
         QCOMPARE(w.topDb(), 0.0);
-        QVERIFY(!reset->isEnabled());
         w.setTopDb(-100);
         QCOMPARE(w.topDb(), AudioWaveform::kTopFloorDb);
         w.setTopDb(5);

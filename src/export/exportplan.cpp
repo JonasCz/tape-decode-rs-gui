@@ -84,6 +84,7 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
     s->writeTbcSideOutputs = st.flag("export_side_tbc");
     const QString noSignal = st.value("export_no_signal").toString();
     s->fillNoSignal = noSignal != QLatin1String("skip");
+    s->repeatLastGood = noSignal == QLatin1String("repeat");
     s->freeRun = noSignal == QLatin1String("noise");
     s->ffmpeg = findFfmpeg(st.value("export_ffmpeg_path").toString());
     if (s->ffmpeg.isEmpty()) {
