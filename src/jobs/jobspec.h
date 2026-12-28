@@ -11,7 +11,12 @@
 #include "export/exportplan.h"
 #include "settings/settingsmodel.h"
 
-QJsonObject makeJobSpec(const Project &project, const ExportRange &range, const QString &outputPath);
+// captureSamples: length of the capture (0 = unknown), for jobSeconds().
+QJsonObject makeJobSpec(const Project &project, const ExportRange &range, const QString &outputPath,
+                        quint64 captureSamples = 0);
+
+// Duration of the job's range in the capture (its approximate size), 0 = unknown.
+double jobSeconds(const QJsonObject &spec);
 
 struct JobContext
 {

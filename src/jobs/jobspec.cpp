@@ -2,13 +2,24 @@
 
 #include <QJsonDocument>
 
-QJsonObject makeJobSpec(const Project &project, const ExportRange &range, const QString &outputPath)
+QJsonObject makeJobSpec(const Project &project, const ExportRange &range, const QString &outputPath, quint64 captureSamples)
 {
     QJsonObject r;
     r["in"] = double(range.in);
     if (range.out)
         r["out"] = double(range.out);
+    if (const quint64 end = range.out ? range.out : captureSamples; end > range.in)
+        r["length"] = double(end - range.in);
     return QJsonObject{{"project", project.toJson()}, {"range", r}, {"output", outputPath}};
+}
+
+double jobSeconds(const QJsonObject &spec)
+{
+    const QJsonObject r = spec["range"].toObject();
+    // Jobs of older versions have no length; without an out point it is unknown.
+    const double samples = r["length"].toDouble(r["out"].toDouble() - r["in"].toDouble());
+    const double rate = spec["project"].toObject()["rf"].toObject()["rate_hz"].toDouble();
+    return samples > 0 && rate > 0 ? samples / rate : 0;
 }
 
 bool openJobContext(const QJsonObject &spec, JobContext *ctx, QString *error)

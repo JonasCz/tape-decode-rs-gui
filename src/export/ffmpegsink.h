@@ -35,6 +35,7 @@ public:
     // Close the inputs and wait for ffmpeg to exit. Returns its exit code (or -1).
     int finish(int timeoutMs = -1);
     void kill();
+    qint64 processId() const; // 0 when not running
     QString log() const; // ffmpeg's stderr so far
     QStringList commandLine() const { return m_cmd; }
 

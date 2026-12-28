@@ -9,6 +9,8 @@
 #include "engine/tdcoreloader.h"
 #include "jobs/decodecli.h"
 #include "jobs/jobrunner.h"
+#include "jobs/jobsinstance.h"
+#include "jobs/jobswindow.h"
 #include <QMessageBox>
 
 #include <QElapsedTimer>
@@ -99,6 +101,7 @@ int main(int argc, char *argv[])
             parser.addVersionOption();
             script::addOptions(parser);
             parser.addOptions({{"decode", "Decode a capture to a video file without a window; --decode --help lists its options.", "capture"},
+                               {"jobs", "Open the Jobs window alone, or bring the open one to the front."},
                                {"run-queue", "Run the export jobs of a .tdjobs queue file without a window.", "file"}});
             parser.addPositionalArgument(QStringLiteral("file"), QStringLiteral("RF capture or .tdproj to open."), QStringLiteral("[file]"));
             // Windows: print when there is a console or a pipe (Qt would show a message box).
@@ -121,6 +124,19 @@ int main(int argc, char *argv[])
     // use the organization and application names above, which stay as they are).
     QApplication::setApplicationDisplayName(QStringLiteral("Jonas's Tape Decode"));
     QApplication::setApplicationVersion(QStringLiteral(TDGUI_VERSION));
+    // The Jobs window, in a process of its own (one per user).
+    bool jobsMode = false;
+    for (int i = 1; i < argc; ++i)
+        jobsMode |= QByteArray(argv[i]) == "--jobs";
+    JobsInstance jobsInstance;
+    if (jobsMode) {
+        QString err;
+        if (!jobsInstance.acquire(&err)) {
+            if (!err.isEmpty())
+                QMessageBox::warning(nullptr, QStringLiteral("Jonas's Tape Decode"), err);
+            return err.isEmpty() ? 0 : 1;
+        }
+    }
     // The Rust core is a run-time loaded library built for several CPU levels (v3 or v2 here).
     if (QString err; !tdcore_dyn::ensureLoaded(&err)) {
         fprintf(stderr, "%s\n", qPrintable(err));
@@ -140,6 +156,13 @@ int main(int argc, char *argv[])
         appIcon.addFile(QStringLiteral(":/icons/png/%1.png").arg(px), QSize(px, px));
 #endif
     QApplication::setWindowIcon(appIcon);
+
+    if (jobsMode) {
+        JobsWindow jobs;
+        jobsInstance.onShowRequested([&jobs] { jobs.bringToFront(); });
+        jobs.bringToFront();
+        return app.exec();
+    }
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Decode, preview and export analog tape RF captures."));

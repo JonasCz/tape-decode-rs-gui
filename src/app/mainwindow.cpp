@@ -31,6 +31,7 @@
 #include "app/project.h"
 #include "export/exportdialog.h"
 #include "jobs/jobqueue.h"
+#include "jobs/jobsinstance.h"
 #include "jobs/jobspec.h"
 #include "jobs/jobswindow.h"
 #include "audio/audioengine.h"
@@ -241,7 +242,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 MainWindow::~MainWindow()
 {
     m_autoSaveWatcher.waitForFinished(); // it reads the engine's field index
-    delete m_jobs; // a top-level window of its own (showJobs)
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
@@ -2624,16 +2624,16 @@ ExportDialog *MainWindow::exportDialog()
         m_exportDialog = new ExportDialog(this);
         connect(m_exportDialog, &ExportDialog::viewQueueRequested, this, [this] { showJobs(); });
         connect(m_exportDialog, &ExportDialog::enqueueRequested, this, [this](ExportRange range, QString output) {
-            JobsWindow *w = showJobs();
             QueueJob job;
             job.name = QFileInfo(output).fileName();
             job.output = output;
-            job.spec = makeJobSpec(currentProject(), range, output);
-            JobQueue queue(w->queuePath());
+            job.spec = makeJobSpec(currentProject(), range, output, m_engine->source() ? m_engine->source()->lengthSamples() : 0);
+            JobQueue queue(JobsWindow::savedQueuePath());
             QString err;
             if (queue.add(job, &err).isEmpty())
                 QMessageBox::warning(this, tr("Add to job queue"), err);
-            w->refresh();
+            else
+                showJobs();
         });
         connect(m_exportDialog, &ExportDialog::runningChanged, this, &MainWindow::setExporting);
     }
@@ -2708,23 +2708,9 @@ void MainWindow::updateSourceModes(const VideoParams &p)
         acts[0]->trigger();
 }
 
-JobsWindow *MainWindow::showJobs()
+void MainWindow::showJobs()
 {
-    // No parent: an owned window has no taskbar button on Windows, and
-    // minimizing it leaves a title-bar stub on the desktop. Deleted with the
-    // main window (~MainWindow); closing the main window still quits.
-    if (!m_jobs) {
-        m_jobs = new JobsWindow;
-        m_jobs->setAttribute(Qt::WA_QuitOnClose, false);
-        // The main window's button shows it too: the Jobs window may be closed.
-        connect(m_jobs, &JobsWindow::taskbarProgress, this, [this](const TaskbarProgress &p) { p.apply(this); });
-        m_jobs->refresh();
-    }
-    if (m_jobs->isMinimized())
-        m_jobs->showNormal();
-    else
-        m_jobs->show();
-    m_jobs->raise();
-    m_jobs->activateWindow();
-    return m_jobs;
+    QString err;
+    if (!JobsInstance::launch(&err))
+        QMessageBox::warning(this, tr("Jobs"), err);
 }

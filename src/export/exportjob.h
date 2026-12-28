@@ -16,6 +16,7 @@
 #include "audio/audiosource.h"
 #include "engine/tdcore.h"
 #include "export/diskspace.h"
+#include "export/exportpriority.h"
 #include "stages/chromastage.h"
 #include "stages/dropoutcorrector.h"
 
@@ -36,6 +37,7 @@ struct ExportSettings
     quint64 outSample = 0;    // 0 = to the end of the capture
     int decodeThreads = 6;    // td::Stream::open()
     int chromaThreads = 4;
+    ExportPriority priority = ExportPriority::Normal; // of the export's threads and ffmpeg
     ChromaOptions chroma;
     QString corrector = QStringLiteral("tbc");
     DropoutCorrectorOptions dropout;
@@ -94,7 +96,8 @@ class ExportJob : public QObject
 public:
     ExportJob(td::SourcePtr source, td::SpecPtr spec, ExportSettings settings, QObject *parent = nullptr);
     ~ExportJob() override;
-    // Runs synchronously on the calling thread (use a worker thread from the UI).
+    // Runs synchronously (use a worker thread from the UI). Signals may come from
+    // another thread than the calling one (runAtPriority).
     ExportResult run();
     void cancel();
 

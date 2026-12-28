@@ -70,6 +70,7 @@ bool prepareExport(const ExportContext &ctx, const ExportRange &range, const QSt
     s->outSample = range.out;
     s->decodeThreads = st.value("decode_threads").toInt();
     s->chromaThreads = st.value("export_chroma_threads").toInt();
+    s->priority = exportPriorityFromName(st.value("export_thread_priority").toString());
     s->chroma = stageoptions::chroma(st, vp, false);
     const bool lumaOnly = st.effectiveFlag("export_luma_only") || st.flag("skip_chroma")
         || vp.colorSystem.toUpper() == QLatin1String("MONOCHROME");

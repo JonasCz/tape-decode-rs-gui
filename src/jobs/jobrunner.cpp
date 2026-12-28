@@ -7,9 +7,11 @@
 #include <QThread>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <csignal>
 #include <mutex>
+#include <thread>
 
 #include "export/diskspace.h"
 #include "export/exportjob.h"
@@ -26,8 +28,13 @@ void onSignal(int)
     g_stop = true;
 }
 
+bool stopRequested(const RunnerOptions &o)
+{
+    return o.stop ? o.stop->load() : g_stop.load();
+}
+
 std::mutex g_outMutex;
-void say(const QString &line)
+void print(const QString &line)
 {
     std::lock_guard<std::mutex> l(g_outMutex);
     QTextStream(stdout) << QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss ")) << line << "\n" << Qt::flush;
@@ -35,8 +42,12 @@ void say(const QString &line)
 
 // Runs one claimed job; returns true on success (or when interrupted and
 // handed back to the queue).
-bool runOne(JobQueue &queue, const QueueJob &job)
+bool runOne(const RunnerOptions &o, JobQueue &queue, const QueueJob &job)
 {
+    auto say = [&o](const QString &line) {
+        if (!o.stop)
+            print(line);
+    };
     const QString tag = job.name.isEmpty() ? job.id : job.name;
     JobContext ctx;
     QString err;
@@ -52,6 +63,8 @@ bool runOne(JobQueue &queue, const QueueJob &job)
         queue.finish(job.id, QStringLiteral("failed"), err);
         return false;
     }
+    if (o.priority)
+        es.priority = exportPriorityFromName(o.priority());
     say(tag + QStringLiteral(": exporting to ") + es.outputPath);
     {
         // Headless: no question; warn, and rely on the low-space pause.
@@ -88,15 +101,24 @@ bool runOne(JobQueue &queue, const QueueJob &job)
         fps = r;
     });
     std::thread beat([&] {
+        using Clock = std::chrono::steady_clock;
         std::unique_lock<std::mutex> l(m);
+        Clock::time_point last = Clock::now();
+        bool stopping = false;
         while (running) {
-            cv.wait_for(l, std::chrono::seconds(3));
+            // A stop request takes effect at once, the queue file is updated every 3 s.
+            const bool timeout = cv.wait_for(l, std::chrono::milliseconds(200)) == std::cv_status::timeout;
             if (!running)
                 break;
+            const bool stopNow = !stopping && stopRequested(o);
+            if (timeout && !stopNow && Clock::now() - last < std::chrono::seconds(3))
+                continue;
+            last = Clock::now();
+            stopping |= stopNow;
             const QString n = note;
             l.unlock();
             const bool keepGoing = queue.heartbeat(job.id, fraction, frames, fps, n);
-            if (!keepGoing || g_stop) {
+            if (!keepGoing || stopping) {
                 abortedByQueue = !keepGoing;
                 exportJob.cancel();
             }
@@ -118,7 +140,7 @@ bool runOne(JobQueue &queue, const QueueJob &job)
         queue.finish(job.id, QStringLiteral("done"), QString(), es.outputPath);
         return true;
     }
-    if (r.cancelled && g_stop && !abortedByQueue) {
+    if (r.cancelled && stopRequested(o) && !abortedByQueue) {
         // Interrupted runner: give the job back to the queue.
         say(tag + QStringLiteral(": interrupted, back to waiting"));
         queue.finish(job.id, QStringLiteral("waiting"), QStringLiteral("runner interrupted"));
@@ -138,27 +160,36 @@ bool runOne(JobQueue &queue, const QueueJob &job)
 
 int runJobQueue(const RunnerOptions &o)
 {
-    std::signal(SIGINT, onSignal);
-    std::signal(SIGTERM, onSignal);
+    auto say = [&o](const QString &line) {
+        if (!o.stop)
+            print(line);
+    };
+    if (!o.stop) {
+        std::signal(SIGINT, onSignal);
+        std::signal(SIGTERM, onSignal);
+    }
     int failures = 0;
     say(QStringLiteral("queue %1: pid %2 on %3%4")
             .arg(o.queuePath)
             .arg(QCoreApplication::applicationPid())
             .arg(JobQueue::hostName(), o.watch ? QStringLiteral(", watching") : QString()));
     JobQueue queue(o.queuePath);
-    while (!g_stop) {
+    while (!stopRequested(o)) {
         QueueJob job;
         QString err;
         if (queue.claim(&job, &err)) {
-            if (!runOne(queue, job))
+            if (!runOne(o, queue, job))
                 ++failures;
             continue;
         }
-        if (!err.isEmpty())
+        if (!err.isEmpty()) {
             say(QStringLiteral("queue error: ") + err);
+            if (o.queueError)
+                *o.queueError = err;
+        }
         if (!o.watch)
             break;
-        for (int i = 0; i < o.pollMs / 100 && !g_stop; ++i)
+        for (int i = 0; i < o.pollMs / 100 && !stopRequested(o); ++i)
             QThread::msleep(100);
     }
     say(QStringLiteral("queue runner finished (%1 failed)").arg(failures));

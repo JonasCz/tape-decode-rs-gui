@@ -157,7 +157,8 @@ ExportResult ExportJob::run()
         emit message(msg);
         emit pausedChanged(paused, msg);
     };
-    ExportResult res = runExport(guard);
+    ExportResult res;
+    runAtPriority(m_s.priority, [&] { res = runExport(guard); });
     res.pausedSeconds = guard.pausedSeconds();
     for (const LowSpaceGuard::Event &e : guard.events())
         res.pauses += e.paused ? 1 : 0;
@@ -235,6 +236,7 @@ ExportResult ExportJob::runExport(LowSpaceGuard &guard)
             res.error = err;
             return res;
         }
+        lowerProcessPriority(sink->processId(), m_s.priority);
         res.commandLine = sink->commandLine();
     }
     auto writeVideo = [&](const QByteArray &b) {

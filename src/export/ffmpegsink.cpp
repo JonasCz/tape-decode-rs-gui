@@ -289,6 +289,11 @@ void FfmpegSink::kill()
     m_proc.reset();
 }
 
+qint64 FfmpegSink::processId() const
+{
+    return m_proc ? m_proc->processId() : 0;
+}
+
 QString FfmpegSink::log() const
 {
     std::lock_guard<std::mutex> l(m_logMutex);

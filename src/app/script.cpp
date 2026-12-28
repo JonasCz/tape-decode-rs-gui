@@ -372,7 +372,7 @@ int run(MainWindow *w, const QCommandLineParser &p)
         QueueJob job;
         job.name = QFileInfo(p.value("output")).fileName();
         job.output = p.value("output");
-        job.spec = makeJobSpec(w->currentProject(), r, p.value("output"));
+        job.spec = makeJobSpec(w->currentProject(), r, p.value("output"), e->source() ? e->source()->lengthSamples() : 0);
         JobQueue queue(p.value("enqueue"));
         QString err;
         const QString id = queue.add(job, &err);
@@ -431,11 +431,12 @@ int run(MainWindow *w, const QCommandLineParser &p)
             << " repaints)\n" << Qt::flush;
     }
     if (p.isSet("show-jobs")) {
-        JobsWindow *jw = w->showJobs();
+        JobsWindow jw; // in this process, to take its picture
         if (p.isSet("enqueue"))
-            jw->setQueuePath(p.value("enqueue"));
+            jw.setQueuePath(p.value("enqueue"));
+        jw.show();
         waitUntil([] { return false; }, 1500);
-        if (!jw->grab().save(p.value("show-jobs")))
+        if (!jw.grab().save(p.value("show-jobs")))
             return fail(QStringLiteral("cannot save %1").arg(p.value("show-jobs")));
     }
     if (p.isSet("show-export")) {

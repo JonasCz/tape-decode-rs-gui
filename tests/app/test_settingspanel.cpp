@@ -1023,6 +1023,7 @@ private slots:
         SettingsPanel p(&m);
         for (const QString &key : {QStringLiteral("export_ffmpeg_path"), QStringLiteral("decode_threads"),
                                    QStringLiteral("export_chroma_threads"), QStringLiteral("export_ffmpeg_threads"),
+                                   QStringLiteral("export_thread_priority"),
                                    QStringLiteral("playback_buffer_seconds"),
                                    QStringLiteral("export_min_free_gb"), QStringLiteral("frame_cache_mode"),
                                    QStringLiteral("frame_cache_ram_mb"), QStringLiteral("frame_cache_disk_mb"),

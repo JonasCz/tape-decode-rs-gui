@@ -677,6 +677,26 @@
   "scope": "machine"
  },
  {
+  "key": "export_thread_priority",
+  "label": "Export thread priority",
+  "group": "export",
+  "type": "enum",
+  "default": "normal",
+  "consumer": "export",
+  "help": "CPU priority of exports (Quick Export, the Export window and the job queue): their threads and the ffmpeg process. Low and Idle leave the processor to other programs when they need it; an export alone on the computer is about as fast. The Jobs window uses the value set here when a job starts, not the one from when the job was added.",
+  "choices": [
+   "normal",
+   "low",
+   "idle"
+  ],
+  "choice_labels": {
+   "normal": "Normal",
+   "low": "Low",
+   "idle": "Idle"
+  },
+  "scope": "machine"
+ },
+ {
   "key": "export_ffmpeg_path",
   "label": "ffmpeg executable",
   "group": "export",

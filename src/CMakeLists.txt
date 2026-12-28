@@ -25,6 +25,7 @@ qt_add_library(tdgui-app STATIC
     export/exportjob.cpp export/exportjob.h
     export/diskspace.cpp export/diskspace.h
     export/exportplan.cpp export/exportplan.h
+    export/exportpriority.cpp export/exportpriority.h
     export/quickexport.cpp export/quickexport.h
     export/ffmpegargs.cpp export/ffmpegargs.h
     export/ffmpegsink.cpp export/ffmpegsink.h
@@ -33,6 +34,7 @@ qt_add_library(tdgui-app STATIC
     engine/tdcore.cpp engine/tdcore.h
     engine/tdcoreloader.cpp engine/tdcoreloader.h
     jobs/decodecli.cpp jobs/decodecli.h
+    jobs/jobsinstance.cpp jobs/jobsinstance.h
     jobs/jobqueue.cpp jobs/jobqueue.h
     jobs/jobrunner.cpp jobs/jobrunner.h
     jobs/jobspec.cpp jobs/jobspec.h

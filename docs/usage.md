@@ -276,7 +276,7 @@ audio tracks or the Preferences.
 *Preferences…* (*Edit ▸ Preferences…*, `Ctrl+,`; on macOS in the application menu) holds the settings of this computer rather than of
 a capture, on tabs: *Preview & Playback* (the buffer before playing, seek refinement),
 *Frame Cache* (the decoded frame cache), *Project* (autosave) and *Export* (the ffmpeg executable, the export
-chroma / ffmpeg threads and the free space below which an export pauses) and *General* (decode threads, the
+chroma / ffmpeg threads, the export thread priority and the free space below which an export pauses) and *General* (decode threads, the
 update check).
 The help text under the tabs describes the setting under the mouse or with the focus. They apply at once, are remembered separately and are not part of presets; *Reset All*
 leaves them alone (*Restore Defaults* in the dialog resets them). Projects still record them, so queued export
@@ -602,7 +602,7 @@ Each defines codec, pixel format, container and audio profile. *Hardware encoder
 
 **Export settings** are edited in the Export window only (groups *Video*, *Audio* and *Output*; the Decode
 Settings dock does not show them). They are saved with the project, presets and job specs like the other
-settings, and *Quick Export* uses the values last set there. Threads, the ffmpeg executable and the low-space
+settings, and *Quick Export* uses the values last set there. Threads, their priority, the ffmpeg executable and the low-space
 pause are in Preferences:
 
 | Setting | Default | Meaning |
@@ -622,6 +622,7 @@ pause are in Preferences:
 | Decode threads (Preferences) | 6 | Threads of the tape decoder, in the preview and the export |
 | Export chroma threads (Preferences) | 4 | Parallel chroma decoder instances |
 | ffmpeg threads (Preferences) | 0 | ffmpeg `-threads` (0 = default) |
+| Export thread priority (Preferences) | Normal | CPU priority of the export and its ffmpeg process: *Normal*, *Low* or *Idle* |
 
 Group *Audio*: *Codec* (*Auto* = the export profile's: FLAC for `ffv1`, PCM for ProRes, `v210`, `v410`, `j2k`
 and `d10`, AAC for H.264, H.265 and AV1; or FLAC, PCM, AAC), *Bit depth* (16 or 24 bit; shown for FLAC and PCM
@@ -631,6 +632,12 @@ from older versions load as before: *PCM 16-bit* / *PCM 24-bit* become *PCM* wit
 
 The colour decoding, framing and dropout correction settings apply to the export as well. The *Preview* group's
 shortcuts never do.
+
+**Export thread priority** (Preferences ▸ *Export*) applies to Quick Export, the Export window and the job queue.
+*Low* and *Idle* leave the processor to other programs when they need it. The Jobs window uses the value set
+when a job starts; `--run-queue` uses the one stored in the job. Windows lowers the priority class of the whole
+process while the export runs (the windows stay responsive), Linux raises the nice value of the export's threads
+and ffmpeg (10, 19). On macOS *Low* applies to ffmpeg only, *Idle* also puts the program in the background state.
 
 **Pipeline.** The export runs in-process: RF reader, multithreaded tape-decode (with the output of
 a single-threaded decode), dropout correction, chroma decoding, then yuv4mpeg to ffmpeg. The
@@ -686,26 +693,29 @@ The installers bundle ffmpeg in one of the locations next to the application.
 
 ## Job queue
 
-Exports can be queued in a **job queue file** (`.tdjobs`, JSON) and run one after the other by a
-separate runner process, VirtualDub style. Each job is self-contained: it stores the capture, format, rate, profile, all changed
+Exports can be queued in a **job queue file** (`.tdjobs`, JSON) and run one after the other by the
+Jobs window, a separate process, VirtualDub style. Each job is self-contained: it stores the capture, format, rate, profile, all changed
 settings, audio tracks, range and output, so the GUI state can change after queuing.
 
 - **Adding jobs:** *Add to Job Queue* in the Export window, or `--enqueue <queue> --output <file>` in scripted
-  mode. Jobs can be added while the runner is working.
+  mode. Jobs can be added while others are processed.
 - **Jobs window** (*Window ▸ Jobs…*, `Ctrl+J`): pick the queue file (default `queue.tdjobs` in the application
-  data folder), see each job's state, progress, fps and the runner process (`host:pid`) that runs it;
+  data folder), see each job's state, progress, fps and the process (`host:pid`) that runs it;
   *Up/Down* reorder waiting jobs, *Postpone* keeps waiting jobs from being started until *Un-postpone* (the same
   button) puts them back to waiting, *Reset* puts finished/failed jobs back to waiting and clears their last run (progress, fps, runner, time, error),
-  *Remove*, *Clear finished*, *Show output*. Buttons that would not change anything are disabled. *Start runner*
-  starts a background process (below) that exits when no job is left. It is disabled while a job is running and
-  while none is waiting (all postponed or finished).
+  *Remove*, *Clear finished*, *Show output*. Buttons that would not change anything are disabled. *Start processing*
+  works through the waiting jobs in the Jobs window's own process until none is left. It is disabled while a job
+  is running and while none is waiting (all postponed or finished).
+- **Its own process:** the Jobs window (`tape-decode-gui --jobs`) stays open, and goes on processing, when the main
+  window is closed. There is one per user: opening it again brings it to the front. Closing it while it processes
+  asks first; *Stop and close* puts the running job back to waiting.
 - **Abort** stops the whole queue, whatever is selected: the running job is cancelled (within about 3 s, then
   marked aborted) and all waiting jobs become postponed, so no other job starts. *Un-postpone* them and press
-  *Start runner* to go on; *Reset* the aborted job to run it again.
-- **Taskbar progress** (Windows): the taskbar buttons of the main and the Jobs window show the progress of the
-  running job, yellow while it is paused for low disk space, and nothing when no job runs. It starts once the
-  Jobs window has been opened (*Add to Job Queue* opens it) and stays when that window is closed.
-- **Runner:** `tape-decode-gui --run-queue <file.tdjobs> [--watch]` runs without a display.
+  *Start processing* to go on; *Reset* the aborted job to run it again.
+- **Taskbar progress** (Windows): the taskbar button of the Jobs window shows the progress of the whole run: the
+  jobs finished since processing started, the running one and all waiting ones, each weighted by the duration of
+  its range (postponed jobs do not count). It is yellow while paused for low disk space, and gone when no job runs.
+- **Headless runner:** `tape-decode-gui --run-queue <file.tdjobs> [--watch]` runs without a display.
   It claims the first waiting job, exports it, and claims the next; `--watch` keeps waiting for new jobs (stop
   with Ctrl+C: the running job goes back to waiting). A queue runs one job at a time: while a job is running, a
   second runner on the same file, also on another machine, gets none and exits (with `--watch` it waits). Use

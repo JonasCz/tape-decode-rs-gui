@@ -225,11 +225,40 @@ private slots:
         QCOMPARE(TaskbarProgress::of(jobs).state, TaskbarProgress::Indeterminate);
         jobs[1].progress = 0.25;
         QCOMPARE(TaskbarProgress::of(jobs).state, TaskbarProgress::Normal);
-        QCOMPARE(TaskbarProgress::of(jobs).fraction, 0.25);
+        QCOMPARE(TaskbarProgress::of(jobs).fraction, 0.25); // not the old finished job, nor the postponed one
         jobs[1].note = "Paused: only 9 GB free";
         QCOMPARE(TaskbarProgress::of(jobs).state, TaskbarProgress::Paused);
         jobs[1].state = "aborted";
         QCOMPARE(TaskbarProgress::of(jobs).state, TaskbarProgress::None);
+    }
+    // One bar over the finished jobs of this run, the running and the waiting
+    // ones, weighted by the duration of their ranges.
+    void taskbarProgressCoversTheRun()
+    {
+        auto job = [](const QString &state, double seconds, const QString &started = QString(), const QString &finished = QString()) {
+            QueueJob j;
+            j.state = state;
+            j.started = started;
+            j.finished = finished;
+            j.spec = QJsonObject{{"project", QJsonObject{{"rf", QJsonObject{{"rate_hz", 1000.0}}}}},
+                                 {"range", QJsonObject{{"in", 0}, {"length", seconds * 1000}}}};
+            return j;
+        };
+        QVector<QueueJob> jobs{
+            job("done", 5000, "2026-01-01T08:00:00.000Z", "2026-01-01T09:00:00.000Z"), // an earlier run
+            job("done", 100, "2026-01-01T10:00:00.000Z", "2026-01-01T10:10:00.000Z"),
+            job("failed", 100, "2026-01-01T10:10:00.100Z", "2026-01-01T10:20:00.000Z"),
+            job("running", 200, "2026-01-01T10:20:00.100Z"),
+            job("waiting", 400),
+            job("postponed", 1000),
+        };
+        QCOMPARE(TaskbarProgress::of(jobs).state, TaskbarProgress::Normal); // though the running job is at 0
+        QCOMPARE(TaskbarProgress::of(jobs).fraction, 0.25);
+        jobs[3].progress = 0.5;
+        QCOMPARE(TaskbarProgress::of(jobs).fraction, 0.375);
+        // Unknown duration: an average job (here (100 + 100 + 200) / 3).
+        jobs[4].spec = QJsonObject();
+        QCOMPARE(TaskbarProgress::of(jobs).fraction, 300 / (400 + 400 / 3.0));
     }
     void windowAbortActsOnTheWholeQueue()
     {
@@ -251,7 +280,7 @@ private slots:
         for (QPushButton *b : w.findChildren<QPushButton *>()) {
             if (b->text() == "Abort")
                 abort = b;
-            else if (b->text() == "Start runner")
+            else if (b->text() == "Start processing")
                 start = b;
         }
         QVERIFY(abort && start);
@@ -260,9 +289,8 @@ private slots:
         QueueJob c;
         QVERIFY(q.claim(&c));
         q.heartbeat(c.id, 0.5, 10, 5);
-        QSignalSpy progress(&w, &JobsWindow::taskbarProgress);
         w.refresh();
-        QCOMPARE(progress.takeLast().at(0).value<TaskbarProgress>().fraction, 0.5);
+        QCOMPARE(w.taskbarProgress().fraction, 0.5 / 3); // two more jobs wait
         QVERIFY(!start->isEnabled()); // one runner
         QVERIFY(abort->isEnabled());  // with no row selected
         abort->click();
@@ -275,7 +303,7 @@ private slots:
 
         QVERIFY(q.finish(c.id, "aborted", "aborted"));
         w.refresh();
-        QCOMPARE(progress.takeLast().at(0).value<TaskbarProgress>().state, TaskbarProgress::None);
+        QCOMPARE(w.taskbarProgress().state, TaskbarProgress::None);
         QVERIFY(!start->isEnabled()); // all postponed
     }
 };

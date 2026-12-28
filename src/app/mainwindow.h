@@ -20,7 +20,6 @@ class AudioWaveform;
 class QComboBox;
 class SettingsModel;
 class ExportDialog;
-class JobsWindow;
 class SettingsPanel;
 class SourcePanel;
 class BusySpinner;
@@ -77,7 +76,8 @@ public:
     // chooseFile = true: Quick Export (ask for the file, then run it with a
     // progress dialog); false: Export (the full export window; scripts use it).
     void showExport(bool chooseFile = true);
-    JobsWindow *showJobs();
+    // The Jobs window is a process of its own: starts it or brings it to the front.
+    void showJobs();
     QString projectPath() const { return m_projectPath; }
     PreviewEngine *engine() const { return m_engine; }
     AudioEngine *audio() const { return m_audio; }
@@ -231,7 +231,6 @@ private:
     QFutureWatcher<bool> m_autoSaveWatcher;
     QTimer m_autoSaveTimer;
     QActionGroup *m_sourceGroup = nullptr;
-    JobsWindow *m_jobs = nullptr;
     ExportDialog *m_exportDialog = nullptr;
     QString m_projectPath;
     bool m_restoring = false;

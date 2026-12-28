@@ -1,22 +1,26 @@
 #include "jobs/jobswindow.h"
 
-#include <QCoreApplication>
+#include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTableWidget>
+#include <QThread>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include "jobs/jobrunner.h"
 
 namespace {
 enum Col { ColName, ColState, ColProgress, ColFps, ColRunner, ColOutput, ColTime, ColCount };
@@ -29,6 +33,11 @@ QString JobsWindow::defaultQueuePath()
     return dir + QStringLiteral("/queue.tdjobs");
 }
 
+QString JobsWindow::savedQueuePath()
+{
+    return QSettings().value(QStringLiteral("jobs/queue"), defaultQueuePath()).toString();
+}
+
 JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
 {
     setWindowTitle(tr("Jobs"));
@@ -37,8 +46,8 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     top->addWidget(new QLabel(tr("Queue file:")));
     m_path = new QLineEdit;
     top->addWidget(m_path, 1);
-    auto *browse = new QPushButton(tr("Open…"));
-    top->addWidget(browse);
+    m_browse = new QPushButton(tr("Open…"));
+    top->addWidget(m_browse);
     v->addLayout(top);
 
     m_table = new QTableWidget(0, ColCount);
@@ -65,17 +74,16 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     m_clear = addButton(tr("Clear finished"), tr("Remove done, failed and aborted jobs"));
     m_openOut = addButton(tr("Show output"), tr("Open the folder of the selected job's output"));
     buttons->addStretch();
-    m_start = addButton(tr("Start runner"), QString()); // tooltip: updateButtons
+    m_start = addButton(tr("Start processing"), QString()); // tooltip: updateButtons
     v->addLayout(buttons);
     m_status = new QLabel;
     m_status->setWordWrap(true);
     v->addWidget(m_status);
     resize(1000, 420);
 
-    QSettings st;
-    m_path->setText(st.value(QStringLiteral("jobs/queue"), defaultQueuePath()).toString());
+    m_path->setText(savedQueuePath());
 
-    connect(browse, &QPushButton::clicked, this, [this] {
+    connect(m_browse, &QPushButton::clicked, this, [this] {
         const QString f = QFileDialog::getSaveFileName(this, tr("Queue file"), queuePath(), tr("Job queues (*.tdjobs)"),
                                                        nullptr, QFileDialog::DontConfirmOverwrite);
         if (!f.isEmpty())
@@ -149,7 +157,7 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
         const QString out = m_table->item(row, ColOutput)->text();
         QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(out).absolutePath()));
     });
-    connect(m_start, &QPushButton::clicked, this, &JobsWindow::startRunner);
+    connect(m_start, &QPushButton::clicked, this, &JobsWindow::startProcessing);
 
     m_timer.setInterval(1000);
     connect(&m_timer, &QTimer::timeout, this, [this] {
@@ -163,6 +171,27 @@ JobsWindow::JobsWindow(QWidget *parent) : QWidget(parent, Qt::Window)
             refresh();
     });
     m_timer.start();
+    refresh();
+}
+
+JobsWindow::~JobsWindow()
+{
+    if (!m_worker)
+        return;
+    m_worker->disconnect(this);
+    m_stop = true;
+    m_worker->wait();
+    delete m_worker;
+}
+
+void JobsWindow::bringToFront()
+{
+    if (isMinimized())
+        showNormal();
+    else
+        show();
+    raise();
+    activateWindow();
     refresh();
 }
 
@@ -238,16 +267,16 @@ void JobsWindow::refresh()
     }
     updateButtons();
     showTaskbarProgress(TaskbarProgress::of(jobs));
-    m_status->setText(tr("%1 jobs · %2 waiting · %3 running%4 — runner: tape-decode-gui --run-queue \"%5\" [--watch]")
+    m_status->setText(tr("%1 jobs · %2 waiting · %3 running%4")
                           .arg(jobs.size()).arg(waiting).arg(running)
-                          .arg(postponed ? tr(" · %1 postponed").arg(postponed) : QString(), queuePath())
+                          .arg(postponed ? tr(" · %1 postponed").arg(postponed) : QString())
                       + (paused.isEmpty() ? QString() : QStringLiteral("\n") + paused.join(QLatin1Char('\n'))));
 }
 
 void JobsWindow::showTaskbarProgress(const TaskbarProgress &progress)
 {
-    progress.apply(this);
-    emit taskbarProgress(progress);
+    m_taskbar = progress;
+    m_taskbar.apply(this);
 }
 
 void JobsWindow::updateButtons()
@@ -295,11 +324,16 @@ void JobsWindow::updateButtons()
     m_clear->setEnabled(finishedInQueue);
     m_abort->setEnabled(abortable);
 
-    // One job runs at a time, and a runner with nothing to claim exits at once.
-    m_start->setEnabled(waitingInQueue && !runningInQueue);
-    m_start->setToolTip(runningInQueue ? tr("A runner is already working on this queue; it takes the waiting jobs one after the other")
+    // The worker stays on the queue it was started with.
+    m_path->setEnabled(!m_worker);
+    m_browse->setEnabled(!m_worker);
+
+    // One job runs at a time, and there must be one to run.
+    m_start->setEnabled(waitingInQueue && !runningInQueue && !m_worker);
+    m_start->setToolTip(m_worker ? tr("Processing: the waiting jobs run one after the other")
+                        : runningInQueue ? tr("Another process is already working on this queue; it takes the waiting jobs one after the other")
                         : waitingInQueue
-                            ? tr("Start a background process (tape-decode-gui --run-queue) that works through the waiting jobs, one at a time, and exits when none are left")
+                            ? tr("Work through the waiting jobs, one at a time, until none are left. This window must stay open; the main window may be closed")
                             : tr("No waiting jobs to run (postponed jobs are skipped; Reset finished ones to run them again)"));
 
     const int row = m_table->currentRow();
@@ -354,12 +388,64 @@ void JobsWindow::move(int delta)
     refresh();
 }
 
-void JobsWindow::startRunner()
+void JobsWindow::startProcessing()
 {
-    const QStringList args{QStringLiteral("--run-queue"), queuePath()};
-    qint64 pid = 0;
-    if (QProcess::startDetached(QCoreApplication::applicationFilePath(), args, QString(), &pid))
-        m_status->setText(tr("Started runner pid %1").arg(pid));
-    else
-        QMessageBox::warning(this, tr("Jobs"), tr("Could not start %1").arg(QCoreApplication::applicationFilePath()));
+    if (m_worker)
+        return;
+    m_stop = false;
+    m_queueError.clear();
+    RunnerOptions o;
+    o.queuePath = queuePath();
+    o.stop = &m_stop;
+    o.queueError = &m_queueError;
+    // The priority set in Preferences now, not when the job was added.
+    o.priority = [] {
+        return QJsonDocument::fromJson(QSettings().value(QStringLiteral("preferences/machine")).toByteArray())
+            .object().value(QLatin1String("export_thread_priority")).toString();
+    };
+    m_worker = QThread::create([o] { runJobQueue(o); });
+    connect(m_worker, &QThread::finished, this, &JobsWindow::processingFinished);
+    m_worker->start();
+    updateButtons();
+}
+
+void JobsWindow::processingFinished()
+{
+    m_worker->wait();
+    delete m_worker;
+    m_worker = nullptr;
+    refresh();
+    if (m_closeWhenStopped) {
+        close();
+        return;
+    }
+    if (!m_queueError.isEmpty())
+        QMessageBox::warning(this, tr("Jobs"), m_queueError);
+}
+
+void JobsWindow::closeEvent(QCloseEvent *event)
+{
+    if (m_worker && !m_closeWhenStopped) {
+        QMessageBox box(QMessageBox::Question, tr("Jobs"), tr("Stop processing and close?"), QMessageBox::NoButton, this);
+        box.setInformativeText(tr("The running job goes back to waiting and starts from the beginning next time."));
+        QPushButton *stop = box.addButton(tr("Stop and close"), QMessageBox::DestructiveRole);
+        box.setDefaultButton(box.addButton(tr("Keep processing"), QMessageBox::RejectRole));
+        box.exec();
+        if (box.clickedButton() != stop) {
+            event->ignore();
+            return;
+        }
+        // It may have ended while the question was open.
+        if (m_worker) {
+            m_closeWhenStopped = true;
+            m_stop = true;
+            updateButtons();
+            m_status->setText(tr("Stopping…"));
+        }
+    }
+    if (m_worker) {
+        event->ignore(); // processingFinished() closes it
+        return;
+    }
+    QWidget::closeEvent(event);
 }
