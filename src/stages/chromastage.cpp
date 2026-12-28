@@ -108,16 +108,24 @@ void setErr(QString *error, const QString &msg)
 
 } // namespace
 
-int ChromaStage::clampActiveAreaShift(int start, int end, int fieldWidth, int shift)
+ChromaStage::ShiftRange ChromaStage::activeAreaShiftRange(int start, int end, int fieldWidth, int padding)
 {
-    const int minShift = std::min(0, kActiveAreaEdgeMargin - start);
-    const int maxShift = std::max(0, (fieldWidth - kActiveAreaEdgeMargin) - end);
-    return std::clamp(shift, minShift, maxShift);
+    // OutputWriter::updateConfiguration() widens the area right and left in
+    // turn, starting on the right for an even width; it does not check the line end.
+    int paddedWidth = end - start;
+    int paddedEnd = end;
+    while (padding > 1 && paddedWidth % padding != 0) {
+        if (paddedWidth % 2 == 0)
+            ++paddedEnd;
+        ++paddedWidth;
+    }
+    return { std::min(0, kActiveAreaLeftMargin - start), std::max(0, fieldWidth - paddedEnd) };
 }
 
-VideoParams ChromaStage::withActiveAreaShift(VideoParams vp, int shift)
+VideoParams ChromaStage::withActiveAreaShift(VideoParams vp, int shift, int padding)
 {
-    const int s = clampActiveAreaShift(vp.activeVideoStart, vp.activeVideoEnd, vp.fieldWidth, shift);
+    const ShiftRange r = activeAreaShiftRange(vp.activeVideoStart, vp.activeVideoEnd, vp.fieldWidth, padding);
+    const int s = std::clamp(shift, r.min, r.max);
     vp.activeVideoStart += s;
     vp.activeVideoEnd += s;
     return vp;
@@ -221,7 +229,8 @@ bool ChromaStage::configure(const VideoParams &videoParams, const ChromaOptions 
     // LOCAL: GUI-only horizontal shift of the active area (UPSTREAM.md D15).
     // Full-frame bounds below replace it.
     {
-        const int shift = clampActiveAreaShift(vp.activeVideoStart, vp.activeVideoEnd, vp.fieldWidth, m_opts.activeAreaShift);
+        const ShiftRange r = activeAreaShiftRange(vp.activeVideoStart, vp.activeVideoEnd, vp.fieldWidth, m_opts.padding);
+        const int shift = std::clamp(m_opts.activeAreaShift, r.min, r.max);
         vp.activeVideoStart += shift;
         vp.activeVideoEnd += shift;
     }

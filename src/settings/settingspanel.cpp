@@ -531,6 +531,17 @@ void SettingsPanel::refreshState()
         if (QAbstractSpinBox *spin = spinOf(it->editor))
             if (QCheckBox *autoBox = autoOf(it->editor))
                 spin->setEnabled(enabled && autoBox->isChecked() == autoBox->property("tdgui_inverted").toBool());
+        // A range narrowed to the open capture (SettingsModel::setRange()).
+        // Not an edit: the spin box may limit the shown value, the model keeps its own.
+        const SettingDef *d = m_model->def(it.key());
+        auto *intSpin = qobject_cast<QSpinBox *>(spinOf(it->editor));
+        if (d && d->hasRange && intSpin && (intSpin->minimum() != int(d->min) || intSpin->maximum() != int(d->max))) {
+            const bool wasUpdating = m_updating;
+            m_updating = true;
+            intSpin->setRange(int(d->min), int(d->max));
+            m_updating = wasUpdating;
+            refreshValue(it.key());
+        }
         refreshAutoDisplay(it.key());
     }
     // Forced settings show the effective value; ones no longer forced return to the user's.

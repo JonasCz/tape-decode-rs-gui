@@ -2,6 +2,8 @@
 
 #include "settings/settingsmodel.h"
 
+#include <algorithm>
+
 namespace stageoptions {
 
 // The capture's video parameters as the preview shows them: the active area
@@ -11,7 +13,18 @@ VideoParams previewParams(const SettingsModel &settings, const VideoParams &vp)
 {
     if (!vp.isValid() || settings.flag(QStringLiteral("full_frame")))
         return vp;
-    return ChromaStage::withActiveAreaShift(vp, settings.value(QStringLiteral("active_area_shift")).toInt());
+    return ChromaStage::withActiveAreaShift(vp, settings.value(QStringLiteral("active_area_shift")).toInt(),
+                                            settings.value(QStringLiteral("pad")).toInt());
+}
+
+void updateShiftRange(SettingsModel &settings, const VideoParams &vp)
+{
+    constexpr int kMaxShift = 64; // the schema's range, without a capture
+    ChromaStage::ShiftRange r{ -kMaxShift, kMaxShift };
+    if (vp.isValid())
+        r = ChromaStage::activeAreaShiftRange(vp.activeVideoStart, vp.activeVideoEnd, vp.fieldWidth,
+                                              settings.value(QStringLiteral("pad")).toInt());
+    settings.setRange(QStringLiteral("active_area_shift"), std::max(r.min, -kMaxShift), std::min(r.max, kMaxShift));
 }
 
 static QString to2d(const QString &decoder)

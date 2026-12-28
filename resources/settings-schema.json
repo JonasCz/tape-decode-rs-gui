@@ -363,7 +363,7 @@
   "type": "int",
   "default": 0,
   "consumer": "chroma",
-  "help": "Move the active picture area right (positive) or left (negative) by this many 4fsc samples; the output size is unchanged. Kept 16 samples inside the line. Ignored with Full 4fsc frame. (GUI only)",
+  "help": "Move the active picture area right (positive) or left (negative) by this many 4fsc samples; the output size is unchanged. Limited to what the open capture allows: the area, with its padding, stays inside the line. Ignored with Full 4fsc frame. (GUI only)",
   "min": -64,
   "max": 64,
   "unit": "px"

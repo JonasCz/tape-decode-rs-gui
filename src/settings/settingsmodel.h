@@ -114,6 +114,10 @@ public:
     void setAllowedChoices(const QString &key, const QStringList &choices);
     QStringList allowedChoices(const QString &key) const { return m_allowed.value(key); }
 
+    // Narrows a number's range to what the open capture allows. The stored
+    // value stays (another capture may allow it); editors show it limited.
+    void setRange(const QString &key, double min, double max);
+
     // Only non-default values of one consumer, as a JSON object (e.g. the
     // decoder options JSON passed to tdgui-core).
     QJsonObject changedValues(const QString &consumer) const;
@@ -134,7 +138,7 @@ public:
 
 signals:
     void valueChanged(const QString &key, const QString &consumer);
-    void stateChanged(); // enabled/visible sets changed
+    void stateChanged(); // enabled/visible sets, choices or ranges changed
 
 private:
     void applyLinks();

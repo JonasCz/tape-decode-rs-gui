@@ -1412,6 +1412,7 @@ void MainWindow::closeCapture()
         saveProject(m_projectPath);
     m_playback->stop();
     m_engine->setInput(nullptr, nullptr);
+    stageoptions::updateShiftRange(*m_settings, {});
     m_audio->clearTracks();
     m_frame.reset();
     m_image = QImage();
@@ -2609,6 +2610,7 @@ void MainWindow::applyDecodeThreads()
 void MainWindow::updateRenderer()
 {
     const VideoParams vp = m_engine->videoParams();
+    stageoptions::updateShiftRange(*m_settings, vp);
     if (!vp.isValid())
         return;
     const ChromaOptions chroma = stageoptions::chroma(*m_settings, vp, true);

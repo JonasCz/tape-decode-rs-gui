@@ -451,6 +451,20 @@ void SettingsModel::setAllowedChoices(const QString &key, const QStringList &cho
     emit stateChanged();
 }
 
+void SettingsModel::setRange(const QString &key, double min, double max)
+{
+    const auto it = m_index.constFind(key);
+    if (it == m_index.cend())
+        return;
+    SettingDef &d = m_defs[*it];
+    if (d.hasRange && d.min == min && d.max == max)
+        return;
+    d.hasRange = true;
+    d.min = min;
+    d.max = max;
+    emit stateChanged();
+}
+
 void SettingsModel::loadBuiltinSchemas()
 {
     for (const QString &res : {QStringLiteral(":/decoder-options.json"), QStringLiteral(":/settings-schema.json")}) {

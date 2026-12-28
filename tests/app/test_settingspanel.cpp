@@ -357,7 +357,7 @@ private slots:
         expected.setWidescreen(true);
         expected.setBlackLevel(16);
         expected.setFrame(engine.currentFrame(), engine.currentImage(),
-                          ChromaStage::withActiveAreaShift(engine.videoParams(), 24));
+                          ChromaStage::withActiveAreaShift(engine.videoParams(), 24, model.value("pad").toInt()));
         QCOMPARE(view->composedImage(), expected.composedImage());
         const auto frameImage = engine.currentImage();
         QCOMPARE(view->displayTransform()(frameImage), expected.displayTransform()(frameImage));
@@ -999,6 +999,40 @@ private slots:
         m.setContext(QStringLiteral("PAL"), false);
         m.setContext(QStringLiteral("PAL"), true);
         QVERIFY(prev->isChecked() && prev->isEnabled());
+    }
+    // The shift's spin box offers what the open capture allows; the stored
+    // value stays for a capture that allows it.
+    void shiftRangeFollowsCapture()
+    {
+        SettingsModel m;
+        m.loadBuiltinSchemas();
+        SettingsPanel panel(&m);
+        QSpinBox *shift = nullptr;
+        for (auto *s : panel.findChildren<QSpinBox *>())
+            if (s->accessibleName() == m.def(QStringLiteral("active_area_shift"))->label)
+                shift = s;
+        QVERIFY(shift);
+        VideoParams ntsc;
+        ntsc.fieldWidth = 910;
+        ntsc.fieldHeight = 263;
+        ntsc.activeVideoStart = 134;
+        ntsc.activeVideoEnd = 894;
+        QVERIFY(ntsc.isValid());
+        m.setValue(QStringLiteral("active_area_shift"), 28);
+        stageoptions::updateShiftRange(m, ntsc);
+        QCOMPARE(shift->minimum(), -64);
+        QCOMPARE(shift->maximum(), 16);
+        QCOMPARE(shift->value(), 16);
+        QCOMPARE(stageoptions::previewParams(m, ntsc).activeVideoEnd, 910);
+        QCOMPARE(m.value(QStringLiteral("active_area_shift")).toInt(), 28);
+        m.setValue(QStringLiteral("pad"), 32);
+        stageoptions::updateShiftRange(m, ntsc);
+        QCOMPARE(shift->maximum(), 12);
+        QCOMPARE(stageoptions::previewParams(m, ntsc).activeVideoEnd, 906);
+        stageoptions::updateShiftRange(m, {});
+        QCOMPARE(shift->maximum(), 64);
+        QCOMPARE(shift->value(), 28);
+        QCOMPARE(m.value(QStringLiteral("active_area_shift")).toInt(), 28);
     }
     // The old "Luma-only decode" (skip_chroma) becomes luma-only preview and export.
     void skipChromaMigrated()

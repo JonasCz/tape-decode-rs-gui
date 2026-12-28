@@ -197,7 +197,7 @@ and why it is unavailable, when it is.
 | Dropout Detection | Detection, thresholds (relative, absolute), hysteresis |
 | Dropout Correction | Corrector (None or `tbc`), inter-field correction, overcorrect, correct in preview |
 | Colour Decoding | Decoder (`auto`, `pal2d`, `transform2d`, `transform3d`, `ntsc1d`, `ntsc2d`, `ntsc3d`, `ntsc3dnoadapt`, `nntsc3d`, `mono`, `secam`, `secam-predemod`), luma decoder (for separate Y/C), chroma gain and phase, luma and chroma NR, transform threshold, simple PAL, NTSC phase compensation (on by default), adaptive threshold, SECAM first line red (preview and export) |
-| Framing & Cropping | Pad, full frame, shift active area left/right (output size unchanged), first/last active frame line, reverse field order |
+| Framing & Cropping | Pad, full frame, shift active area left/right (output size unchanged; limited to what fits in the open capture's lines, e.g. 16 samples right for NTSC), first/last active frame line, reverse field order |
 | Preview | Luma-only preview & decode (no chroma demodulation or decoding in the preview: faster), 2D chroma in preview, 16:9 preview, Black level in preview. 2D chroma is never applied to the export; changing luma-only, 16:9 or black level here also sets the export's *Luma only*, *Anamorphic (16:9)* and *Black level* (still changeable in the Export window). |
 
 The export settings are not in this panel: they are edited in the Export window (*File ▸ Export…*, see

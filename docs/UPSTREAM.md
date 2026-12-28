@@ -383,11 +383,13 @@ decoded ffv1 frames and stream parameters, identical raw 4fsc frames.
 `.tbc.json` (`activeVideoStart`/`End`); it has no option to move them. The
 Framing setting *Shift active area* (`active_area_shift`, ±64 samples) adds an
 offset to both bounds in `ChromaStage::configure` after the line overrides,
-so the output width is unchanged. `ChromaStage::clampActiveAreaShift` keeps
-the area 16 samples inside the line (the full-frame decode margin);
+so the output width is unchanged. `ChromaStage::activeAreaShiftRange` keeps
+the area 16 samples from the line start and, widened by `--pad`, inside the
+line end (NTSC: up to 16 samples right, PAL: 28, or 25 with the default pad
+of 8); the settings panel limits its input to the same range;
 `--full-frame` replaces the bounds, so the shift does nothing there. The
 preview's crop, guides and scopes use the same shifted bounds
-(`MainWindow::previewParams`). TBC side outputs keep the capture's bounds.
+(`stageoptions::previewParams`). TBC side outputs keep the capture's bounds.
 At 0 the stage is unchanged, so the golden test still applies.
 
 ### 6.5 Tests

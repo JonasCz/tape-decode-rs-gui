@@ -475,14 +475,56 @@ void TestChromaStage::displayAndPlanar()
 
 void TestChromaStage::activeAreaShift()
 {
-    // Clamp: keeps the area 16 samples inside the line, never pushes an area
-    // already past that margin further out.
-    QCOMPARE(ChromaStage::clampActiveAreaShift(185, 1107, 1135, 20), 12);
-    QCOMPARE(ChromaStage::clampActiveAreaShift(185, 1107, 1135, -64), -64);
-    QCOMPARE(ChromaStage::clampActiveAreaShift(20, 1107, 1135, -64), -4);
-    QCOMPARE(ChromaStage::clampActiveAreaShift(185, 1130, 1135, 5), 0);
-    QCOMPARE(ChromaStage::clampActiveAreaShift(185, 1130, 1135, -5), -5);
-    QCOMPARE(ChromaStage::clampActiveAreaShift(10, 1130, 1135, 0), 0);
+    // Range: 16 samples from the line start; up to the line end on the right,
+    // with room for the padding (922 -> 928: 3 samples a side).
+    auto range = [](int start, int end, int width, int pad) {
+        const ChromaStage::ShiftRange r = ChromaStage::activeAreaShiftRange(start, end, width, pad);
+        return std::pair(r.min, r.max);
+    };
+    QCOMPARE(range(185, 1107, 1135, 1), std::pair(-169, 28));
+    QCOMPARE(range(185, 1107, 1135, 8), std::pair(-169, 25));
+    QCOMPARE(range(134, 894, 910, 8), std::pair(-118, 16)); // NTSC
+    QCOMPARE(range(134, 894, 910, 32), std::pair(-118, 12)); // 760 -> 768
+    QCOMPARE(range(10, 1135, 1135, 1), std::pair(0, 0));
+    QCOMPARE(range(10, 1134, 1135, 16), std::pair(0, 0)); // the padding alone passes the end
+
+    // At the right limit, the padded area of a configured stage ends in the line.
+    for (int pad : {1, 2, 8, 16, 32}) {
+        VideoParams vp;
+        vp.fieldWidth = 910;
+        vp.fieldHeight = 263;
+        vp.activeVideoStart = 134;
+        vp.activeVideoEnd = 894;
+        const VideoParams moved = ChromaStage::withActiveAreaShift(vp, 64, pad);
+        QCOMPARE(moved.activeVideoEnd - moved.activeVideoStart, 760);
+        QCOMPARE(moved.activeVideoEnd, pad > 8 ? 906 : 910);
+    }
+
+    // NTSC decodes and converts with the area at the line end.
+    {
+        SyntheticNtsc cap(4);
+        for (const char *decoder : {"mono", "ntsc1d", "ntsc2d", "ntsc3d"}) {
+            for (int pad : {1, 8, 32}) {
+                ChromaStage stage;
+                ChromaOptions opts;
+                opts.decoder = QLatin1String(decoder);
+                opts.padding = pad;
+                opts.activeAreaShift = 64;
+                opts.lumaNR = opts.chromaNR = 1;
+                QString e;
+                QVERIFY2(stage.configure(cap.vp, opts, &e), qPrintable(e));
+                QVERIFY(stage.videoParameters().activeVideoEnd <= cap.vp.fieldWidth);
+                const int s = 2 * stage.getLookBehind();
+                QVector<ComponentFrame> frames;
+                QVERIFY2(stage.decodeFrames(cap.fields, s, s + 2, frames, &e), qPrintable(e));
+                QCOMPARE(frames.size(), 1);
+                OutputFrame out;
+                stage.convert(frames[0], out);
+                QVERIFY(out.size() >= stage.outputWidth() * stage.outputHeight());
+                QVERIFY(!stage.toImage(frames[0], true).isNull());
+            }
+        }
+    }
 
     if (!m_haveData)
         QSKIP("no test TBCs");
@@ -490,8 +532,8 @@ void TestChromaStage::activeAreaShift()
     ChromaOptions o;
     QString err;
     QVERIFY2(ref.configure(m_vp, o, &err), qPrintable(err));
-    const int shift = std::min(20, ChromaStage::clampActiveAreaShift(m_vp.activeVideoStart, m_vp.activeVideoEnd,
-                                                                     m_vp.fieldWidth, 20));
+    const int shift = ChromaStage::activeAreaShiftRange(m_vp.activeVideoStart, m_vp.activeVideoEnd, m_vp.fieldWidth,
+                                                        o.padding).max;
     QVERIFY(shift > 0);
     ChromaStage shifted;
     o.activeAreaShift = shift;
@@ -500,7 +542,7 @@ void TestChromaStage::activeAreaShift()
     QCOMPARE(shifted.videoParameters().activeVideoEnd, ref.videoParameters().activeVideoEnd + shift);
     QCOMPARE(shifted.outputWidth(), ref.outputWidth());
     QCOMPARE(shifted.outputHeight(), ref.outputHeight());
-    const VideoParams moved = ChromaStage::withActiveAreaShift(m_vp, shift);
+    const VideoParams moved = ChromaStage::withActiveAreaShift(m_vp, shift, o.padding);
     QCOMPARE(moved.activeVideoStart, m_vp.activeVideoStart + shift);
 
     // Full frame replaces the bounds: the shift does nothing.
